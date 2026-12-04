@@ -36,7 +36,7 @@ class PreviewGrade {
     /** When true the preview shows the untouched camera picture (laptop monitoring grabs this view). */
     @Volatile var clean: Boolean = false
 
-    fun setLut(d: CineLut.Data?) {
+    fun updateLut(d: CineLut.Data?) {
         if (d !== lut) {
             lut = d
             lutVersion++
