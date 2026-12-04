@@ -108,7 +108,9 @@ class CameraController(
         val rawTrim: Trim,
         val hdrFactor: Float = 1f,
         /** The still was captured with the flat tone curve, so a cinema LUT must start by undoing it. */
-        val lutFlat: Boolean = false
+        val lutFlat: Boolean = false,
+        val portraitPercent: Int = 0,
+        val bokehStrength: Int = 0
     ) {
         var image: Image? = null // RAW only
         var result: TotalCaptureResult? = null
@@ -170,6 +172,9 @@ class CameraController(
     private val lock = Any()
     private var crop: CropRenderer? = null
     private val jobCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+    @Volatile private var quickPortraitPercent = 0
+    @Volatile private var quickBokehStrength = 0
 
     @Volatile
     var busy = false
@@ -1379,13 +1384,20 @@ class CameraController(
 
     private fun captureFormat(): Int = when {
         effMode() == 1 -> ImageFormat.RAW_SENSOR
-        // JPEG_R must be saved byte-for-byte to preserve its gain map. If a pixel filter
-        // is selected, use ordinary JPEG so the requested look is actually rendered.
+        // JPEG_R must remain byte-for-byte intact; software depth effects require a
+        // decoded JPEG pipeline so the portrait mask and bokeh can be rendered.
         cfg.photoFormat == 3 && ultraHdrAvailable &&
+            quickPortraitPercent <= 0 && quickBokehStrength <= 0 &&
             cfg.filterId == 0 && !cfg.flat &&
             (cfg.photoContrastByLens[cfg.cameraId] ?: 40).coerceIn(0, 100) == 0 &&
             cfg.rgbRed == 100 && cfg.rgbGreen == 100 && cfg.rgbBlue == 100 -> ImageFormat.JPEG_R
         else -> ImageFormat.JPEG
+    }
+
+    /** Enable or disable the still-photo effects coupled to the 1.4x quick crop. */
+    fun setQuickPhotoEffects(portraitPercent: Int, bokehStrength: Int) {
+        quickPortraitPercent = portraitPercent.coerceIn(0, 100)
+        quickBokehStrength = bokehStrength.coerceIn(0, 100)
     }
 
     /** Sizes the user can pick for the current capture mode. */
@@ -1872,7 +1884,9 @@ class CameraController(
                 cfg.bw, cfg.flat && !cfg.bw, cfg.photoLook, bracket != null, false, cfg.glow, cfg.blue,
                 cfg.filterId, cfg.photoFilterIntensity, (cfg.photoContrastByLens[cfg.cameraId] ?: 40).coerceIn(0, 100),
                 cfg.rgbRed, cfg.rgbGreen, cfg.rgbBlue, store.trim(cfg.cameraId), if (bracket != null) 8f else 1f,
-                lutFlat = lutFlat() && fmt != ImageFormat.RAW_SENSOR
+                lutFlat = lutFlat() && fmt != ImageFormat.RAW_SENSOR,
+                portraitPercent = if (cfg.mode == 1) quickPortraitPercent else 0,
+                bokehStrength = if (cfg.mode == 1) quickBokehStrength else 0
             )
             synchronized(lock) { shot = sh }
             if (plan != null && plan.expNs * reqs.size >= 1_500_000_000L) {
@@ -1994,12 +2008,32 @@ class CameraController(
         return out
     }
 
+    /** Applies depth effects after the colour pipeline; failed segmentation leaves the photo intact. */
+    private fun finishPhotoEffects(bitmap: Bitmap, sh: Shot): Bitmap {
+        var out = bitmap
+        if (sh.portraitPercent > 0) {
+            val portrait = runCatching { PhotoPortraitBlur.apply(out, sh.portraitPercent) }.getOrNull()
+            if (portrait != null && portrait !== out) {
+                out.recycle()
+                out = portrait
+            }
+        }
+        if (sh.bokehStrength > 0) {
+            val bokeh = runCatching { PhotoBokehEnhancement.apply(out, sh.bokehStrength, 0, 0) }.getOrNull()
+            if (bokeh != null && bokeh !== out) {
+                out.recycle()
+                out = bokeh
+            }
+        }
+        return out
+    }
+
     private fun applyLookToJpeg(bytes: ByteArray, sh: Shot): ByteArray {
         val src = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
             ?: throw IllegalStateException("Unable to decode a processed HDR frame")
         // Apply the same complete still-image pipeline to every bracket frame so the
         // base image and gain-map inputs remain in the same colour space.
-        val adjusted = finishLook(src, sh)
+        val adjusted = finishPhotoEffects(finishLook(src, sh), sh)
         return try {
             ByteArrayOutputStream().use { stream ->
                 if (!adjusted.compress(Bitmap.CompressFormat.JPEG, 98, stream))
@@ -2047,21 +2081,22 @@ class CameraController(
                 val dev = RawDeveloper.develop(img, sh.chars, res, sh.rawTrim)
                 img.close()
                 sh.image = null
-                val out = finishLook(rotateBy(dev, sh.rotDeg), sh)
+                val out = finishPhotoEffects(finishLook(rotateBy(dev, sh.rotDeg), sh), sh)
                 saved = saveBitmap(out, "$base.jpg", sh.quality)
                 out.recycle()
             } else if (sh.jpegs.size > 1) {
                 // astro: several long frames added together (linear light) to make up the full exposure
                 val sum = FrameStack.sum(sh.jpegs) ?: throw IllegalStateException("Couldn't combine the frames")
-                val out = finishLook(rotateBy(sum, sh.rotDeg), sh)
+                val out = finishPhotoEffects(finishLook(rotateBy(sum, sh.rotDeg), sh), sh)
                 saved = saveBitmap(out, "$base.jpg", sh.quality)
                 out.recycle()
             } else {
                 val bytes = sh.jpegs[0]
                 saved = if ((sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 || sh.flat || sh.bw || sh.photoLook != 0 ||
-                    sh.rgbRed != 100 || sh.rgbGreen != 100 || sh.rgbBlue != 100) {
+                    sh.rgbRed != 100 || sh.rgbGreen != 100 || sh.rgbBlue != 100 ||
+                    sh.portraitPercent > 0 || sh.bokehStrength > 0) {
                     val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    val out = finishLook(rotateBy(bmp, sh.rotDeg), sh)
+                    val out = finishPhotoEffects(finishLook(rotateBy(bmp, sh.rotDeg), sh), sh)
                     val u = saveBitmap(out, "$base.jpg", sh.quality)
                     out.recycle()
                     u
