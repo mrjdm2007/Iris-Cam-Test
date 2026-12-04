@@ -937,7 +937,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // ----- left tool strip -----
         t2x = chip("1.4x") {
             cam.cancelZoomPull()
-            cam.setZoom(if (cam.zoom >= 1.35f) 1f else 1.4f)
+            val enableQuickLook = cam.zoom < 1.35f
+            cam.setZoom(if (enableQuickLook) 1.4f else 1f)
+            // Couple the 1.4x crop shortcut to still-photo depth effects.
+            cam.setQuickPhotoEffects(
+                portraitPercent = if (enableQuickLook) 80 else 0,
+                bokehStrength = if (enableQuickLook) 60 else 0
+            )
+            toast(if (enableQuickLook) "1.4x crop · Portrait 80% · Bokeh 60%" else "1x · Portrait and bokeh off")
         }
         tTorch = chip("\u26A1") { if (cfg.mode == 1) cycleFlash() else cam.toggleTorch() }
         tTorch.textSize = 18f
