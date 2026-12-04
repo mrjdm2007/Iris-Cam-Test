@@ -173,9 +173,9 @@ object Look {
         "Halation", "Soft Diffusion", "Film Grain", "Anamorphic Flare", "Zeiss Colours (inspired)",
         "Hasselblad Natural Colour (inspired)", "Hasselblad Portrait (inspired)", "Hasselblad Vivid (inspired)",
         "Fujifilm Classic Chrome (inspired)", "Fujifilm Velvia (inspired)", "Fujifilm Astia (inspired)",
-        "Fujifilm Pro Neg (inspired)", "Fujifilm Nostalgic Neg (inspired)", "Sony S-Cinetone (inspired)",
-        "Panasonic Lumix Cinelike D (inspired)", "Nikon Natural Colour (inspired)", "RED Komodo Cinema (inspired)",
-        "ARRI Alexa 35 (inspired)"
+        "Fujifilm Pro Neg (inspired)", "Fujifilm Nostalgic Neg (inspired)", "Cinema Natural",
+        "Cinema Rich", "Cinema Soft",
+        "RED Komodo Cinema (inspired)", "Custom LUT"
     )
 
     private fun filterMatrix(id: Int): ColorMatrix {
@@ -231,9 +231,9 @@ object Look {
             )) // Zeiss-inspired colour: restrained saturation, clean blues, natural reds
             19 -> basic(1.02f, 1.01f, 2f, 1f, 2f) // Hasselblad Natural Colour
             20 -> basic(0.92f, 0.98f, 5f, 2f, -3f) // Hasselblad Portrait
-            21 -> basic(1.06f, 1.04f, 2f, 1f, 3f) // Hasselblad Vivid, restrained saturation
+            21 -> basic(1.18f, 1.06f, 3f, 2f, 5f) // Hasselblad Vivid
             22 -> basic(0.75f, 1.04f, 5f, 3f, -2f) // Fujifilm Classic Chrome
-            23 -> basic(1.08f, 1.06f, 1f, 1f, 2f) // Fujifilm Velvia-inspired, restrained saturation
+            23 -> basic(1.28f, 1.10f, 1f, 2f, 3f) // Fujifilm Velvia
             24 -> basic(1.08f, 0.98f, 5f, 3f, -2f) // Fujifilm Astia
             25 -> basic(0.82f, 0.95f, 2f, 3f, 4f) // Fujifilm Pro Neg
             26 -> basic(1.03f, 0.97f, 8f, 4f, -6f) // Fujifilm Nostalgic Neg
@@ -245,90 +245,108 @@ object Look {
                 -0.01f, 1.02f, 0.01f, 0f, 1f,
                 -0.025f, 0.02f, 1.06f, 0f, 3f,
                 0f, 0f, 0f, 1f, 0f
-            )) // RED Komodo-inspired cinema grade: restrained saturation, balanced skin, subtle cool shadows
-            31 -> ColorMatrix(floatArrayOf(
-                1.025f, -0.012f, -0.013f, 0f, 1.5f,
-                -0.006f, 1.018f, -0.012f, 0f, 0.5f,
-                -0.012f, 0.014f, 0.998f, 0f, 2f,
-                0f, 0f, 0f, 1f, 0f
-            )).apply { postConcat(basic(0.97f, 1.00f, 0f, 0f, 0f)) } // ARRI Alexa 35-inspired neutral cinema rendering; approximation, not an official ARRI transform
+            )) // RED Komodo-inspired cinema grade; retained for stable preset indexing
             else -> ColorMatrix()
         }
     }
 
-    private fun chromaMatrix(redPercent: Int, greenPercent: Int, bluePercent: Int): ColorMatrix {
-        val luma = floatArrayOf(0.2126f, 0.7152f, 0.0722f)
-        val scale = floatArrayOf(
-            redPercent.coerceIn(0, 200) / 100f,
-            greenPercent.coerceIn(0, 200) / 100f,
-            bluePercent.coerceIn(0, 200) / 100f
-        )
-        val values = FloatArray(20)
-        for (row in 0..2) {
-            for (col in 0..2) {
-                values[row * 5 + col] = (if (row == col) scale[row] else 0f) +
-                    (1f - scale[row]) * luma[col]
-            }
-        }
-        values[18] = 1f
-        return ColorMatrix(values)
-    }
-
-    private fun intensityMatrix(
-        id: Int,
-        intensity: Int,
-        reduceRedChroma: Boolean = true,
-        redPercent: Int = 100,
-        greenPercent: Int = 100,
-        bluePercent: Int = 100
-    ): ColorMatrix {
+    private fun intensityMatrix(id: Int, intensity: Int): ColorMatrix {
+        // Cinema LUT looks are applied by the 3D LUT (GPU shaders for preview and video, CPU for stills),
+        // so the colour matrix stays neutral for them and nothing is applied twice.
+        if (CineLut.has(id)) return ColorMatrix()
         val target = filterMatrix(id).array
-        // Preserve the established 17% red-chroma trim for photo/preview looks.
-        if (reduceRedChroma && id > 0) {
-            val original = target.copyOf()
+        // Keep red-heavy looks from pushing reds and skin tones too far. This subtle
+        // red/green chroma cross-mix is shared by preview, stills and the video shader.
+        // Leave monochrome looks untouched.
+        if (id > 0 && id != 1 && id != 9) {
             for (i in 0..4) {
-                val luma = original[i] * 0.213f + original[5 + i] * 0.715f + original[10 + i] * 0.072f
-                target[i] = luma + (original[i] - luma) * 0.83f
+                val red = target[i]
+                val green = target[5 + i]
+                target[i] = red * 0.92f + green * 0.08f
+                target[5 + i] = green * 0.98f + red * 0.02f
             }
         }
         val identity = ColorMatrix().array
         val amount = intensity.coerceIn(0, 100) / 100f
-        val result = ColorMatrix(FloatArray(20) { i -> identity[i] + (target[i] - identity[i]) * amount })
-        // User RGB chroma trims are applied after the selected look and remain independent of exposure/contrast.
-        result.postConcat(chromaMatrix(redPercent, greenPercent, bluePercent))
-        return result
+        return ColorMatrix(FloatArray(20) { i -> identity[i] + (target[i] - identity[i]) * amount })
     }
 
-    /** Preview-compatible colour grade. */
+    /** Apply independent output-channel gains after the selected look. 100% is neutral. */
+    private fun withRgb(matrix: ColorMatrix, red: Int, green: Int, blue: Int): ColorMatrix {
+        val values = matrix.array.copyOf()
+        val gains = floatArrayOf(red.coerceIn(0, 200) / 100f, green.coerceIn(0, 200) / 100f, blue.coerceIn(0, 200) / 100f)
+        for (channel in 0..2) {
+            val start = channel * 5
+            for (i in start until start + 5) values[i] *= gains[channel]
+        }
+        return ColorMatrix(values)
+    }
+
+    /** Preview-compatible colour grade, including RGB channel controls. */
+    private fun withContrast(source: ColorMatrix, contrast: Int): ColorMatrix {
+        val amount = contrast.coerceIn(0, 100)
+        if (amount == 0) return source
+        val factor = 1f + amount / 100f
+        val offset = 127.5f * (1f - factor)
+        source.postConcat(ColorMatrix(floatArrayOf(
+            factor, 0f, 0f, 0f, offset,
+            0f, factor, 0f, 0f, offset,
+            0f, 0f, factor, 0f, offset,
+            0f, 0f, 0f, 1f, 0f
+        )))
+        return source
+    }
+
     fun previewFilter(
-        id: Int, intensity: Int,
-        redPercent: Int = 100, greenPercent: Int = 100, bluePercent: Int = 100
+        id: Int, intensity: Int, red: Int = 100, green: Int = 100, blue: Int = 100,
+        contrast: Int = 0
     ): ColorMatrixColorFilter =
-        ColorMatrixColorFilter(intensityMatrix(id, intensity, redPercent = redPercent, greenPercent = greenPercent, bluePercent = bluePercent))
+        ColorMatrixColorFilter(withContrast(withRgb(intensityMatrix(id, intensity), red, green, blue), contrast))
+
+    /** Photo preview follows the still-image pipeline order: look, contrast, then RGB gains. */
+    fun previewPhotoFilter(
+        id: Int, intensity: Int, red: Int = 100, green: Int = 100, blue: Int = 100,
+        contrast: Int = 0
+    ): ColorMatrixColorFilter =
+        ColorMatrixColorFilter(withRgb(withContrast(intensityMatrix(id, intensity), contrast), red, green, blue))
+
+    /** Final 4x5 matrix for the GPU preview, in the same order as the still (photo) or video pipeline. */
+    fun previewMatrix(
+        photo: Boolean, id: Int, intensity: Int, red: Int, green: Int, blue: Int, contrast: Int
+    ): FloatArray =
+        if (photo) withRgb(withContrast(intensityMatrix(id, intensity), contrast), red, green, blue).array.copyOf()
+        else videoFilterMatrix(id, intensity, red, green, blue, contrast)
 
     /** 4x5 Android ColorMatrix values consumed by the EGL video renderer. */
-    fun videoFilterMatrix(id: Int, intensity: Int): FloatArray =
-        // Video applies the 17% red-chroma reduction in the final EGL shader stage,
-        // after video contrast, so contrast cannot undo the correction.
-        intensityMatrix(id, intensity, reduceRedChroma = false).array.copyOf()
+    fun videoFilterMatrix(
+        id: Int, intensity: Int, red: Int = 100, green: Int = 100, blue: Int = 100,
+        contrast: Int = 0
+    ): FloatArray =
+        withContrast(withRgb(intensityMatrix(id, intensity), red, green, blue), contrast).array.copyOf()
+
+    /** Apply RGB channel gains to a still image; returns src unchanged at neutral settings. */
+    fun applyRgb(src: Bitmap, red: Int, green: Int, blue: Int): Bitmap {
+        if (red == 100 && green == 100 && blue == 100) return src
+        val matrix = withRgb(ColorMatrix(), red, green, blue)
+        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        Canvas(out).drawBitmap(src, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = ColorMatrixColorFilter(matrix)
+        })
+        return out
+    }
 
     /** Render a selected look into a saved still. Effects are deliberately photo-only until a GPU video path exists. */
-    fun applyPreset(
-        src: Bitmap, id: Int, intensity: Int,
-        redPercent: Int = 100, greenPercent: Int = 100, bluePercent: Int = 100
-    ): Bitmap {
-        if ((id <= 0 || intensity <= 0) && redPercent == 100 && greenPercent == 100 && bluePercent == 100) return src
+    fun applyPreset(src: Bitmap, id: Int, intensity: Int, lutFlat: Boolean = false): Bitmap {
+        if (id <= 0 || intensity <= 0) return src
         val strength = intensity.coerceIn(0, 100)
+        CineLut.get(id, lutFlat)?.let { return CineLut.applyBitmap(src, it, strength) }
         var base = src
-        val matrix = intensityMatrix(id, intensity, redPercent = redPercent, greenPercent = greenPercent, bluePercent = bluePercent)
+        val matrix = intensityMatrix(id, intensity)
         if (id != 16) {
-            val graded = PhotoGpuProcessor.applyColorMatrix(src, matrix.array) ?: run {
-                Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888).also { bitmap ->
-                    Canvas(bitmap).drawBitmap(src, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG).apply {
-                        colorFilter = ColorMatrixColorFilter(matrix)
-                    })
-                }
-            }
+            val graded = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+            Canvas(graded).drawBitmap(src, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                colorFilter = ColorMatrixColorFilter(matrix)
+            })
             base = graded
         }
         val result = when (id) {

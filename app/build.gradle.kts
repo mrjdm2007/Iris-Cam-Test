@@ -8,11 +8,11 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.iris.cam.test"
+        applicationId = "com.iris.cam"
         minSdk = 29
         targetSdk = 34
         versionCode = 1
-        versionName = "1.0-test"
+        versionName = "1.0"
     }
 
     buildTypes {
@@ -32,5 +32,4 @@ android {
 
 dependencies {
     implementation("com.google.android.material:material:1.12.0")
-    implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
 }

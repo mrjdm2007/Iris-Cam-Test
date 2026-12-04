@@ -37,11 +37,10 @@ class CropRenderer(
     private val filterMatrix: FloatArray? = null,
     private val effectId: Int = 0,
     private val effectStrength: Float = 1f,
-    private val contrastStrength: Float = 0.1f,
-    @Volatile private var redChroma: Float = 1f,
-    @Volatile private var greenChroma: Float = 1f,
-    @Volatile private var blueChroma: Float = 1f,
-    private val portraitOutput: Boolean = false
+    private val portraitOutput: Boolean = false,
+    private val portraitRotationDegrees: Int = 90,
+    private val lut: CineLut.Data? = null,
+    private val lutStrength: Float = 1f
 ) {
     private val thread = HandlerThread("crop-gl").apply { start() }
     private val handler = Handler(thread.looper)
@@ -58,11 +57,12 @@ class CropRenderer(
     private var uOffset = 0
     private var uEffect = 0
     private var uStrength = 0
-    private var uContrast = 0
-    private var uChromaR = 0
-    private var uChromaG = 0
-    private var uChromaB = 0
     private var uTexel = 0
+    private var uLut = 0
+    private var uLutOn = 0
+    private var uLutN = 0
+    private var uLutStrength = 0
+    private var lutTex = 0
     private var aPos = 0
     private var aTc = 0
     private var st: SurfaceTexture? = null
@@ -79,12 +79,6 @@ class CropRenderer(
     /** Frames are only passed on to the recorder while this is true (set once recording has started). */
     @Volatile
     var active = false
-
-    fun updateChroma(red: Float, green: Float, blue: Float) {
-        redChroma = red.coerceIn(0f, 2f)
-        greenChroma = green.coerceIn(0f, 2f)
-        blueChroma = blue.coerceIn(0f, 2f)
-    }
 
     init {
         val latch = CountDownLatch(1)
@@ -137,16 +131,49 @@ class CropRenderer(
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
 
+        // 3D LUT as a 2D strip (width n*n, height n); a 1x1 placeholder when there is no LUT
+        val lutIds = IntArray(1)
+        GLES20.glGenTextures(1, lutIds, 0)
+        lutTex = lutIds[0]
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTex)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+        val lutData = lut
+        if (lutData != null) {
+            val lb = ByteBuffer.allocateDirect(lutData.strip.size).order(ByteOrder.nativeOrder())
+            lb.put(lutData.strip).position(0)
+            GLES20.glTexImage2D(
+                GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, lutData.n * lutData.n, lutData.n, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, lb
+            )
+        } else {
+            val one = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder())
+            one.put(byteArrayOf(0, 0, 0, -1)).position(0)
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, 1, 1, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, one)
+        }
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+
         val vs = "uniform mat4 uTex;attribute vec4 aPos;attribute vec2 aTc;varying vec2 vTc;" +
             "void main(){gl_Position=aPos;vTc=(uTex*vec4(aTc,0.0,1.0)).xy;}"
         val fs = "#extension GL_OES_EGL_image_external : require\n" +
             "precision highp float;varying vec2 vTc;uniform samplerExternalOES sTex;" +
             "uniform vec4 uR;uniform vec4 uG;uniform vec4 uB;uniform vec4 uA;uniform vec4 uOffset;" +
-            "uniform int uEffect;uniform float uStrength;uniform float uContrast;uniform float uChromaR;uniform float uChromaG;uniform float uChromaB;uniform vec2 uTexel;" +
+            "uniform int uEffect;uniform float uStrength;uniform vec2 uTexel;" +
+            "uniform sampler2D uLut;uniform float uLutOn;uniform float uLutN;uniform float uLutStrength;" +
+            "vec3 lutSample(vec3 c){" +
+            "float n=uLutN;float bz=c.b*(n-1.0);float b0=floor(bz);float b1=min(b0+1.0,n-1.0);float fb=bz-b0;" +
+            "float y=(c.g*(n-1.0)+0.5)/n;float rx=c.r*(n-1.0)+0.5;" +
+            "vec3 a=texture2D(uLut,vec2((b0*n+rx)/(n*n),y)).rgb;" +
+            "vec3 b=texture2D(uLut,vec2((b1*n+rx)/(n*n),y)).rgb;" +
+            "return mix(a,b,fb);}" +
             "void main(){vec4 c=texture2D(sTex,vTc);" +
             "vec4 g=vec4(dot(uR,c),dot(uG,c),dot(uB,c),dot(uA,c))+uOffset;" +
-            "float contrast=1.0+clamp(uContrast,0.0,1.0);" +
-            "vec3 rgb=(g.rgb-vec3(0.5))*contrast+vec3(0.5);" +
+            "vec3 rgb=g.rgb;" +
+            "if(uLutOn>0.5){vec3 lc=clamp(rgb,0.0,1.0);rgb=mix(lc,lutSample(lc),uLutStrength);}" +
             "if(uEffect==14){vec3 b=(texture2D(sTex,vTc+vec2(uTexel.x*3.0,0.0)).rgb+" +
             "texture2D(sTex,vTc-vec2(uTexel.x*3.0,0.0)).rgb+" +
             "texture2D(sTex,vTc+vec2(0.0,uTexel.y*3.0)).rgb+" +
@@ -166,10 +193,6 @@ class CropRenderer(
             "vec2 shift=radial*dot(radial,radial)*(0.0018*uStrength);" +
             "float rr=texture2D(sTex,vTc+shift).r;float bb=texture2D(sTex,vTc-shift).b;" +
             "rgb=vec3(rr,rgb.g,bb);}" +
-            "float chromaLuma=dot(rgb,vec3(0.2126,0.7152,0.0722));" +
-            "rgb.r=chromaLuma+(rgb.r-chromaLuma)*(0.80*uChromaR);" +
-            "rgb.g=chromaLuma+(rgb.g-chromaLuma)*uChromaG;" +
-            "rgb.b=chromaLuma+(rgb.b-chromaLuma)*uChromaB;" +
             "gl_FragColor=vec4(clamp(rgb,0.0,1.0),c.a);}"
         program = link(compile(GLES20.GL_VERTEX_SHADER, vs), compile(GLES20.GL_FRAGMENT_SHADER, fs))
         uTex = GLES20.glGetUniformLocation(program, "uTex")
@@ -180,71 +203,63 @@ class CropRenderer(
         uOffset = GLES20.glGetUniformLocation(program, "uOffset")
         uEffect = GLES20.glGetUniformLocation(program, "uEffect")
         uStrength = GLES20.glGetUniformLocation(program, "uStrength")
-        uContrast = GLES20.glGetUniformLocation(program, "uContrast")
-        uChromaR = GLES20.glGetUniformLocation(program, "uChromaR")
-        uChromaG = GLES20.glGetUniformLocation(program, "uChromaG")
-        uChromaB = GLES20.glGetUniformLocation(program, "uChromaB")
         uTexel = GLES20.glGetUniformLocation(program, "uTexel")
+        uLut = GLES20.glGetUniformLocation(program, "uLut")
+        uLutOn = GLES20.glGetUniformLocation(program, "uLutOn")
+        uLutN = GLES20.glGetUniformLocation(program, "uLutN")
+        uLutStrength = GLES20.glGetUniformLocation(program, "uLutStrength")
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aTc = GLES20.glGetAttribLocation(program, "aTc")
 
-        // Fit the rotated camera image to the recorder surface without stretching it.
-        // Camera buffers are landscape (srcW x srcH); portrait output rotates that image
-        // into srcH x srcW before the centre-crop is calculated.
-        // Keep the incoming camera texture in its original orientation.
-        // For portrait output, centre-crop the landscape frame to portrait without
-        // applying any additional quarter-turn or mirroring in texture coordinates.
-        // In portrait mode the incoming SurfaceTexture is already presented upright;
-        // its displayed aspect is therefore the inverse of the landscape buffer dimensions.
-        // Use that displayed aspect so the full frame maps 1:1 instead of centre-cropping it.
-        val sourceAspect = if (portraitOutput) {
-            srcH.toFloat() / srcW.coerceAtLeast(1)
+        // The camera picture comes in upright as if the phone were held in portrait; turn it to landscape
+        // and let the output bounds cut the top and bottom. yh > 1 means the picture is taller than the frame.
+        val yh = if (portraitOutput) {
+            (outW * srcW.toFloat() / srcH) / outH
         } else {
-            srcW.toFloat() / srcH.coerceAtLeast(1)
+            (outW * srcH.toFloat() / srcW) / outH
         }
-        val targetAspect = outW.toFloat() / outH.coerceAtLeast(1)
-        val cropX = maxOf(1f, sourceAspect / targetAspect)
-        val cropY = maxOf(1f, targetAspect / sourceAspect)
-        val q = if (portraitOutput) {
+        val q = if (portraitOutput && portraitRotationDegrees == 90) {
             floatArrayOf(
-                -cropX, -cropY, 0f, 0f,
-                 cropX, -cropY, 1f, 0f,
-                -cropX,  cropY, 0f, 1f,
-                 cropX,  cropY, 1f, 1f
+                -1f, -yh, 1f, 0f,
+                 1f, -yh, 1f, 1f,
+                -1f,  yh, 0f, 0f,
+                 1f,  yh, 0f, 1f
+            )
+        } else if (portraitOutput) {
+            floatArrayOf(
+                -1f, -yh, 0f, 1f,
+                 1f, -yh, 0f, 0f,
+                -1f,  yh, 1f, 1f,
+                 1f,  yh, 1f, 0f
+            )
+        } else if (fullFrame && rotation == Surface.ROTATION_0) {
+            floatArrayOf(
+                -1f, -yh, 0f, 0f,
+                 1f, -yh, 1f, 0f,
+                -1f,  yh, 0f, 1f,
+                 1f,  yh, 1f, 1f
+            )
+        } else if (fullFrame && rotation == Surface.ROTATION_180) {
+            floatArrayOf(
+                -1f, -yh, 1f, 1f,
+                 1f, -yh, 0f, 1f,
+                -1f,  yh, 1f, 0f,
+                 1f,  yh, 0f, 0f
+            )
+        } else if (rotation == Surface.ROTATION_270) {
+            floatArrayOf(
+                -1f, -yh, 1f, 0f,
+                 1f, -yh, 1f, 1f,
+                -1f,  yh, 0f, 0f,
+                 1f,  yh, 0f, 1f
             )
         } else {
-            val yh = (outW * srcH.toFloat() / srcW.coerceAtLeast(1)) / outH.coerceAtLeast(1)
-            val xh = maxOf(1f, 1f / yh)
-            val y = maxOf(1f, yh)
-            if (fullFrame && rotation == Surface.ROTATION_0) {
-                floatArrayOf(
-                    -xh, -y, 0f, 0f,
-                     xh, -y, 1f, 0f,
-                    -xh,  y, 0f, 1f,
-                     xh,  y, 1f, 1f
-                )
-            } else if (fullFrame && rotation == Surface.ROTATION_180) {
-                floatArrayOf(
-                    -xh, -y, 1f, 1f,
-                     xh, -y, 0f, 1f,
-                    -xh,  y, 1f, 0f,
-                     xh,  y, 0f, 0f
-                )
-            } else if (rotation == Surface.ROTATION_270) {
-                floatArrayOf(
-                    -xh, -y, 1f, 0f,
-                     xh, -y, 1f, 1f,
-                    -xh,  y, 0f, 0f,
-                     xh,  y, 0f, 1f
-                )
-            } else {
-                floatArrayOf(
-                    -xh, -y, 0f, 1f,
-                     xh, -y, 0f, 0f,
-                    -xh,  y, 1f, 1f,
-                     xh,  y, 1f, 0f
-                )
-            }
+            floatArrayOf(
+                -1f, -yh, 0f, 1f,
+                 1f, -yh, 0f, 0f,
+                -1f,  yh, 1f, 1f,
+                 1f,  yh, 1f, 0f
+            )
         }
         verts = ByteBuffer.allocateDirect(q.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
         verts.put(q).position(0)
@@ -304,11 +319,13 @@ class CropRenderer(
             }
             GLES20.glUniform1i(uEffect, effectId)
             GLES20.glUniform1f(uStrength, effectStrength.coerceIn(0f, 1f))
-            GLES20.glUniform1f(uContrast, contrastStrength.coerceIn(0f, 1f))
-            GLES20.glUniform1f(uChromaR, redChroma.coerceIn(0f, 2f))
-            GLES20.glUniform1f(uChromaG, greenChroma.coerceIn(0f, 2f))
-            GLES20.glUniform1f(uChromaB, blueChroma.coerceIn(0f, 2f))
             GLES20.glUniform2f(uTexel, 1f / srcW.coerceAtLeast(1), 1f / srcH.coerceAtLeast(1))
+            GLES20.glUniform1f(uLutOn, if (lut != null) 1f else 0f)
+            GLES20.glUniform1f(uLutN, (lut?.n ?: 1).toFloat())
+            GLES20.glUniform1f(uLutStrength, lutStrength.coerceIn(0f, 1f))
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTex)
+            GLES20.glUniform1i(uLut, 1)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
             GLES20.glUniformMatrix4fv(uTex, 1, false, tm, 0)
