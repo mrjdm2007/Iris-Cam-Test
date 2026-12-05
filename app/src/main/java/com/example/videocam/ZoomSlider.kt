@@ -88,7 +88,7 @@ class ZoomSlider(ctx: Context) : View(ctx) {
             if (z < minZ - 0.01f || z > maxZ + 0.01f) continue
             val x = xFor(frac(z))
             c.drawLine(x, cy - 5 * d, x, cy + 5 * d, tick)
-            c.drawText(fmt(z), x, cy - 14 * d, text) // above the thumb so the thumb never covers the label
+            c.drawText(fmt(z), x, cy - 8 * d, text)
         }
         markA?.let {
             val x = xFor(frac(it))

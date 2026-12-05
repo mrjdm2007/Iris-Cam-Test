@@ -108,6 +108,9 @@ data class Config(
     var fastMovingObjects: Boolean = false, // short-exposure photo mode; main lens only
     var photoLook: Int = 0,          // 0 natural, 1 golden hour, 2 dream glow
     var photoNr: Int = 1,            // photo noise reduction: 0 minimal, 1 standard, 2 high
+    var edgeLevel: Int = 0,          // video edge enhancement: 0 off, 1 standard (camera default), 2 high
+    var photoEdgeLevel: Int = 1,     // photo edge enhancement: 0 off, 1 standard (camera default), 2 high
+    var sensorOutput: Boolean = false, // image menu: no processing (sensor output); portrait and bokeh stay on
     var chromaticAberrationCorrection: Boolean = true, // request ISP lateral colour-fringe correction
     var lensKeys: Boolean = false,   // show the 0.5x / 1x / 2.7x shortcut buttons
     var haptics: Boolean = true,     // subtle shutter and manual slider feedback
@@ -180,6 +183,9 @@ data class Config(
         fastMovingObjects = o.fastMovingObjects
         photoLook = o.photoLook
         photoNr = o.photoNr
+        edgeLevel = o.edgeLevel
+        photoEdgeLevel = o.photoEdgeLevel
+        sensorOutput = o.sensorOutput
         chromaticAberrationCorrection = o.chromaticAberrationCorrection
         lensKeys = o.lensKeys
         haptics = o.haptics
@@ -253,6 +259,9 @@ data class Config(
         .put("fastMovingObjects", fastMovingObjects)
         .put("photoLook", photoLook)
         .put("photoNr", photoNr)
+        .put("edgeLevel", edgeLevel)
+        .put("photoEdgeLevel", photoEdgeLevel)
+        .put("sensorOutput", sensorOutput)
         .put("chromaticAberrationCorrection", chromaticAberrationCorrection)
         .put("lensKeys", lensKeys)
         .put("haptics", haptics)
@@ -385,6 +394,9 @@ data class Config(
                 fastMovingObjects = o.optBoolean("fastMovingObjects", d.fastMovingObjects),
                 photoLook = 0,
                 photoNr = o.optInt("photoNr", if (o.optBoolean("photoNrOff", false)) 0 else d.photoNr),
+                edgeLevel = o.optInt("edgeLevel", d.edgeLevel).coerceIn(0, 2),
+                photoEdgeLevel = o.optInt("photoEdgeLevel", d.photoEdgeLevel).coerceIn(0, 2),
+                sensorOutput = o.optBoolean("sensorOutput", d.sensorOutput),
                 chromaticAberrationCorrection = o.optBoolean("chromaticAberrationCorrection", d.chromaticAberrationCorrection),
                 lensKeys = o.optBoolean("lensKeys", d.lensKeys),
                 haptics = o.optBoolean("haptics", d.haptics),

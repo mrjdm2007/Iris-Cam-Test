@@ -42,8 +42,8 @@ class CropRenderer(
     private val onRenderError: ((String) -> Unit)? = null,
     private val lut: CineLut.Data? = null,
     private val lutStrength: Float = 1f,
-    /** Red chroma kept after the look (0.80 for looks, 1.0 for untouched Natural footage). */
-    private val redChroma: Float = 0.80f
+    /** Red chroma kept after the look. 1.0 = no red chroma cut (left to the RGB sliders). */
+    private val redChroma: Float = 1f
 ) {
     private val thread = HandlerThread("crop-gl").apply { start() }
     private val handler = Handler(thread.looper)

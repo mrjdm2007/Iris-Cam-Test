@@ -39,20 +39,19 @@ This project is an in-progress source update. It is not represented as a device-
 
 The GitHub Actions workflow builds `:app:assembleDebug` using JDK 17 and Gradle 8.7. The latest lifecycle, audio-teardown and Good Take cleanup changes compile successfully in run #75. The project still requires physical-device validation on the Edge 50 Neo and another Android device.
 
-## Cinema looks, GPU preview, Natural passthrough (latest changes)
+## Additions (latest changes)
 
-- **Cinema looks (ids 27/28/29 = Cinema Natural / Rich / Soft)** are 33^3 3D LUTs generated in `CineLut.kt`
-  (original work: filmic tone curve + restrained colour). They run in the preview shader, the recorder shader
-  (`CropRenderer`) and on the CPU for stills (`Look.applyPreset`). A flat-aware variant is used only when the flat
-  profile is switched on in video (`CameraController.lutFlat()`). Id 31 stays "Alexa 35 (inspired)" (matrix look);
-  **id 32 = Custom LUT**: LOOKS > "Import .cube LUT..." (3D .cube, resampled to 33 points).
-- **GPU preview** (`PreviewRenderer.kt`): camera -> GL -> TextureView; look, Sobel focus peaking and false colour are
-  drawn in the shader (`CameraController.grade`). Not used for >60 fps high-speed sessions or if EGL setup fails
-  (old CPU paths are the fallback). While the laptop monitor runs the preview is shown "clean".
-- **Natural is untouched**: config v16 drops the hidden 10% default video/photo contrast that forced every clip
-  through the GL renderer and re-encoded every photo; the recorder shader's 20% red-chroma cut now applies only when a
-  look is selected (`CropRenderer(redChroma=...)`, preview matches). Video edge enhancement is left at the camera
-  default (it was forced OFF; now only off together with "NR off"), like Open Camera.
-- **Glass UI**: `Glass.kt` (`GlassDrawable`) used by `materialSurface()` and the top bar: translucent body, sheen and
-  edge light; not a live backdrop blur.
+- **Layout defaults**: `defaultTargets()` in `MainActivity` positions every panel from the reference portrait and
+  landscape screenshots (layout schema 4 resets saved layouts once). Panels you move yourself are saved and win.
+- **1.4x button** replaces the 2x chip (TOOLS > "1.4x button" turns it off, which brings the 2x chip back). Tap: 1.4x
+  crop and, in photo mode, Portrait 80% + Bokeh enhancement 60%; tap again restores the previous values.
+- **Looks**: Sony S-Cinetone / Panasonic / Nikon are unchanged. Added "Cinema LUT" Natural / Rich / Soft (ids 33-35,
+  generated 3D LUTs in `CineLut.kt`) and an imported .cube option (id 32, LOOKS > Import .cube LUT).
+- **Image menu**: "Edge enhancement" (Off / Standard / High; video default Off as before, photo default Standard) and
+  "Sensor output (no processing)": no looks, contrast, RGB trim, flat profile, noise reduction, edge enhancement, EIS
+  or chromatic-aberration correction, sRGB tone curve; Portrait and Bokeh enhancement stay on.
+- **Red chroma cut removed** everywhere (looks, recorder shader, preview).
+- **Natural is untouched**: config v16 drops the hidden 10% default video/photo contrast that forced the GL renderer.
+- **GPU preview** (`PreviewRenderer.kt`): look, Sobel focus peaking and false colour in the shader; falls back to the
+  old CPU paths for >60 fps sessions or if EGL setup fails.
 - Not compiled in the authoring environment: build with the GitHub Actions workflow and fix any small errors.

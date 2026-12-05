@@ -744,9 +744,11 @@ class CameraController(
         val gradeGreen = initialRgb?.getOrNull(1)?.coerceIn(0, 200) ?: cfg.rgbGreen
         val gradeBlue = initialRgb?.getOrNull(2)?.coerceIn(0, 200) ?: cfg.rgbBlue
         val gradeLensId = initialPhysicalId ?: cfg.cameraId
-        val rgbActive = gradeRed != 100 || gradeGreen != 100 || gradeBlue != 100
-            val videoContrast = (cfg.videoContrastByLens[gradeLensId] ?: cfg.videoContrast).coerceIn(0, 100)
-            val useGlRenderer = cropIt || cfg.filterId > 0 || cfg.portrait || rgbActive || videoContrast > 0
+        val sensorOut = cfg.sensorOutput
+        val fId = if (sensorOut) 0 else cfg.filterId
+        val rgbActive = !sensorOut && (gradeRed != 100 || gradeGreen != 100 || gradeBlue != 100)
+            val videoContrast = if (sensorOut) 0 else (cfg.videoContrastByLens[gradeLensId] ?: cfg.videoContrast).coerceIn(0, 100)
+            val useGlRenderer = cropIt || fId > 0 || cfg.portrait || rgbActive || videoContrast > 0
             // outSize() already returns swapped dimensions for gyro-selected portrait mode.
             // Keep the GL input in sensor landscape dimensions and the encoder target portrait.
             val portraitOutput = cfg.portrait && !cropIt
@@ -779,13 +781,13 @@ class CameraController(
             recorder = rec
             if (useGlRenderer) {
                 val rot = tv.display?.rotation ?: Surface.ROTATION_90
-                val matrix = if (cfg.filterId > 0 || rgbActive) Look.videoFilterMatrix(
-                    cfg.filterId, cfg.filterIntensity, gradeRed, gradeGreen, gradeBlue
+                val matrix = if (fId > 0 || rgbActive) Look.videoFilterMatrix(
+                    fId, cfg.filterIntensity, gradeRed, gradeGreen, gradeBlue
                 ) else null
                 crop = CropRenderer(
                     rec.surface, recorderSize.width, recorderSize.height, cfg.width, cfg.height, rot,
                     fullFrame = !cropIt, filterMatrix = matrix,
-                    effectId = if (cfg.filterId > 0) cfg.filterId else 0,
+                    effectId = if (fId > 0) fId else 0,
                     effectStrength = cfg.filterIntensity / 100f,
                     contrastStrength = videoContrast / 100f,
                     // Match workflow #497: rely on SurfaceTexture's upright transform.
@@ -798,10 +800,8 @@ class CameraController(
                             ui.onMessage("Video rendering failed; recording stopped to avoid a corrupted clip. $reason")
                         }
                     },
-                    lut = CineLut.get(cfg.filterId, lutFlat()),
-                    lutStrength = cfg.filterIntensity / 100f,
-                    // Natural (no look) keeps the camera's colours untouched; only looks trim red chroma.
-                    redChroma = if (cfg.filterId > 0) 0.80f else 1f
+                    lut = if (fId > 0) CineLut.get(fId, lutFlat()) else null,
+                    lutStrength = cfg.filterIntensity / 100f
                 )
             }
         } catch (e: Exception) {
@@ -840,7 +840,7 @@ class CameraController(
     }
 
     /** Flat profile (optional). Cinema looks are applied over normal footage unless the flat profile is on. */
-    private fun useFlat(): Boolean = cfg.flat
+    private fun useFlat(): Boolean = cfg.flat && !cfg.sensorOutput
 
     private fun flatCurveSupported(): Boolean =
         ::chars.isInitialized &&
@@ -849,6 +849,40 @@ class CameraController(
 
     /** True when video frames really arrive flat, so a cinema LUT must start by undoing the flat curve. */
     fun lutFlat(): Boolean = cfg.mode == 0 && useFlat() && flatCurveSupported()
+
+    /** Edge enhancement: 0 = Off, 1 = camera default (left alone), 2 = High quality. */
+    private fun applyEdgeMode(b: CaptureRequest.Builder, level: Int) {
+        when (level) {
+            0 -> pick(
+                b, CaptureRequest.EDGE_MODE, CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES,
+                listOf(CameraMetadata.EDGE_MODE_OFF)
+            )
+            2 -> pick(
+                b, CaptureRequest.EDGE_MODE, CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES,
+                listOf(CameraMetadata.EDGE_MODE_HIGH_QUALITY, CameraMetadata.EDGE_MODE_FAST)
+            )
+            else -> {}
+        }
+    }
+
+    /**
+     * Image > Sensor output: asks the camera for the least processed frames it will give an app
+     * (no chromatic-aberration correction and a plain sRGB tone curve instead of the phone's own).
+     * Noise reduction, edge enhancement and EIS are switched off where they are requested.
+     */
+    private fun applySensorOutputRequest(b: CaptureRequest.Builder) {
+        if (!cfg.sensorOutput) return
+        pick(
+            b, CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+            CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES,
+            listOf(CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_OFF)
+        )
+        val modes = chars.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
+        if (modes?.contains(CameraMetadata.TONEMAP_MODE_PRESET_CURVE) == true) {
+            b.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_PRESET_CURVE)
+            b.set(CaptureRequest.TONEMAP_PRESET_CURVE, CameraMetadata.TONEMAP_PRESET_CURVE_SRGB)
+        }
+    }
 
     private fun releasePreviewGl() {
         val r = previewGl
@@ -1206,21 +1240,16 @@ class CameraController(
             )
         )
 
-        // Keep the selected noise-reduction behaviour. Edge enhancement is left at the camera's own
-        // default (like Open Camera) instead of being forced off, which made video look soft; it is
-        // only switched off together with noise reduction ("NR off").
+        // Keep the selected noise-reduction behaviour. Edge enhancement follows the Image > Edge
+        // enhancement setting (default Off, as before). Sensor output switches both off.
         pick(
             b, CaptureRequest.NOISE_REDUCTION_MODE,
             CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
-            if (cfg.nrOff) listOf(CameraMetadata.NOISE_REDUCTION_MODE_OFF, CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL)
+            if (cfg.nrOff || cfg.sensorOutput) listOf(CameraMetadata.NOISE_REDUCTION_MODE_OFF, CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL)
             else listOf(CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY, CameraMetadata.NOISE_REDUCTION_MODE_FAST)
         )
-        if (cfg.nrOff) {
-            pick(
-                b, CaptureRequest.EDGE_MODE, CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES,
-                listOf(CameraMetadata.EDGE_MODE_OFF)
-            )
-        }
+        applyEdgeMode(b, if (cfg.sensorOutput) 0 else cfg.edgeLevel)
+        applySensorOutputRequest(b)
 
         // 0 = Off, 1 = EIS only, 2 = EIS + OIS. Each mode is requested independently.
         pick(
@@ -1232,7 +1261,7 @@ class CameraController(
         pick(
             b, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
             CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
-            listOf(if (cfg.stab >= 1) CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+            listOf(if (cfg.stab >= 1 && !cfg.sensorOutput) CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
                 else CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
         )
 
@@ -1358,10 +1387,10 @@ class CameraController(
         // JPEG_R must be saved byte-for-byte to preserve its gain map. If a pixel filter
         // is selected, use ordinary JPEG so the requested look is actually rendered.
         cfg.photoFormat == 3 && ultraHdrAvailable &&
-            cfg.filterId == 0 && !cfg.flat && !cfg.backgroundColorShiftEnabled &&
-            !cfg.portraitPhotoModeEnabled && !cfg.bokehEnhancementEnabled &&
-            (cfg.photoContrastByLens[cfg.cameraId] ?: cfg.photoContrast).coerceIn(0, 100) == 0 &&
-            cfg.rgbRed == 100 && cfg.rgbGreen == 100 && cfg.rgbBlue == 100 -> ImageFormat.JPEG_R
+            (cfg.sensorOutput || (cfg.filterId == 0 && !cfg.flat && !cfg.backgroundColorShiftEnabled &&
+                (cfg.photoContrastByLens[cfg.cameraId] ?: cfg.photoContrast).coerceIn(0, 100) == 0 &&
+                cfg.rgbRed == 100 && cfg.rgbGreen == 100 && cfg.rgbBlue == 100)) &&
+            !cfg.portraitPhotoModeEnabled && !cfg.bokehEnhancementEnabled -> ImageFormat.JPEG_R
         else -> ImageFormat.JPEG
     }
 
@@ -1536,7 +1565,7 @@ class CameraController(
                 }
             )
         )
-        val nrLevel = if (cfg.scene in 1..2) 2 else cfg.photoNr
+        val nrLevel = if (cfg.sensorOutput) 0 else if (cfg.scene in 1..2) 2 else cfg.photoNr
         if (nrLevel == 0) {
             pick(
                 b, CaptureRequest.NOISE_REDUCTION_MODE,
@@ -1550,7 +1579,9 @@ class CameraController(
                 listOf(CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY, CameraMetadata.NOISE_REDUCTION_MODE_FAST)
             )
         }
-        if (!capture && cfg.flat) {
+        applyEdgeMode(b, if (cfg.sensorOutput) 0 else cfg.photoEdgeLevel)
+        applySensorOutputRequest(b)
+        if (!capture && cfg.flat && !cfg.sensorOutput) {
             val modes = chars.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
             if (modes?.contains(CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE) == true) {
                 val pts = Look.FLAT_POINTS
@@ -1882,11 +1913,13 @@ class CameraController(
             val shotBlue = shotRgb?.getOrNull(2)?.coerceIn(0, 200) ?: cfg.rgbBlue
             val sh = Shot(
                 cfg.cameraId, fmt, chars, needRotation(), cfg.photoQuality, reqs.size,
-                cfg.bw, cfg.flat && !cfg.bw, cfg.photoLook, bracket != null, false, cfg.glow, cfg.blue,
-                cfg.filterId, cfg.photoFilterIntensity,
-                (cfg.photoContrastByLens[shotCalibrationLens] ?: cfg.photoContrast).coerceIn(0, 100),
-                shotRed, shotGreen, shotBlue,
-                cfg.backgroundColorShiftEnabled, cfg.backgroundHueShift, cfg.backgroundSaturation, cfg.backgroundTemperature,
+                cfg.bw && !cfg.sensorOutput, cfg.flat && !cfg.bw && !cfg.sensorOutput,
+                if (cfg.sensorOutput) 0 else cfg.photoLook, bracket != null, false,
+                cfg.glow && !cfg.sensorOutput, cfg.blue && !cfg.sensorOutput,
+                if (cfg.sensorOutput) 0 else cfg.filterId, cfg.photoFilterIntensity,
+                if (cfg.sensorOutput) 0 else (cfg.photoContrastByLens[shotCalibrationLens] ?: cfg.photoContrast).coerceIn(0, 100),
+                if (cfg.sensorOutput) 100 else shotRed, if (cfg.sensorOutput) 100 else shotGreen, if (cfg.sensorOutput) 100 else shotBlue,
+                cfg.backgroundColorShiftEnabled && !cfg.sensorOutput, cfg.backgroundHueShift, cfg.backgroundSaturation, cfg.backgroundTemperature,
                 cfg.portraitPhotoModeEnabled, cfg.portraitBlurPercent,
                 cfg.bokehEnhancementEnabled, cfg.bokehStrength, cfg.bokehGlow, cfg.bokehShape,
                 hasValidAutoPortraitConfirmation(),

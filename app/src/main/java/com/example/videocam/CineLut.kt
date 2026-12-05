@@ -12,7 +12,7 @@ import kotlin.math.sqrt
 /**
  * Cinema colour LUTs.
  *
- * Three built-in looks (ids 27, 28, 29) are generated here as 33x33x33 3D LUTs, so they are original
+ * Three built-in looks (ids 33, 34, 35) are generated here as 33x33x33 3D LUTs, so they are original
  * work rather than copies of anyone's proprietary profile. Each one is a filmic tone curve (lifted but
  * clean blacks, gentle mid contrast, long highlight shoulder) plus restrained colour: saturation rolls
  * off in the highlights and deepest shadows, skin hues are pulled slightly toward orange, greens go a
@@ -117,17 +117,17 @@ object CineLut {
 
     private val params: Map<Int, Params> = mapOf(
         // Cinema Natural: clean, neutral, soft shoulder
-        27 to Params(
+        33 to Params(
             floatArrayOf(0.020f, 0.045f, 0.110f, 0.235f, 0.395f, 0.560f, 0.715f, 0.825f, 0.905f, 0.955f),
             0.30f, 0.97f, 0.92f, 5f, 0.95f, 1.0f, 1.0f
         ),
         // Cinema Rich: more contrast and colour depth, deeper blacks, stronger teal/warm split
-        28 to Params(
+        34 to Params(
             floatArrayOf(0.012f, 0.030f, 0.085f, 0.205f, 0.385f, 0.575f, 0.735f, 0.845f, 0.920f, 0.965f),
             0.50f, 1.07f, 0.90f, 7f, 1.00f, 1.6f, 1.5f
         ),
         // Cinema Soft: low contrast, lifted blacks, creamy highlights, gentle colour
-        29 to Params(
+        35 to Params(
             floatArrayOf(0.040f, 0.065f, 0.125f, 0.245f, 0.395f, 0.545f, 0.690f, 0.800f, 0.885f, 0.940f),
             0.25f, 0.88f, 0.88f, 4f, 0.90f, 0.8f, 0.8f
         )

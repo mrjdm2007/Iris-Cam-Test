@@ -173,8 +173,9 @@ object Look {
         "Halation", "Soft Diffusion", "Film Grain", "Anamorphic Flare", "Zeiss Colours (inspired)",
         "Hasselblad Natural Colour (inspired)", "Hasselblad Portrait (inspired)", "Hasselblad Vivid (inspired)",
         "Fujifilm Classic Chrome (inspired)", "Fujifilm Velvia (inspired)", "Fujifilm Astia (inspired)",
-        "Fujifilm Pro Neg (inspired)", "Fujifilm Nostalgic Neg (inspired)", "Cinema Natural",
-        "Cinema Rich", "Cinema Soft", "RED Komodo Cinema (inspired)", "Alexa 35 (inspired)", "Custom LUT"
+        "Fujifilm Pro Neg (inspired)", "Fujifilm Nostalgic Neg (inspired)", "Sony S-Cinetone (inspired)",
+        "Panasonic Lumix Cinelike D (inspired)", "Nikon Natural Colour (inspired)", "RED Komodo Cinema (inspired)", "Alexa 35 (inspired)", "Custom LUT",
+        "Cinema Natural", "Cinema Rich", "Cinema Soft"
     )
 
     private fun filterMatrix(id: Int): ColorMatrix {
@@ -250,7 +251,7 @@ object Look {
         }
     }
 
-    private fun intensityMatrix(id: Int, intensity: Int, reduceRedChroma: Boolean = true): ColorMatrix {
+    private fun intensityMatrix(id: Int, intensity: Int, reduceRedChroma: Boolean = false): ColorMatrix {
         // Cinema LUT looks are applied by the 3D LUT (GPU shaders for preview and video, CPU for stills),
         // so the colour matrix stays neutral for them and nothing is applied twice.
         if (CineLut.has(id)) return ColorMatrix()
@@ -302,7 +303,7 @@ object Look {
     /** Preview grade: look, contrast, then independent RGB gains. */
     fun previewMatrix(
         id: Int, intensity: Int, red: Int = 100, green: Int = 100, blue: Int = 100,
-        contrast: Int = 0, reduceRedChroma: Boolean = true,
+        contrast: Int = 0, reduceRedChroma: Boolean = false,
         postRedChromaReduction: Boolean = false, rgbAfterContrast: Boolean = false
     ): FloatArray {
         // Video applies RGB before contrast; the saved-photo pipeline applies RGB after
@@ -326,7 +327,7 @@ object Look {
 
     fun previewFilter(
         id: Int, intensity: Int, red: Int = 100, green: Int = 100, blue: Int = 100,
-        contrast: Int = 0, reduceRedChroma: Boolean = true,
+        contrast: Int = 0, reduceRedChroma: Boolean = false,
         postRedChromaReduction: Boolean = false, rgbAfterContrast: Boolean = false
     ): ColorMatrixColorFilter = ColorMatrixColorFilter(ColorMatrix(previewMatrix(
         id, intensity, red, green, blue, contrast, reduceRedChroma, postRedChromaReduction, rgbAfterContrast

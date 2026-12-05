@@ -39,7 +39,7 @@ class PreviewGrade {
     /** Video keeps 80% of red chroma after the look (as the recorder shader does); photos use 1. */
     @Volatile var redChroma: Float = 1f
 
-    fun updateLut(d: CineLut.Data?) {
+    fun setLut(d: CineLut.Data?) {
         if (d !== lut) {
             lut = d
             lutVersion++
