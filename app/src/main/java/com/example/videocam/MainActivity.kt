@@ -3804,7 +3804,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 postRedChromaReduction = false,
                 rgbAfterContrast = cfg.mode == 1
             )
-            g.setLut(if (cfg.filterId > 0) CineLut.get(cfg.filterId, cam.lutFlat()) else null)
+            g.updateLut(if (cfg.filterId > 0) CineLut.get(cfg.filterId, cam.lutFlat()) else null)
             g.lutStrength = intensity.coerceIn(0, 100) / 100f
             appliedPreviewGl = true
             appliedPreviewFilterId = Int.MIN_VALUE
