@@ -35,7 +35,7 @@ class GlassDrawable(
         val a = Color.alpha(tint)
         val light = (Color.red(tint) * 299 + Color.green(tint) * 587 + Color.blue(tint) * 114) / 1000 > 150
         // keep a little of the camera picture showing through, more so on dark panels
-        val cap = if (light) 0xE6 else 0xC8
+        val cap = if (light) 0xF2 else 0xDE
         bodyPaint.color = (minOf(a, cap) shl 24) or (tint and 0x00FFFFFF)
     }
 
@@ -47,15 +47,15 @@ class GlassDrawable(
         path.addRoundRect(rect, radii, Path.Direction.CW)
         sheenPaint.shader = LinearGradient(
             0f, rect.top, 0f, rect.bottom,
-            intArrayOf(0x38FFFFFF, 0x10FFFFFF, 0x00FFFFFF, 0x0AFFFFFF),
-            floatArrayOf(0f, 0.30f, 0.65f, 1f),
+            intArrayOf(0x1CFFFFFF, 0x06FFFFFF, 0x00FFFFFF),
+            floatArrayOf(0f, 0.35f, 1f),
             Shader.TileMode.CLAMP
         )
         edgePaint.strokeWidth = strokePx
         edgePaint.shader = LinearGradient(
             rect.left, rect.top, rect.right, rect.bottom,
-            intArrayOf(0x88FFFFFF.toInt(), 0x30FFFFFF, 0x12FFFFFF, 0x38FFFFFF),
-            floatArrayOf(0f, 0.35f, 0.7f, 1f),
+            intArrayOf(0x4DFFFFFF, 0x1AFFFFFF, 0x26FFFFFF),
+            floatArrayOf(0f, 0.55f, 1f),
             Shader.TileMode.CLAMP
         )
         linePaint.strokeWidth = strokePx
@@ -73,9 +73,6 @@ class GlassDrawable(
         canvas.drawPath(path, bodyPaint)
         canvas.drawPath(path, sheenPaint)
         canvas.drawPath(path, edgePaint)
-        // hairline specular highlight along the inside of the top edge
-        val inset = strokePx * 2f
-        canvas.drawLine(rect.left + radii[0] * 0.6f, rect.top + inset, rect.right - radii[0] * 0.6f, rect.top + inset, linePaint)
         if (save >= 0) canvas.restoreToCount(save)
     }
 

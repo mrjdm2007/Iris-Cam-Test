@@ -36,7 +36,10 @@ class PreviewGrade {
     /** When true the preview shows the untouched camera picture (laptop monitoring grabs this view). */
     @Volatile var clean: Boolean = false
 
-    fun updateLut(d: CineLut.Data?) {
+    /** Video keeps 80% of red chroma after the look (as the recorder shader does); photos use 1. */
+    @Volatile var redChroma: Float = 1f
+
+    fun setLut(d: CineLut.Data?) {
         if (d !== lut) {
             lut = d
             lutVersion++
@@ -79,6 +82,7 @@ class PreviewRenderer(
     private var uPeak = 0
     private var uFalse = 0
     private var uTexel = 0
+    private var uRedChroma = 0
     private var aPos = 0
     private var aTc = 0
     private var st: SurfaceTexture? = null
@@ -160,7 +164,7 @@ class PreviewRenderer(
             "uniform samplerExternalOES sTex;uniform sampler2D uLut;" +
             "uniform vec4 uR;uniform vec4 uG;uniform vec4 uB;uniform vec4 uA;uniform vec4 uOffset;" +
             "uniform float uLutOn;uniform float uLutN;uniform float uLutStrength;" +
-            "uniform float uPeak;uniform float uFalse;uniform vec2 uTexel;" +
+            "uniform float uPeak;uniform float uFalse;uniform vec2 uTexel;uniform float uRedChroma;" +
             "float luma(vec3 c){return dot(c,vec3(0.2126,0.7152,0.0722));}" +
             "vec3 lutSample(vec3 c){" +
             "float n=uLutN;float bz=c.b*(n-1.0);float b0=floor(bz);float b1=min(b0+1.0,n-1.0);float fb=bz-b0;" +
@@ -181,6 +185,7 @@ class PreviewRenderer(
             "vec4 g=vec4(dot(uR,c),dot(uG,c),dot(uB,c),dot(uA,c))+uOffset;" +
             "vec3 rgb=clamp(g.rgb,0.0,1.0);" +
             "if(uLutOn>0.5){rgb=mix(rgb,lutSample(rgb),uLutStrength);}" +
+            "float rl=dot(rgb,vec3(0.2126,0.7152,0.0722));rgb.r=rl+(rgb.r-rl)*uRedChroma;" +
             "rgb=clamp(rgb,0.0,1.0);" +
             "vec3 outc=rgb;" +
             "if(uFalse>0.5){outc=falseColor(luma(rgb));}" +
@@ -212,6 +217,7 @@ class PreviewRenderer(
         uPeak = GLES20.glGetUniformLocation(program, "uPeak")
         uFalse = GLES20.glGetUniformLocation(program, "uFalse")
         uTexel = GLES20.glGetUniformLocation(program, "uTexel")
+        uRedChroma = GLES20.glGetUniformLocation(program, "uRedChroma")
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aTc = GLES20.glGetAttribLocation(program, "aTc")
 
@@ -293,6 +299,7 @@ class PreviewRenderer(
                 GLES20.glUniform4f(uA, 0f, 0f, 0f, 1f)
                 GLES20.glUniform4f(uOffset, 0f, 0f, 0f, 0f)
             }
+            GLES20.glUniform1f(uRedChroma, if (clean) 1f else grade.redChroma)
             GLES20.glUniform1f(uLutOn, if (!clean && lut != null) 1f else 0f)
             GLES20.glUniform1f(uLutN, lutN.toFloat())
             GLES20.glUniform1f(uLutStrength, grade.lutStrength.coerceIn(0f, 1f))

@@ -30,7 +30,7 @@ import kotlin.math.sqrt
  * tuned for that. Log-to-Rec.709 LUTs from camera makers expect log footage and will look wrong on it.
  */
 object CineLut {
-    const val CUSTOM_ID = 31
+    const val CUSTOM_ID = 32
     private const val N = 33
     private const val CUSTOM_FILE = "custom_look.cube"
 

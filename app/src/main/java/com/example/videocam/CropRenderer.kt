@@ -34,13 +34,16 @@ class CropRenderer(
     private val srcH: Int,
     private val rotation: Int,
     private val fullFrame: Boolean = false,
-    private val filterMatrix: FloatArray? = null,
+    filterMatrix: FloatArray? = null,
     private val effectId: Int = 0,
     private val effectStrength: Float = 1f,
+    contrastStrength: Float = 0.1f,
     private val portraitOutput: Boolean = false,
-    private val portraitRotationDegrees: Int = 90,
+    private val onRenderError: ((String) -> Unit)? = null,
     private val lut: CineLut.Data? = null,
-    private val lutStrength: Float = 1f
+    private val lutStrength: Float = 1f,
+    /** Red chroma kept after the look (0.80 for looks, 1.0 for untouched Natural footage). */
+    private val redChroma: Float = 0.80f
 ) {
     private val thread = HandlerThread("crop-gl").apply { start() }
     private val handler = Handler(thread.looper)
@@ -57,11 +60,13 @@ class CropRenderer(
     private var uOffset = 0
     private var uEffect = 0
     private var uStrength = 0
+    private var uContrast = 0
     private var uTexel = 0
     private var uLut = 0
     private var uLutOn = 0
     private var uLutN = 0
     private var uLutStrength = 0
+    private var uRedChroma = 0
     private var lutTex = 0
     private var aPos = 0
     private var aTc = 0
@@ -71,6 +76,21 @@ class CropRenderer(
 
     @Volatile
     private var released = false
+    @Volatile private var activeFilterMatrix: FloatArray? = filterMatrix?.copyOf()
+    @Volatile private var activeContrastStrength: Float = contrastStrength
+    private var renderErrorReported = false
+
+    /** Update per-physical-lens grading without rebuilding an active recording session. */
+    fun updateColorGrade(matrix: FloatArray, contrast: Float) {
+        if (released) return
+        val copy = matrix.copyOf()
+        handler.post {
+            if (!released) {
+                activeFilterMatrix = copy
+                activeContrastStrength = contrast.coerceIn(0f, 1f)
+            }
+        }
+    }
 
     @Volatile
     var input: Surface? = null
@@ -162,8 +182,8 @@ class CropRenderer(
         val fs = "#extension GL_OES_EGL_image_external : require\n" +
             "precision highp float;varying vec2 vTc;uniform samplerExternalOES sTex;" +
             "uniform vec4 uR;uniform vec4 uG;uniform vec4 uB;uniform vec4 uA;uniform vec4 uOffset;" +
-            "uniform int uEffect;uniform float uStrength;uniform vec2 uTexel;" +
-            "uniform sampler2D uLut;uniform float uLutOn;uniform float uLutN;uniform float uLutStrength;" +
+            "uniform int uEffect;uniform float uStrength;uniform float uContrast;uniform vec2 uTexel;" +
+            "uniform sampler2D uLut;uniform float uLutOn;uniform float uLutN;uniform float uLutStrength;uniform float uRedChroma;" +
             "vec3 lutSample(vec3 c){" +
             "float n=uLutN;float bz=c.b*(n-1.0);float b0=floor(bz);float b1=min(b0+1.0,n-1.0);float fb=bz-b0;" +
             "float y=(c.g*(n-1.0)+0.5)/n;float rx=c.r*(n-1.0)+0.5;" +
@@ -172,7 +192,8 @@ class CropRenderer(
             "return mix(a,b,fb);}" +
             "void main(){vec4 c=texture2D(sTex,vTc);" +
             "vec4 g=vec4(dot(uR,c),dot(uG,c),dot(uB,c),dot(uA,c))+uOffset;" +
-            "vec3 rgb=g.rgb;" +
+            "float contrast=1.0+clamp(uContrast,0.0,1.0);" +
+            "vec3 rgb=(g.rgb-vec3(0.5))*contrast+vec3(0.5);" +
             "if(uLutOn>0.5){vec3 lc=clamp(rgb,0.0,1.0);rgb=mix(lc,lutSample(lc),uLutStrength);}" +
             "if(uEffect==14){vec3 b=(texture2D(sTex,vTc+vec2(uTexel.x*3.0,0.0)).rgb+" +
             "texture2D(sTex,vTc-vec2(uTexel.x*3.0,0.0)).rgb+" +
@@ -189,10 +210,8 @@ class CropRenderer(
             "rgb+=n*0.045*uStrength;}" +
             "else if(uEffect==17){float lum=dot(rgb,vec3(0.2126,0.7152,0.0722));" +
             "float flare=clamp((lum-0.82)*5.0,0.0,1.0)*0.12*uStrength;rgb+=vec3(flare);}" +
-            "else if(uEffect==30){vec2 radial=(vTc-vec2(0.5))*2.0;" +
-            "vec2 shift=radial*dot(radial,radial)*(0.0018*uStrength);" +
-            "float rr=texture2D(sTex,vTc+shift).r;float bb=texture2D(sTex,vTc-shift).b;" +
-            "rgb=vec3(rr,rgb.g,bb);}" +
+            "float redLuma=dot(rgb,vec3(0.2126,0.7152,0.0722));" +
+            "rgb.r=redLuma+(rgb.r-redLuma)*uRedChroma;" +
             "gl_FragColor=vec4(clamp(rgb,0.0,1.0),c.a);}"
         program = link(compile(GLES20.GL_VERTEX_SHADER, vs), compile(GLES20.GL_FRAGMENT_SHADER, fs))
         uTex = GLES20.glGetUniformLocation(program, "uTex")
@@ -203,63 +222,66 @@ class CropRenderer(
         uOffset = GLES20.glGetUniformLocation(program, "uOffset")
         uEffect = GLES20.glGetUniformLocation(program, "uEffect")
         uStrength = GLES20.glGetUniformLocation(program, "uStrength")
+        uContrast = GLES20.glGetUniformLocation(program, "uContrast")
         uTexel = GLES20.glGetUniformLocation(program, "uTexel")
         uLut = GLES20.glGetUniformLocation(program, "uLut")
         uLutOn = GLES20.glGetUniformLocation(program, "uLutOn")
         uLutN = GLES20.glGetUniformLocation(program, "uLutN")
         uLutStrength = GLES20.glGetUniformLocation(program, "uLutStrength")
+        uRedChroma = GLES20.glGetUniformLocation(program, "uRedChroma")
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aTc = GLES20.glGetAttribLocation(program, "aTc")
 
-        // The camera picture comes in upright as if the phone were held in portrait; turn it to landscape
-        // and let the output bounds cut the top and bottom. yh > 1 means the picture is taller than the frame.
-        val yh = if (portraitOutput) {
-            (outW * srcW.toFloat() / srcH) / outH
+        // Restore workflow #497's handling: SurfaceTexture's transform already
+        // presents the camera frame upright. Do not add another quarter-turn here.
+        val sourceAspect = if (portraitOutput) {
+            srcH.toFloat() / srcW.coerceAtLeast(1)
         } else {
-            (outW * srcH.toFloat() / srcW) / outH
+            srcW.toFloat() / srcH.coerceAtLeast(1)
         }
-        val q = if (portraitOutput && portraitRotationDegrees == 90) {
+        val targetAspect = outW.toFloat() / outH.coerceAtLeast(1)
+        val cropX = maxOf(1f, sourceAspect / targetAspect)
+        val cropY = maxOf(1f, targetAspect / sourceAspect)
+        val q = if (portraitOutput) {
             floatArrayOf(
-                -1f, -yh, 1f, 0f,
-                 1f, -yh, 1f, 1f,
-                -1f,  yh, 0f, 0f,
-                 1f,  yh, 0f, 1f
-            )
-        } else if (portraitOutput) {
-            floatArrayOf(
-                -1f, -yh, 0f, 1f,
-                 1f, -yh, 0f, 0f,
-                -1f,  yh, 1f, 1f,
-                 1f,  yh, 1f, 0f
-            )
-        } else if (fullFrame && rotation == Surface.ROTATION_0) {
-            floatArrayOf(
-                -1f, -yh, 0f, 0f,
-                 1f, -yh, 1f, 0f,
-                -1f,  yh, 0f, 1f,
-                 1f,  yh, 1f, 1f
-            )
-        } else if (fullFrame && rotation == Surface.ROTATION_180) {
-            floatArrayOf(
-                -1f, -yh, 1f, 1f,
-                 1f, -yh, 0f, 1f,
-                -1f,  yh, 1f, 0f,
-                 1f,  yh, 0f, 0f
-            )
-        } else if (rotation == Surface.ROTATION_270) {
-            floatArrayOf(
-                -1f, -yh, 1f, 0f,
-                 1f, -yh, 1f, 1f,
-                -1f,  yh, 0f, 0f,
-                 1f,  yh, 0f, 1f
+                -cropX, -cropY, 0f, 0f,
+                 cropX, -cropY, 1f, 0f,
+                -cropX,  cropY, 0f, 1f,
+                 cropX,  cropY, 1f, 1f
             )
         } else {
-            floatArrayOf(
-                -1f, -yh, 0f, 1f,
-                 1f, -yh, 0f, 0f,
-                -1f,  yh, 1f, 1f,
-                 1f,  yh, 1f, 0f
-            )
+            val yh = (outW * srcH.toFloat() / srcW.coerceAtLeast(1)) / outH.coerceAtLeast(1)
+            val xh = maxOf(1f, 1f / yh)
+            val y = maxOf(1f, yh)
+            if (fullFrame && rotation == Surface.ROTATION_0) {
+                floatArrayOf(
+                    -xh, -y, 0f, 0f,
+                     xh, -y, 1f, 0f,
+                    -xh,  y, 0f, 1f,
+                     xh,  y, 1f, 1f
+                )
+            } else if (fullFrame && rotation == Surface.ROTATION_180) {
+                floatArrayOf(
+                    -xh, -y, 1f, 1f,
+                     xh, -y, 0f, 1f,
+                    -xh,  y, 1f, 0f,
+                     xh,  y, 0f, 0f
+                )
+            } else if (rotation == Surface.ROTATION_270) {
+                floatArrayOf(
+                    -xh, -y, 1f, 0f,
+                     xh, -y, 1f, 1f,
+                    -xh,  y, 0f, 0f,
+                     xh,  y, 0f, 1f
+                )
+            } else {
+                floatArrayOf(
+                    -xh, -y, 0f, 1f,
+                     xh, -y, 0f, 0f,
+                    -xh,  y, 1f, 1f,
+                     xh,  y, 1f, 0f
+                )
+            }
         }
         verts = ByteBuffer.allocateDirect(q.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
         verts.put(q).position(0)
@@ -295,7 +317,9 @@ class CropRenderer(
     private fun draw() {
         val t = st ?: return
         try {
-            EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)
+            if (!EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)) {
+                throw IllegalStateException("EGL could not activate the encoder surface")
+            }
             t.updateTexImage()
             if (!active) return
             t.getTransformMatrix(tm)
@@ -303,7 +327,7 @@ class CropRenderer(
             GLES20.glClearColor(0f, 0f, 0f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             GLES20.glUseProgram(program)
-            val m = filterMatrix
+            val m = activeFilterMatrix
             if (m != null && m.size >= 20) {
                 GLES20.glUniform4f(uR, m[0], m[1], m[2], m[3])
                 GLES20.glUniform4f(uG, m[5], m[6], m[7], m[8])
@@ -319,7 +343,9 @@ class CropRenderer(
             }
             GLES20.glUniform1i(uEffect, effectId)
             GLES20.glUniform1f(uStrength, effectStrength.coerceIn(0f, 1f))
+            GLES20.glUniform1f(uContrast, activeContrastStrength.coerceIn(0f, 1f))
             GLES20.glUniform2f(uTexel, 1f / srcW.coerceAtLeast(1), 1f / srcH.coerceAtLeast(1))
+            GLES20.glUniform1f(uRedChroma, redChroma)
             GLES20.glUniform1f(uLutOn, if (lut != null) 1f else 0f)
             GLES20.glUniform1f(uLutN, (lut?.n ?: 1).toFloat())
             GLES20.glUniform1f(uLutStrength, lutStrength.coerceIn(0f, 1f))
@@ -342,9 +368,18 @@ class CropRenderer(
             val boot = SystemClock.elapsedRealtimeNanos()
             val mono = System.nanoTime()
             val pts = if (abs(ts - boot) < abs(ts - mono)) ts - (boot - mono) else ts
-            EGLExt.eglPresentationTimeANDROID(display, eglSurface, pts)
-            EGL14.eglSwapBuffers(display, eglSurface)
-        } catch (_: Throwable) {
+            if (!EGLExt.eglPresentationTimeANDROID(display, eglSurface, pts)) {
+                throw IllegalStateException("EGL rejected the video frame timestamp")
+            }
+            if (!EGL14.eglSwapBuffers(display, eglSurface)) {
+                throw IllegalStateException("EGL could not submit a frame to the video encoder")
+            }
+        } catch (t: Throwable) {
+            // Don't silently create a black/frozen clip if portrait rotation or EGL rendering fails.
+            if (!renderErrorReported) {
+                renderErrorReported = true
+                onRenderError?.invoke(t.message ?: t.javaClass.simpleName)
+            }
         }
     }
 

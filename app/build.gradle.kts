@@ -32,6 +32,5 @@ android {
 
 dependencies {
     implementation("com.google.android.material:material:1.12.0")
-    // Required by the still-photo portrait, bokeh, and background-colour tools.
     implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
 }
