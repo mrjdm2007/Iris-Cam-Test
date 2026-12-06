@@ -1,5 +1,6 @@
 package com.example.videocam
 
+import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.opengl.EGL14
 import android.opengl.EGLConfig
@@ -43,7 +44,9 @@ class CropRenderer(
     private val lut: CineLut.Data? = null,
     private val lutStrength: Float = 1f,
     /** Red chroma kept after the look. 1.0 = no red chroma cut (left to the RGB sliders). */
-    private val redChroma: Float = 1f
+    private val redChroma: Float = 1f,
+    /** Portrait video: background blur amount 0..1 (0 = off). Uses ML Kit selfie segmentation at ~8 fps. */
+    private val portraitBlur: Float = 0f
 ) {
     private val thread = HandlerThread("crop-gl").apply { start() }
     private val handler = Handler(thread.looper)
@@ -68,6 +71,20 @@ class CropRenderer(
     private var uLutStrength = 0
     private var uRedChroma = 0
     private var lutTex = 0
+    private var uView = 0
+    private var uPortrait = 0
+    private var uBlurPx = 0
+    private var uMask = 0
+    private var uFlipY = 0
+    private var maskTex = 0
+    private var mlFbo = 0
+    private var mlTex = 0
+    private var segmenter: PortraitVideoSegmenter? = null
+    private var lastSegNs = 0L
+    private val mlSize = 256
+    private val mlBuf: java.nio.ByteBuffer by lazy {
+        ByteBuffer.allocateDirect(mlSize * mlSize * 4).order(ByteOrder.nativeOrder())
+    }
     private var aPos = 0
     private var aTc = 0
     private var st: SurfaceTexture? = null
@@ -177,13 +194,59 @@ class CropRenderer(
         }
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
 
-        val vs = "uniform mat4 uTex;attribute vec4 aPos;attribute vec2 aTc;varying vec2 vTc;" +
-            "void main(){gl_Position=aPos;vTc=(uTex*vec4(aTc,0.0,1.0)).xy;}"
+        // Portrait video: person mask texture (starts all-foreground = no blur) and a 256x256 render target
+        // whose picture is handed to the segmenter.
+        val maskIds = IntArray(1)
+        GLES20.glGenTextures(1, maskIds, 0)
+        maskTex = maskIds[0]
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTex)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+        val white = ByteBuffer.allocateDirect(1).order(ByteOrder.nativeOrder())
+        white.put(0xFF.toByte()).position(0)
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, 1, 1, 0, GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, white)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        if (portraitBlur > 0f) {
+            val fb = IntArray(1)
+            val ft = IntArray(1)
+            GLES20.glGenFramebuffers(1, fb, 0)
+            GLES20.glGenTextures(1, ft, 0)
+            mlFbo = fb[0]
+            mlTex = ft[0]
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mlTex)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexImage2D(
+                GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, mlSize, mlSize, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null
+            )
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mlFbo)
+            GLES20.glFramebufferTexture2D(
+                GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, mlTex, 0
+            )
+            val status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            if (status == GLES20.GL_FRAMEBUFFER_COMPLETE) {
+                segmenter = PortraitVideoSegmenter { m, w, h ->
+                    handler.post { if (!released) uploadMask(m, w, h) }
+                }
+            }
+        }
+
+        val vs = "uniform mat4 uTex;uniform float uFlipY;attribute vec4 aPos;attribute vec2 aTc;varying vec2 vTc;" +
+            "void main(){gl_Position=vec4(aPos.x,aPos.y*uFlipY,aPos.z,aPos.w);vTc=(uTex*vec4(aTc,0.0,1.0)).xy;}"
         val fs = "#extension GL_OES_EGL_image_external : require\n" +
             "precision highp float;varying vec2 vTc;uniform samplerExternalOES sTex;" +
             "uniform vec4 uR;uniform vec4 uG;uniform vec4 uB;uniform vec4 uA;uniform vec4 uOffset;" +
             "uniform int uEffect;uniform float uStrength;uniform float uContrast;uniform vec2 uTexel;" +
             "uniform sampler2D uLut;uniform float uLutOn;uniform float uLutN;uniform float uLutStrength;uniform float uRedChroma;" +
+            "uniform sampler2D uMask;uniform float uPortrait;uniform float uBlurPx;uniform vec2 uView;" +
             "vec3 lutSample(vec3 c){" +
             "float n=uLutN;float bz=c.b*(n-1.0);float b0=floor(bz);float b1=min(b0+1.0,n-1.0);float fb=bz-b0;" +
             "float y=(c.g*(n-1.0)+0.5)/n;float rx=c.r*(n-1.0)+0.5;" +
@@ -191,6 +254,13 @@ class CropRenderer(
             "vec3 b=texture2D(uLut,vec2((b1*n+rx)/(n*n),y)).rgb;" +
             "return mix(a,b,fb);}" +
             "void main(){vec4 c=texture2D(sTex,vTc);" +
+            "if(uPortrait>0.5){" +
+            "vec2 ouv=gl_FragCoord.xy/uView;" +
+            "float fg=smoothstep(0.30,0.70,texture2D(uMask,vec2(ouv.x,1.0-ouv.y)).r);" +
+            "if(fg<0.99){vec3 acc=vec3(0.0);" +
+            "for(int i=0;i<12;i++){float a=float(i)*2.39996;float r=uBlurPx*sqrt((float(i)+0.5)/12.0);" +
+            "acc+=texture2D(sTex,vTc+vec2(cos(a),sin(a))*r*uTexel).rgb;}" +
+            "c.rgb=mix(acc/12.0,c.rgb,fg);}}" +
             "vec4 g=vec4(dot(uR,c),dot(uG,c),dot(uB,c),dot(uA,c))+uOffset;" +
             "float contrast=1.0+clamp(uContrast,0.0,1.0);" +
             "vec3 rgb=(g.rgb-vec3(0.5))*contrast+vec3(0.5);" +
@@ -229,6 +299,11 @@ class CropRenderer(
         uLutN = GLES20.glGetUniformLocation(program, "uLutN")
         uLutStrength = GLES20.glGetUniformLocation(program, "uLutStrength")
         uRedChroma = GLES20.glGetUniformLocation(program, "uRedChroma")
+        uView = GLES20.glGetUniformLocation(program, "uView")
+        uPortrait = GLES20.glGetUniformLocation(program, "uPortrait")
+        uBlurPx = GLES20.glGetUniformLocation(program, "uBlurPx")
+        uMask = GLES20.glGetUniformLocation(program, "uMask")
+        uFlipY = GLES20.glGetUniformLocation(program, "uFlipY")
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aTc = GLES20.glGetAttribLocation(program, "aTc")
 
@@ -346,6 +421,15 @@ class CropRenderer(
             GLES20.glUniform1f(uContrast, activeContrastStrength.coerceIn(0f, 1f))
             GLES20.glUniform2f(uTexel, 1f / srcW.coerceAtLeast(1), 1f / srcH.coerceAtLeast(1))
             GLES20.glUniform1f(uRedChroma, redChroma)
+            GLES20.glUniform1f(uPortrait, if (segmenter != null) 1f else 0f)
+            // subtle: 1 px at the lowest setting up to about 13 px, scaled to the camera frame height
+            GLES20.glUniform1f(uBlurPx, (1f + 12f * portraitBlur.coerceIn(0f, 1f)) * (srcH / 1080f))
+            GLES20.glUniform2f(uView, outW.toFloat(), outH.toFloat())
+            GLES20.glUniform1f(uFlipY, 1f)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTex)
+            GLES20.glUniform1i(uMask, 2)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glUniform1f(uLutOn, if (lut != null) 1f else 0f)
             GLES20.glUniform1f(uLutN, (lut?.n ?: 1).toFloat())
             GLES20.glUniform1f(uLutStrength, lutStrength.coerceIn(0f, 1f))
@@ -362,6 +446,7 @@ class CropRenderer(
             GLES20.glEnableVertexAttribArray(aTc)
             GLES20.glVertexAttribPointer(aTc, 2, GLES20.GL_FLOAT, false, 16, verts)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            if (segmenter != null) segmentationPass()
             // The recorder's audio runs on the monotonic clock; frames that reach us straight from the camera are
             // stamped on the boot clock (it keeps counting while the phone sleeps), which made clips look hours long.
             val ts = t.timestamp
@@ -383,9 +468,55 @@ class CropRenderer(
         }
     }
 
+    /** About 8 times a second: draw the recorded framing at 256x256, read it back and give it to the segmenter. */
+    private fun segmentationPass() {
+        val seg = segmenter ?: return
+        val now = System.nanoTime()
+        if (seg.isBusy || now - lastSegNs < 125_000_000L) return
+        lastSegNs = now
+        try {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mlFbo)
+            GLES20.glViewport(0, 0, mlSize, mlSize)
+            GLES20.glUniform1f(uPortrait, 0f)
+            GLES20.glUniform1f(uFlipY, -1f)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            mlBuf.clear()
+            GLES20.glReadPixels(0, 0, mlSize, mlSize, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, mlBuf)
+            mlBuf.rewind()
+            val bmp = Bitmap.createBitmap(mlSize, mlSize, Bitmap.Config.ARGB_8888)
+            bmp.copyPixelsFromBuffer(mlBuf)
+            seg.submit(bmp)
+        } finally {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glViewport(0, 0, outW, outH)
+            GLES20.glUniform1f(uPortrait, 1f)
+            GLES20.glUniform1f(uFlipY, 1f)
+        }
+    }
+
+    /** Runs on the GL thread: replace the person mask. */
+    private fun uploadMask(mask: ByteArray, w: Int, h: Int) {
+        try {
+            if (!EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)) return
+            val buf = ByteBuffer.allocateDirect(w * h).order(ByteOrder.nativeOrder())
+            buf.put(mask).position(0)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTex)
+            GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, w, h, 0, GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, buf)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        } catch (_: Throwable) {
+        }
+    }
+
     fun release() {
         if (released) return
         released = true
+        try {
+            segmenter?.close()
+        } catch (_: Throwable) {
+        }
+        segmenter = null
         val latch = CountDownLatch(1)
         handler.post {
             try {

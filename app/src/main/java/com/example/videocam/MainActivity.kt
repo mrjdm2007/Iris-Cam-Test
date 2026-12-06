@@ -613,6 +613,15 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun popup(anchor: View, items: List<Pair<String, () -> Unit>>) {
+        if (items.size > 14) {
+            // Long menus (Looks) open as a scrollable list so every item can be reached.
+            val title = (anchor as? TextView)?.text?.toString()?.replace("▾", "")?.trim() ?: ""
+            MaterialAlertDialogBuilder(this)
+                .setTitle(title)
+                .setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }
+                .show()
+            return
+        }
         val pm = PopupMenu(this, anchor)
         items.forEachIndexed { i, p -> pm.menu.add(0, i, i, p.first) }
         pm.setOnMenuItemClickListener { mi ->
@@ -843,7 +852,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         box.addView(enabled)
         val amountLabel = TextView(this).apply { text = if (cfg.portraitBlurPercent == 40) "BACKGROUND BLUR · AUTO" else "BACKGROUND BLUR · MANUAL ${cfg.portraitBlurPercent}%"; setTextColor(0xFFF3F0E8.toInt()); textSize = 12f; setPadding(0, dp(10), 0, 0) }
         box.addView(amountLabel)
-        val amount = SeekBar(this).apply { max = 100; progress = cfg.portraitBlurPercent.coerceIn(0,100) }
+        val amount = SeekBar(this).apply { max = 200; progress = cfg.portraitBlurPercent.coerceIn(0,200) }
         box.addView(amount, LinearLayout.LayoutParams(MATCH, WRAP))
         enabled.setOnCheckedChangeListener { _, checked -> cfg.portraitPhotoModeEnabled = checked; cfgDirty = true; amount.isEnabled = checked }
         amount.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -1966,12 +1975,31 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val refH = if (portrait) 2576f else 1158f
         val loc = IntArray(2)
         root.getLocationOnScreen(loc)
-        val cx = (t[0] + t[2]) / 2f * dm.widthPixels / refW - loc[0]
-        val cy = (t[1] + t[3]) / 2f * dm.heightPixels / refH - loc[1]
+        val sx = dm.widthPixels / refW
+        val sy = dm.heightPixels / refH
         f.setPanelSizePercent(50)
-        f.x = cx - f.width / 2f
-        f.y = cy - f.height / 2f
+        if (f.key == "readouts" || f.key == "zoomPanel" || f.key == "exposurePanel") {
+            // These panels change width with the mode (photo readouts are wider): keep their left/top edge
+            // where the reference puts it so they only grow to the right. In photo mode the readouts sit
+            // below the AF button instead of on top of it.
+            val top = if (f.key == "readouts" && portrait && cfg.mode == 1) 590 else t[1]
+            f.x = t[0] * sx - loc[0]
+            f.y = top * sy - loc[1]
+        } else {
+            val cx = (t[0] + t[2]) / 2f * sx - loc[0]
+            val cy = (t[1] + t[3]) / 2f * sy - loc[1]
+            f.x = cx - f.width / 2f
+            f.y = cy - f.height / 2f
+        }
         f.post { f.clampIntoParent() }
+    }
+
+    private var lastLayoutMode = -1
+
+    /** Panels you have not moved yourself follow the reference layout for the current mode. */
+    private fun reapplyUnsavedDefaults() {
+        val prefs = layoutPrefs()
+        frames.forEach { if (prefs.getString(it.key, null) == null) applyDefaultTarget(it) }
     }
 
     private fun quick14(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("btn14x", true)
@@ -1979,7 +2007,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     /** Portrait on/off, blur %, bokeh on/off, bokeh strength as they were before the 1.4x button changed them. */
     private var quick14Saved: IntArray? = null
 
-    /** 1.4x button: 1.4x crop, and in photo mode Portrait at 80% and Bokeh enhancement at 60%. Tap again to undo. */
+    /** 1.4x button: 1.4x crop, and in photo mode Portrait at 100% and Bokeh enhancement at 60%. Tap again to undo. */
     private fun toggleQuick14() {
         val on = Math.abs(cam.zoom - 1.4f) < 0.08f
         if (!on) {
@@ -1990,12 +2018,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     if (cfg.bokehEnhancementEnabled) 1 else 0, cfg.bokehStrength
                 )
                 cfg.portraitPhotoModeEnabled = true
-                cfg.portraitBlurPercent = 80
+                cfg.portraitBlurPercent = 100
                 cfg.bokehEnhancementEnabled = true
                 cfg.bokehStrength = 60
                 cfgDirty = true
                 applyLive()
-                toast("1.4x · Portrait 80% · Bokeh 60%")
+                toast("1.4x · Portrait 100% · Bokeh 60%")
             }
         } else {
             cam.setZoom(1f)
@@ -2023,16 +2051,90 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun sensorOutputItem(): Pair<String, () -> Unit> =
-        "Sensor output (no processing): ${if (cfg.sensorOutput) "On" else "Off"}" to {
-            if (idle()) {
-                cfg.sensorOutput = !cfg.sensorOutput
+        "Sensor output: ${if (cfg.sensorOutput) "On" else "Off"}…" to { showSensorOutputDialog() }
+
+    private fun showSensorOutputDialog() {
+        if (!idle()) return
+        val labels = arrayOf(
+            "Sensor output (no processing)",
+            "Disable stabilization",
+            "Disable noise reduction"
+        )
+        val checked = booleanArrayOf(cfg.sensorOutput, cfg.sensorDisableStab, cfg.sensorDisableNr)
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Sensor output")
+            .setMessage(
+                "On: no looks, contrast, RGB trim, flat profile, sharpening or colour-fringe correction; plain " +
+                    "sRGB tone curve. Portrait and bokeh stay on.\n\nStabilization and noise reduction are kept " +
+                    "unless you tick them off below."
+            )
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
+            .setPositiveButton("Done") { _, _ ->
+                cfg.sensorOutput = checked[0]
+                cfg.sensorDisableStab = checked[1]
+                cfg.sensorDisableNr = checked[2]
                 cfgDirty = true
                 store.save("last", cfg)
                 if (cfg.mode == 0) streamChanged() else applyLive()
                 refreshUi()
-                toast(if (cfg.sensorOutput) "Sensor output on: no looks, contrast, RGB, noise reduction or sharpening" else "Sensor output off")
             }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun portraitVideoItem(): Pair<String, () -> Unit> =
+        "Portrait video: ${if (cfg.portraitVideo) "On · ${cfg.portraitVideoBlur}%" else "Off"}…" to { showPortraitVideoDialog() }
+
+    private fun showPortraitVideoDialog() {
+        if (!idle()) return
+        var blur = cfg.portraitVideoBlur
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(8))
         }
+        val check = CheckBox(this).apply {
+            text = "Portrait video (background blur)"
+            setTextColor(0xFFF3F0E8.toInt())
+            isChecked = cfg.portraitVideo
+        }
+        val label = TextView(this).apply {
+            text = "BLUR · $blur%"
+            setTextColor(0xFFF3F0E8.toInt())
+            textSize = 12f
+        }
+        val seek = SeekBar(this).apply {
+            max = 100
+            progress = blur
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                    blur = value
+                    label.text = "BLUR · $value%"
+                }
+                override fun onStartTrackingTouch(bar: SeekBar?) {}
+                override fun onStopTrackingTouch(bar: SeekBar?) {}
+            })
+        }
+        box.addView(check)
+        box.addView(label)
+        box.addView(seek, LinearLayout.LayoutParams(MATCH, WRAP))
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Portrait video")
+            .setMessage(
+                "Subtle background blur in the recorded video. Works at 1080p and below, 30 fps or less. " +
+                    "ML Kit Selfie Segmentation looks at a 256×256 picture about 8 times a second, so it follows " +
+                    "people best and the blur is kept light. It is applied to the recording, not the live preview."
+            )
+            .setView(box)
+            .setPositiveButton("Done") { _, _ ->
+                cfg.portraitVideo = check.isChecked
+                cfg.portraitVideoBlur = blur
+                cfgDirty = true
+                store.save("last", cfg)
+                streamChanged()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
 
     private fun showEdgeSlider(video: Boolean) {
         if (!idle()) return
@@ -2122,9 +2224,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
     // ---------- menus ----------
 
     private fun resLabel(): String {
-        val base = if (cfg.height == 2160) "4K" else "${cfg.height}p"
+        val shownH = if (cfg.outH in 1 until cfg.height) cfg.outH else cfg.height
+        val base = heightLabel(shownH)
         val r = if (::cam.isInitialized) cam.effRatio() else 0
         return if (r > 0) "$base ${Ratios.NAMES[r]}" else base
+    }
+
+    private fun heightLabel(h: Int) = when (h) {
+        2160 -> "4K"
+        1728 -> "3K"
+        else -> "${h}p"
     }
 
     private fun codecLabel() = if (cfg.hevc) "H.265" else "H.264"
@@ -2148,10 +2257,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun videoImageItems(): List<Pair<String, () -> Unit>> = listOf(
         sensorOutputItem(),
+        portraitVideoItem(),
         edgeItem(true),
         "Contrast by lens: ${runCatching { cam.cameraLabel(cfg.cameraId) }.getOrDefault(cfg.cameraId)} · ${(cfg.videoContrastByLens[cfg.cameraId] ?: cfg.videoContrast).coerceIn(0, 100)}%" to { showVideoLensContrastPicker() },
-        "Stabilization: ${when (cfg.stab) { 2 -> "EIS + OIS"; 1 -> "EIS only"; else -> "Off" }}" to {
-            choose("Video stabilization", listOf("Off", "EIS only", "EIS + OIS")) {
+        "Stabilization: ${when (cfg.stab) { 3 -> "OIS only"; 2 -> "EIS + OIS"; 1 -> "EIS only"; else -> "Off" }}" to {
+            choose("Video stabilization", listOf("Off", "EIS only", "EIS + OIS", "OIS only")) {
                 cfg.stab = it
                 cfgDirty = true
                 applyLive()
@@ -2596,6 +2706,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
     // ---------- refresh ----------
 
     private fun refreshUi() {
+        if (::root.isInitialized && cfg.mode != lastLayoutMode) {
+            lastLayoutMode = cfg.mode
+            root.postDelayed({ reapplyUnsavedDefaults() }, 150L)
+        }
         val photo = cfg.mode == 1
         formatChip.text = "FORMAT ▾"
         setActive(formatChip, false)
@@ -2632,7 +2746,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // Focus tools expand downward from AF only while manual focus is active.
         val mfToolsVis = if (!photo && cam.manualFocus) View.VISIBLE else View.GONE
         listOf(aChip, bChip, rackChip, rackTimeChip).forEach { it.visibility = mfToolsVis }
-        tTorch.text = if (photo) "\u26A1 " + arrayOf("OFF", "ON", "AUTO")[cfg.flashMode.coerceIn(0, 2)] else "\u26A1"
+        val flashBlocked = photo && cfg.photoExposureMode != 0
+        tTorch.text = if (flashBlocked) "\u26A1 N/A" else if (photo) "\u26A1 " + arrayOf("OFF", "ON", "AUTO")[cfg.flashMode.coerceIn(0, 2)] else "\u26A1"
+        tTorch.alpha = if (flashBlocked) 0.45f else 1f
         tTorch.textSize = if (photo) 11f else 18f
         setRecLook(cam.recording)
 
@@ -2640,7 +2756,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         setActive(t2x, if (quick14()) Math.abs(cam.zoom - 1.4f) < 0.08f else cam.zoom >= 1.9f)
         setActive(tPeak, cfg.peak > 0)
         setActive(tFalse, falseOn)
-        setActive(tTorch, if (photo) cfg.flashMode != 0 else cam.torch)
+        setActive(tTorch, if (photo) (cfg.flashMode != 0 && !flashBlocked) else cam.torch)
         tTimer.text = if (cfg.timer == 0) "TIMER" else "TIMER ${cfg.timer}s"
         applySliderWidths()
         if (::sharedRackTime.isInitialized) sharedRackTime.text = rackSeconds.toString() + "s"
@@ -2849,18 +2965,28 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (!idle()) return
         val available = cam.sizes
         if (available.isEmpty()) return
-        val preferred = listOf(2160, 1440, 1080, 720)
+        // 4K, 3K, 1440p and 1080p. A size the camera lists is recorded natively; 3K and 1440p fall back to
+        // being rendered by the GPU from the next larger camera size when the camera doesn't list them.
+        val preferred = listOf(2160, 1728, 1440, 1080)
+        class ResChoice(val source: android.util.Size, val outH: Int, val label: String)
         val choices = preferred.mapNotNull { h ->
-            available.firstOrNull { it.height == h }?.let { size ->
-                val label = if (h == 2160) "4K" else "${h}p"
-                size to "$label  (${size.width}\u00D7${size.height})"
+            val native = available.firstOrNull { it.height == h }
+            if (native != null) {
+                ResChoice(native, 0, "${heightLabel(h)}  (${native.width}\u00D7${native.height})")
+            } else {
+                val src = available.filter { it.height > h }.minByOrNull { it.height }
+                if (src == null) null else {
+                    val w = ((h * 16 / 9) / 2) * 2
+                    ResChoice(src, h, "${heightLabel(h)}  (${w}\u00D7${h})  \u00B7 rendered from ${heightLabel(src.height)}")
+                }
             }
         }
         if (choices.isEmpty()) return
-        choose("Resolution", choices.map { it.second }) {
-            val size = choices[it].first
-            cfg.width = size.width
-            cfg.height = size.height
+        choose("Resolution", choices.map { it.label }) {
+            val c = choices[it]
+            cfg.width = c.source.width
+            cfg.height = c.source.height
+            cfg.outH = c.outH
             streamChanged()
         }
     }
@@ -2917,6 +3043,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
             toast("This lens has no flash")
             return
         }
+        if (cfg.photoExposureMode != 0) {
+            toast("Flash is not available in ${if (cfg.photoExposureMode == 1) "Smart" else "Manual"} exposure mode. Switch to Auto to use it.")
+            return
+        }
         cfg.flashMode = (cfg.flashMode + 1) % 3
         applyLive()
     }
@@ -2924,14 +3054,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun pickPhotoRes() {
         if (!idle()) return
         if (cfg.photoW > 0 && cfg.photoH > 0 &&
-            cfg.photoW.toLong() * cfg.photoH < 6_000_000L) {
+            cfg.photoW.toLong() * cfg.photoH < 6_000_000L && !(cfg.photoW == 1920 && cfg.photoH == 1080)) {
             cfg.photoW = 0
             cfg.photoH = 0
             streamChanged()
         }
         val allSizes = cam.captureSizes()
-        // Photo mode only offers capture sizes of at least 6 megapixels.
-        val s = allSizes.filter { it.width.toLong() * it.height >= 6_000_000L }
+        // Photo sizes of at least 6 megapixels, plus 2.07 MP (1920x1080).
+        val s = allSizes.filter {
+            it.width.toLong() * it.height >= 6_000_000L || (it.width == 1920 && it.height == 1080)
+        }.sortedByDescending { it.width.toLong() * it.height }
         if (s.isEmpty()) {
             toast("This lens does not report a photo size of 6 MP or higher")
             return
@@ -2944,10 +3076,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
             return
         }
         choose(
-            "Photo size · 6 MP minimum",
+            "Photo size",
             s.map {
                 val big = it.width.toLong() * it.height > cam.lensSafeArea
-                "%.1f MP  (%d\u00D7%d)%s".format(it.width * it.height / 1e6, it.width, it.height, if (big) "  \u00B7 main lens only" else "")
+                "%.2f MP  (%d\u00D7%d)%s".format(it.width * it.height / 1e6, it.width, it.height, if (big) "  \u00B7 main lens only" else "")
             }
         ) {
             cfg.photoW = s[it].width
@@ -3781,7 +3913,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 cam.grade.matrix = floatArrayOf(
                     1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f
                 )
-                cam.grade.updateLut(null)
+                cam.grade.setLut(null)
             }
             appliedPreviewFilterId = Int.MIN_VALUE
             return
@@ -3804,7 +3936,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 postRedChromaReduction = false,
                 rgbAfterContrast = cfg.mode == 1
             )
-            g.updateLut(if (cfg.filterId > 0) CineLut.get(cfg.filterId, cam.lutFlat()) else null)
+            g.setLut(if (cfg.filterId > 0) CineLut.get(cfg.filterId, cam.lutFlat()) else null)
             g.lutStrength = intensity.coerceIn(0, 100) / 100f
             appliedPreviewGl = true
             appliedPreviewFilterId = Int.MIN_VALUE
@@ -4197,6 +4329,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
         refreshZoomSlider()
         expSliderManual = null
         refreshUi()
+    }
+
+    override fun onPreviewGl(active: Boolean) {
+        runOnUiThread { applyBwLook() }
     }
 
     override fun onPreviewSize(w: Int, h: Int) {

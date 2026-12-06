@@ -191,7 +191,7 @@ internal object PhotoGpuProcessor {
     fun gaussianBlur(source: Bitmap, radiusPixels: Float): Bitmap? {
         if (source.isRecycled || radiusPixels <= 0f) return null
         return render(source, null, FloatArray(1), 1, 1, 5, 0f, 1f, 0f,
-            radiusPixels = radiusPixels.coerceIn(0.5f, 12f))
+            radiusPixels = radiusPixels.coerceIn(0.5f, 18f))
     }
 
     /** Edge-aware GPU smoothing with restrained detail recovery. */

@@ -19,9 +19,9 @@ object PhotoPortraitBlur {
     }
 
     fun apply(source: Bitmap, percent: Int, detectedFaceCount: Int = 0): Bitmap? {
-        val manual = percent.coerceIn(0, 100) != 40
+        val manual = percent.coerceIn(0, 200) != 40
         if (source.width < 2 || source.height < 2) return source.copy(Bitmap.Config.ARGB_8888, true)
-        if (manual && percent.coerceIn(0, 100) == 0) return source.copy(Bitmap.Config.ARGB_8888, true)
+        if (manual && percent.coerceIn(0, 200) == 0) return source.copy(Bitmap.Config.ARGB_8888, true)
         if (!manual && detectedFaceCount <= 0) return source.copy(Bitmap.Config.ARGB_8888, true)
         val scale = min(1f, 1024f / max(source.width, source.height))
         val sw = max(1, (source.width * scale).roundToInt())
@@ -36,7 +36,8 @@ object PhotoPortraitBlur {
             val foregroundRatio = mask.count { it >= 0.5f }.toFloat() / mask.size.coerceAtLeast(1)
             // Slider position 40% means Auto. A single face with a small foreground
             // footprint is treated as a person in a wide landscape composition.
-            val amount = if (manual) percent.coerceIn(0, 100) else when {
+            // The slider runs to 200%: up to 100% is the established blur, 100-200% keeps adding blur.
+            val amount = if (manual) percent.coerceIn(0, 200) else when {
                 detectedFaceCount >= 2 -> 35
                 detectedFaceCount == 1 && foregroundRatio < 0.20f -> 40
                 detectedFaceCount == 1 -> 80
@@ -45,8 +46,8 @@ object PhotoPortraitBlur {
             if (amount == 0) return source.copy(Bitmap.Config.ARGB_8888, true)
 
             // Prefer a full-resolution GPU blur; retain the original CPU resize fallback.
-            val downsample = (100 - (amount * 0.72f)).roundToInt().coerceIn(12, 100)
-            val radius = (1f + (100 - downsample) / 10f).coerceIn(1f, 9f)
+            val downsample = (100 - (amount * 0.72f)).roundToInt().coerceIn(6, 100)
+            val radius = (1f + amount * 0.072f).coerceIn(1f, 16f)
             val gpuBlur = runCatching { PhotoGpuProcessor.gaussianBlur(source, radius) }.getOrNull()
             val blur = gpuBlur ?: run {
                 val bw = max(1, source.width * downsample / 100)

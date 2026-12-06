@@ -52,7 +52,7 @@ data class Config(
     var stab: Int = 2,               // 0 = off, 2 = OIS + EIS where supported
     var flat: Boolean = false,
     var manualExposure: Boolean = false, // video exposure only
-    var photoExposureMode: Int = 1, // 0 = Auto, 1 = Smart, 2 = Manual
+    var photoExposureMode: Int = 0, // 0 = Auto (default), 1 = Smart, 2 = Manual
     var shutterDenom: Int = 50,      // shutter = 1/shutterDenom seconds
     var iso: Int = 100,
     var ev: Int = 0,                 // exposure compensation in camera steps (auto mode)
@@ -111,10 +111,15 @@ data class Config(
     var edgeLevel: Int = 0,          // video edge enhancement: 0 off, 1 standard (camera default), 2 high
     var photoEdgeLevel: Int = 1,     // photo edge enhancement: 0 off, 1 standard (camera default), 2 high
     var sensorOutput: Boolean = false, // image menu: no processing (sensor output); portrait and bokeh stay on
+    var outH: Int = 0,                 // 0 = record at the camera size; otherwise record this height (16:9) rendered by the GPU
+    var portraitVideo: Boolean = false, // video: subtle background blur from selfie segmentation (1080p30 and below)
+    var portraitVideoBlur: Int = 25,    // portrait video blur amount 0..100 (25 = very subtle)
+    var sensorDisableStab: Boolean = false, // sensor output: also switch stabilization off (default: keep it)
+    var sensorDisableNr: Boolean = false,   // sensor output: also switch noise reduction off (default: keep it)
     var chromaticAberrationCorrection: Boolean = true, // request ISP lateral colour-fringe correction
     var lensKeys: Boolean = false,   // show the 0.5x / 1x / 2.7x shortcut buttons
     var haptics: Boolean = true,     // subtle shutter and manual slider feedback
-    var ver: Int = 16
+    var ver: Int = 17
 ) {
     fun copyFrom(o: Config) {
         cameraId = o.cameraId
@@ -186,6 +191,11 @@ data class Config(
         edgeLevel = o.edgeLevel
         photoEdgeLevel = o.photoEdgeLevel
         sensorOutput = o.sensorOutput
+        outH = o.outH
+        portraitVideo = o.portraitVideo
+        portraitVideoBlur = o.portraitVideoBlur
+        sensorDisableStab = o.sensorDisableStab
+        sensorDisableNr = o.sensorDisableNr
         chromaticAberrationCorrection = o.chromaticAberrationCorrection
         lensKeys = o.lensKeys
         haptics = o.haptics
@@ -229,7 +239,7 @@ data class Config(
         .put("photoNrOff", photoNrOff)
         .put("backgroundColorShiftEnabled", backgroundColorShiftEnabled)
         .put("portraitPhotoModeEnabled", portraitPhotoModeEnabled)
-        .put("portraitBlurPercent", portraitBlurPercent.coerceIn(0, 100))
+        .put("portraitBlurPercent", portraitBlurPercent.coerceIn(0, 200))
         .put("bokehEnhancementEnabled", bokehEnhancementEnabled)
         .put("bokehStrength", bokehStrength.coerceIn(0, 100))
         .put("bokehGlow", bokehGlow.coerceIn(0, 100))
@@ -262,6 +272,11 @@ data class Config(
         .put("edgeLevel", edgeLevel)
         .put("photoEdgeLevel", photoEdgeLevel)
         .put("sensorOutput", sensorOutput)
+        .put("outH", outH)
+        .put("portraitVideo", portraitVideo)
+        .put("portraitVideoBlur", portraitVideoBlur)
+        .put("sensorDisableStab", sensorDisableStab)
+        .put("sensorDisableNr", sensorDisableNr)
         .put("chromaticAberrationCorrection", chromaticAberrationCorrection)
         .put("lensKeys", lensKeys)
         .put("haptics", haptics)
@@ -338,7 +353,7 @@ data class Config(
                 stab = o.optInt("stab", d.stab),
                 flat = o.optBoolean("flat", d.flat),
                 manualExposure = o.optBoolean("manualExposure", d.manualExposure),
-                photoExposureMode = o.optInt("photoExposureMode", if (o.optInt("mode", d.mode) == 1 && o.optBoolean("manualExposure", false)) 2 else if (o.optBoolean("smartIso", d.smartIso)) 1 else 0).coerceIn(0, 2),
+                photoExposureMode = o.optInt("photoExposureMode", if (o.optInt("mode", d.mode) == 1 && o.optBoolean("manualExposure", false)) 2 else 0).coerceIn(0, 2).let { if (oldVersion < 17 && it == 1) 0 else it },
                 shutterDenom = o.optInt("shutterDenom", d.shutterDenom),
                 iso = o.optInt("iso", d.iso),
                 ev = o.optInt("ev", d.ev),
@@ -364,7 +379,7 @@ data class Config(
                 photoNrOff = o.optBoolean("photoNrOff", d.photoNrOff),
                 backgroundColorShiftEnabled = o.optBoolean("backgroundColorShiftEnabled", d.backgroundColorShiftEnabled),
                 portraitPhotoModeEnabled = if (oldVersion < 11) false else o.optBoolean("portraitPhotoModeEnabled", d.portraitPhotoModeEnabled),
-                portraitBlurPercent = if (oldVersion < 12) 50 else o.optInt("portraitBlurPercent", d.portraitBlurPercent).coerceIn(0, 100),
+                portraitBlurPercent = if (oldVersion < 12) 50 else o.optInt("portraitBlurPercent", d.portraitBlurPercent).coerceIn(0, 200),
                 bokehEnhancementEnabled = if (oldVersion < 11) false else o.optBoolean("bokehEnhancementEnabled", d.bokehEnhancementEnabled),
                 bokehStrength = if (oldVersion < 13) 25 else o.optInt("bokehStrength", d.bokehStrength).coerceIn(0, 100),
                 bokehGlow = (o.optInt("bokehGlow", d.bokehGlow).let { stored -> if (oldVersion < 9 && stored == 40) 50 else stored }).coerceIn(0, 100),
@@ -397,6 +412,11 @@ data class Config(
                 edgeLevel = o.optInt("edgeLevel", d.edgeLevel).coerceIn(0, 2),
                 photoEdgeLevel = o.optInt("photoEdgeLevel", d.photoEdgeLevel).coerceIn(0, 2),
                 sensorOutput = o.optBoolean("sensorOutput", d.sensorOutput),
+                outH = o.optInt("outH", d.outH).coerceIn(0, 2160),
+                portraitVideo = o.optBoolean("portraitVideo", d.portraitVideo),
+                portraitVideoBlur = o.optInt("portraitVideoBlur", d.portraitVideoBlur).coerceIn(0, 100),
+                sensorDisableStab = o.optBoolean("sensorDisableStab", d.sensorDisableStab),
+                sensorDisableNr = o.optBoolean("sensorDisableNr", d.sensorDisableNr),
                 chromaticAberrationCorrection = o.optBoolean("chromaticAberrationCorrection", d.chromaticAberrationCorrection),
                 lensKeys = o.optBoolean("lensKeys", d.lensKeys),
                 haptics = o.optBoolean("haptics", d.haptics),

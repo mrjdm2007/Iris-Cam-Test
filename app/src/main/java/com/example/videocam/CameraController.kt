@@ -81,6 +81,9 @@ class CameraController(
         fun onMessage(msg: String)
         fun onReady()
         fun onPreviewSize(w: Int, h: Int)
+
+        /** The preview switched between the GPU renderer and the plain TextureView (so the look must be re-applied). */
+        fun onPreviewGl(active: Boolean) {}
         fun onRecording(on: Boolean)
         fun onFocusMoved(fraction: Float)
         fun onStateChanged()
@@ -425,7 +428,7 @@ class CameraController(
         (map?.getOutputSizes(MediaRecorder::class.java) ?: map?.getOutputSizes(SurfaceTexture::class.java))
             ?.let { all.addAll(it) }
         map?.highSpeedVideoSizes?.let { all.addAll(it) }
-        sizes = all.filter { it.width * 9 == it.height * 16 && it.height in 720..2160 }
+        sizes = all.filter { it.width * 9 == it.height * 16 && it.height in 1080..2160 }
             .sortedByDescending { it.width * it.height }
 
         val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
@@ -474,11 +477,14 @@ class CameraController(
 
     private fun validateConfig() {
         val s = sizes.firstOrNull { it.width == cfg.width && it.height == cfg.height }
+            ?: sizes.firstOrNull { it.height == 1080 }
             ?: sizes.firstOrNull { it.height <= 2160 }
             ?: sizes.firstOrNull()
             ?: Size(1920, 1080)
         cfg.width = s.width
         cfg.height = s.height
+        // A rendered output height only makes sense below the camera size (and not for high-speed video).
+        if (cfg.outH >= s.height || cfg.fps > 60) cfg.outH = 0
         fpsList = fpsFor(s)
         if (cfg.fps !in fpsList) cfg.fps = fpsList.lastOrNull { it <= 30 } ?: fpsList.first()
         cfg.iso = cfg.iso.coerceIn(isoRange.lower, isoRange.upper)
@@ -544,8 +550,11 @@ class CameraController(
     /** Size of the recorded file. */
     fun outSize(): Size {
         val r = effRatio()
-        if (r == 0) return if (cfg.portrait) Size(cfg.height, cfg.width) else Size(cfg.width, cfg.height)
-        return Size(cfg.width, min(Ratios.heightFor(cfg.width, r), cfg.height))
+        // Rendered output (1440p / 3K from a larger camera size): same 16:9 picture, scaled by the GPU.
+        val bh = if (cfg.outH in 1 until cfg.height) cfg.outH else cfg.height
+        val bw = if (bh == cfg.height) cfg.width else ((bh * 16 / 9) / 2) * 2
+        if (r == 0) return if (cfg.portrait) Size(bh, bw) else Size(bw, bh)
+        return Size(bw, min(Ratios.heightFor(bw, r), bh))
     }
 
     // ---------- lifecycle ----------
@@ -748,7 +757,15 @@ class CameraController(
         val fId = if (sensorOut) 0 else cfg.filterId
         val rgbActive = !sensorOut && (gradeRed != 100 || gradeGreen != 100 || gradeBlue != 100)
             val videoContrast = if (sensorOut) 0 else (cfg.videoContrastByLens[gradeLensId] ?: cfg.videoContrast).coerceIn(0, 100)
-            val useGlRenderer = cropIt || fId > 0 || cfg.portrait || rgbActive || videoContrast > 0
+            val renderedOut = cfg.outH in 1 until cfg.height
+            // Portrait video: 1080p and below at 30 fps or less (the segmentation runs next to the encoder).
+            val pvEligible = cfg.portraitVideo && !highSpeed && cfg.fps <= 30 &&
+                maxOf(cfg.width, cfg.height) <= 1920
+            if (cfg.portraitVideo && !pvEligible) {
+                ui.onMessage("Portrait video needs 1080p at 30 fps or less; recording without it.")
+            }
+            val useGlRenderer = cropIt || fId > 0 || cfg.portrait || rgbActive || videoContrast > 0 ||
+                renderedOut || pvEligible
             // outSize() already returns swapped dimensions for gyro-selected portrait mode.
             // Keep the GL input in sensor landscape dimensions and the encoder target portrait.
             val portraitOutput = cfg.portrait && !cropIt
@@ -801,7 +818,8 @@ class CameraController(
                         }
                     },
                     lut = if (fId > 0) CineLut.get(fId, lutFlat()) else null,
-                    lutStrength = cfg.filterIntensity / 100f
+                    lutStrength = cfg.filterIntensity / 100f,
+                    portraitBlur = if (pvEligible) cfg.portraitVideoBlur / 100f else 0f
                 )
             }
         } catch (e: Exception) {
@@ -884,6 +902,9 @@ class CameraController(
         }
     }
 
+    /** Sensor output with "Disable stabilization" ticked. */
+    private fun stabOffForSensor(): Boolean = cfg.sensorOutput && cfg.sensorDisableStab
+
     private fun releasePreviewGl() {
         val r = previewGl
         previewGl = null
@@ -902,16 +923,29 @@ class CameraController(
         releasePreviewGl()
         if (!highSpeed) {
             try {
-                val r = PreviewRenderer(st, ps.width, ps.height, grade)
+                // The camera's buffers are rotated to upright by the SurfaceTexture transform while they are
+                // sampled, so the picture drawn onto the TextureView has width and height swapped.
+                val sensor = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+                val swap = sensor == 90 || sensor == 270
+                val outW = if (swap) ps.height else ps.width
+                val outH = if (swap) ps.width else ps.height
+                st.setDefaultBufferSize(outW, outH)
+                val r = PreviewRenderer(st, ps.width, ps.height, grade, outW, outH)
                 val s = r.input
                 if (s != null) {
                     previewGl = r
+                    // Drop any colour filter left on the TextureView by the plain preview, otherwise the look
+                    // would be applied twice (filter + shader) and the picture looks over-saturated.
+                    ui.onPreviewGl(true)
                     return s
                 }
                 r.release()
             } catch (_: Throwable) {
             }
         }
+        // Plain preview: the camera writes straight into the TextureView in its own size.
+        st.setDefaultBufferSize(ps.width, ps.height)
+        ui.onPreviewGl(false)
         return Surface(st)
     }
 
@@ -1245,23 +1279,23 @@ class CameraController(
         pick(
             b, CaptureRequest.NOISE_REDUCTION_MODE,
             CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
-            if (cfg.nrOff || cfg.sensorOutput) listOf(CameraMetadata.NOISE_REDUCTION_MODE_OFF, CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL)
+            if (cfg.nrOff || (cfg.sensorOutput && cfg.sensorDisableNr)) listOf(CameraMetadata.NOISE_REDUCTION_MODE_OFF, CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL)
             else listOf(CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY, CameraMetadata.NOISE_REDUCTION_MODE_FAST)
         )
         applyEdgeMode(b, if (cfg.sensorOutput) 0 else cfg.edgeLevel)
         applySensorOutputRequest(b)
 
-        // 0 = Off, 1 = EIS only, 2 = EIS + OIS. Each mode is requested independently.
+        // 0 = Off, 1 = EIS only, 2 = EIS + OIS, 3 = OIS only. Each mode is requested independently.
         pick(
             b, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
             CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION,
-            listOf(if (cfg.stab == 2) CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+            listOf(if ((cfg.stab == 2 || cfg.stab == 3) && !stabOffForSensor()) CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
                 else CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)
         )
         pick(
             b, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
             CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
-            listOf(if (cfg.stab >= 1 && !cfg.sensorOutput) CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+            listOf(if ((cfg.stab == 1 || cfg.stab == 2) && !stabOffForSensor()) CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
                 else CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
         )
 
@@ -1565,7 +1599,7 @@ class CameraController(
                 }
             )
         )
-        val nrLevel = if (cfg.sensorOutput) 0 else if (cfg.scene in 1..2) 2 else cfg.photoNr
+        val nrLevel = if (cfg.sensorOutput && cfg.sensorDisableNr) 0 else if (cfg.scene in 1..2) 2 else cfg.photoNr
         if (nrLevel == 0) {
             pick(
                 b, CaptureRequest.NOISE_REDUCTION_MODE,

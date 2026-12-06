@@ -39,7 +39,7 @@ class PreviewGrade {
     /** Video keeps 80% of red chroma after the look (as the recorder shader does); photos use 1. */
     @Volatile var redChroma: Float = 1f
 
-    fun updateLut(d: CineLut.Data?) {
+    fun setLut(d: CineLut.Data?) {
         if (d !== lut) {
             lut = d
             lutVersion++
@@ -55,9 +55,16 @@ class PreviewGrade {
  */
 class PreviewRenderer(
     private val output: SurfaceTexture,
+    /** Camera buffer size (what the camera writes). */
     private val bufW: Int,
     private val bufH: Int,
-    private val grade: PreviewGrade
+    private val grade: PreviewGrade,
+    /**
+     * Size of the picture drawn onto the TextureView. Camera buffers carry a 90 degree transform that is
+     * applied while sampling, so the drawn picture is upright and its width/height are swapped.
+     */
+    private val outW: Int = bufW,
+    private val outH: Int = bufH
 ) {
     private val thread = HandlerThread("preview-gl").apply { start() }
     private val handler = Handler(thread.looper)
@@ -283,7 +290,7 @@ class PreviewRenderer(
                 uploadedLutVersion = version
             }
             val clean = grade.clean
-            GLES20.glViewport(0, 0, bufW, bufH)
+            GLES20.glViewport(0, 0, outW, outH)
             GLES20.glUseProgram(program)
             val m = grade.matrix
             if (!clean && m.size >= 20) {
