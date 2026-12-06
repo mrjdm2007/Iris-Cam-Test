@@ -55,3 +55,20 @@ The GitHub Actions workflow builds `:app:assembleDebug` using JDK 17 and Gradle 
 - **GPU preview** (`PreviewRenderer.kt`): look, Sobel focus peaking and false colour in the shader; falls back to the
   old CPU paths for >60 fps sessions or if EGL setup fails.
 - Not compiled in the authoring environment: build with the GitHub Actions workflow and fix any small errors.
+
+## Latest additions
+
+- **Portrait video** (Image > Portrait video): ML Kit Selfie Segmentation (`PortraitVideoSegmenter.kt`) looks at a
+  256x256 picture of the recorded framing about 8 times a second; the recorder shader (`CropRenderer`) blurs the
+  background lightly using a smoothed person mask. 1080p and below, 30 fps or less; applied to the recording only.
+- **Resolutions**: 1080p is the minimum; 4K, 3K (3072x1728), 1440p and 1080p are offered. A size the camera does not
+  list is rendered by the GPU from the next larger camera size (`Config.outH`, `CameraController.outSize()`).
+- **Photo size** list also offers 2.07 MP (1920x1080) next to the 6 MP+ sizes.
+- **Sensor output** is a tick-box panel (Image > Sensor output): stabilization and noise reduction are kept unless ticked.
+- **Stabilization** has an "OIS only" option (value 3).
+- **Portrait photo blur** runs to 200% (radius keeps growing past 100%); the 1.4x button sets Portrait 100% / Bokeh 60%.
+- **Exposure** defaults to Auto (config v17 resets a saved Smart once); the flash chip shows N/A outside Auto.
+- **Long menus** (Looks) open as a scrollable list.
+- The GPU preview now draws into an upright-shaped buffer (width/height swapped) so the TextureView transform is right,
+  and the look is re-applied whenever the preview switches between the GPU renderer and the plain preview (prevents the
+  look being applied twice after a resolution change).
