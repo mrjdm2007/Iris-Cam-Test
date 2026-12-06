@@ -46,7 +46,9 @@ class CropRenderer(
     /** Red chroma kept after the look. 1.0 = no red chroma cut (left to the RGB sliders). */
     private val redChroma: Float = 1f,
     /** Portrait video: background blur amount 0..1 (0 = off). Uses ML Kit selfie segmentation at ~8 fps. */
-    private val portraitBlur: Float = 0f
+    private val portraitBlur: Float = 0f,
+    /** Portrait video: true = Subject Segmentation (objects too, heavier), false = Selfie Segmentation (people). */
+    private val portraitSubject: Boolean = false
 ) {
     private val thread = HandlerThread("crop-gl").apply { start() }
     private val handler = Handler(thread.looper)
@@ -73,7 +75,17 @@ class CropRenderer(
     private var lutTex = 0
     private var uView = 0
     private var uPortrait = 0
-    private var uBlurPx = 0
+    private var uBlur = 0
+    private var blurProgram = 0
+    private var bP = 0
+    private var bTexel = 0
+    private var bRad = 0
+    private var bTaps = 0
+    private var blurFbo = 0
+    private var blurTex = 0
+    private var blurW = 2
+    private var blurH = 2
+    private lateinit var blurVerts: FloatBuffer
     private var uMask = 0
     private var uFlipY = 0
     private var maskTex = 0
@@ -232,8 +244,50 @@ class CropRenderer(
             )
             val status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-            if (status == GLES20.GL_FRAMEBUFFER_COMPLETE) {
-                segmenter = PortraitVideoSegmenter { m, w, h ->
+            // Half-resolution blurred copy of the camera frame: the blur is computed once per frame here and the
+            // main pass only does one lookup, instead of a 12-tap blur on every full-size background pixel.
+            blurW = maxOf(2, (srcW / 2) / 2 * 2)
+            blurH = maxOf(2, (srcH / 2) / 2 * 2)
+            val bf = IntArray(1)
+            val bt = IntArray(1)
+            GLES20.glGenFramebuffers(1, bf, 0)
+            GLES20.glGenTextures(1, bt, 0)
+            blurFbo = bf[0]
+            blurTex = bt[0]
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, blurTex)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexImage2D(
+                GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, blurW, blurH, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null
+            )
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurFbo)
+            GLES20.glFramebufferTexture2D(
+                GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, blurTex, 0
+            )
+            val blurStatus = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            val bvs = "attribute vec2 aP;varying vec2 vUv;void main(){gl_Position=vec4(aP,0.0,1.0);vUv=aP*0.5+0.5;}"
+            val bfs = "#extension GL_OES_EGL_image_external : require\n" +
+                "precision mediump float;varying vec2 vUv;uniform samplerExternalOES sTex;" +
+                "uniform vec2 uTexel;uniform float uRad;uniform float uTaps;" +
+                "void main(){vec3 acc=texture2D(sTex,vUv).rgb;" +
+                "for(int i=0;i<12;i++){if(float(i)>=uTaps)break;" +
+                "float a=float(i)*2.39996;float r=uRad*sqrt((float(i)+0.5)/uTaps);" +
+                "acc+=texture2D(sTex,vUv+vec2(cos(a),sin(a))*r*uTexel).rgb;}" +
+                "gl_FragColor=vec4(acc/(uTaps+1.0),1.0);}"
+            blurProgram = link(compile(GLES20.GL_VERTEX_SHADER, bvs), compile(GLES20.GL_FRAGMENT_SHADER, bfs))
+            bP = GLES20.glGetAttribLocation(blurProgram, "aP")
+            bTexel = GLES20.glGetUniformLocation(blurProgram, "uTexel")
+            bRad = GLES20.glGetUniformLocation(blurProgram, "uRad")
+            bTaps = GLES20.glGetUniformLocation(blurProgram, "uTaps")
+            val bq = floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
+            blurVerts = ByteBuffer.allocateDirect(bq.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            blurVerts.put(bq).position(0)
+            if (status == GLES20.GL_FRAMEBUFFER_COMPLETE && blurStatus == GLES20.GL_FRAMEBUFFER_COMPLETE) {
+                segmenter = PortraitVideoSegmenter(portraitSubject, 2) { m, w, h ->
                     handler.post { if (!released) uploadMask(m, w, h) }
                 }
             }
@@ -246,7 +300,7 @@ class CropRenderer(
             "uniform vec4 uR;uniform vec4 uG;uniform vec4 uB;uniform vec4 uA;uniform vec4 uOffset;" +
             "uniform int uEffect;uniform float uStrength;uniform float uContrast;uniform vec2 uTexel;" +
             "uniform sampler2D uLut;uniform float uLutOn;uniform float uLutN;uniform float uLutStrength;uniform float uRedChroma;" +
-            "uniform sampler2D uMask;uniform float uPortrait;uniform float uBlurPx;uniform vec2 uView;" +
+            "uniform sampler2D uMask;uniform sampler2D uBlur;uniform float uPortrait;uniform vec2 uView;" +
             "vec3 lutSample(vec3 c){" +
             "float n=uLutN;float bz=c.b*(n-1.0);float b0=floor(bz);float b1=min(b0+1.0,n-1.0);float fb=bz-b0;" +
             "float y=(c.g*(n-1.0)+0.5)/n;float rx=c.r*(n-1.0)+0.5;" +
@@ -257,10 +311,7 @@ class CropRenderer(
             "if(uPortrait>0.5){" +
             "vec2 ouv=gl_FragCoord.xy/uView;" +
             "float fg=smoothstep(0.30,0.70,texture2D(uMask,vec2(ouv.x,1.0-ouv.y)).r);" +
-            "if(fg<0.99){vec3 acc=vec3(0.0);" +
-            "for(int i=0;i<12;i++){float a=float(i)*2.39996;float r=uBlurPx*sqrt((float(i)+0.5)/12.0);" +
-            "acc+=texture2D(sTex,vTc+vec2(cos(a),sin(a))*r*uTexel).rgb;}" +
-            "c.rgb=mix(acc/12.0,c.rgb,fg);}}" +
+            "if(fg<0.99){c.rgb=mix(texture2D(uBlur,vTc).rgb,c.rgb,fg);}}" +
             "vec4 g=vec4(dot(uR,c),dot(uG,c),dot(uB,c),dot(uA,c))+uOffset;" +
             "float contrast=1.0+clamp(uContrast,0.0,1.0);" +
             "vec3 rgb=(g.rgb-vec3(0.5))*contrast+vec3(0.5);" +
@@ -301,7 +352,7 @@ class CropRenderer(
         uRedChroma = GLES20.glGetUniformLocation(program, "uRedChroma")
         uView = GLES20.glGetUniformLocation(program, "uView")
         uPortrait = GLES20.glGetUniformLocation(program, "uPortrait")
-        uBlurPx = GLES20.glGetUniformLocation(program, "uBlurPx")
+        uBlur = GLES20.glGetUniformLocation(program, "uBlur")
         uMask = GLES20.glGetUniformLocation(program, "uMask")
         uFlipY = GLES20.glGetUniformLocation(program, "uFlipY")
         aPos = GLES20.glGetAttribLocation(program, "aPos")
@@ -398,6 +449,7 @@ class CropRenderer(
             t.updateTexImage()
             if (!active) return
             t.getTransformMatrix(tm)
+            if (segmenter != null) blurPass()
             GLES20.glViewport(0, 0, outW, outH)
             GLES20.glClearColor(0f, 0f, 0f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
@@ -422,9 +474,11 @@ class CropRenderer(
             GLES20.glUniform2f(uTexel, 1f / srcW.coerceAtLeast(1), 1f / srcH.coerceAtLeast(1))
             GLES20.glUniform1f(uRedChroma, redChroma)
             GLES20.glUniform1f(uPortrait, if (segmenter != null) 1f else 0f)
-            // subtle: 1 px at the lowest setting up to about 13 px, scaled to the camera frame height
-            GLES20.glUniform1f(uBlurPx, (1f + 12f * portraitBlur.coerceIn(0f, 1f)) * (srcH / 1080f))
             GLES20.glUniform2f(uView, outW.toFloat(), outH.toFloat())
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE3)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, blurTex)
+            GLES20.glUniform1i(uBlur, 3)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glUniform1f(uFlipY, 1f)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTex)
@@ -468,11 +522,33 @@ class CropRenderer(
         }
     }
 
-    /** About 8 times a second: draw the recorded framing at 256x256, read it back and give it to the segmenter. */
+    /** Every frame: blurred half-resolution copy of the camera picture (subtle: about 1 px up to 13 px at 1080p). */
+    private fun blurPass() {
+        try {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurFbo)
+            GLES20.glViewport(0, 0, blurW, blurH)
+            GLES20.glUseProgram(blurProgram)
+            GLES20.glUniform2f(bTexel, 1f / srcW.coerceAtLeast(1), 1f / srcH.coerceAtLeast(1))
+            GLES20.glUniform1f(bRad, (1f + 12f * portraitBlur.coerceIn(0f, 1f)) * (srcH / 1080f))
+            // A light blur needs fewer taps: 6 up to 25%, 8 up to 50%, 12 above (less GPU work at low settings).
+            GLES20.glUniform1f(bTaps, if (portraitBlur <= 0.25f) 6f else if (portraitBlur <= 0.5f) 8f else 12f)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
+            blurVerts.position(0)
+            GLES20.glEnableVertexAttribArray(bP)
+            GLES20.glVertexAttribPointer(bP, 2, GLES20.GL_FLOAT, false, 8, blurVerts)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        } finally {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        }
+    }
+
+    /** About 8-15 times a second: draw the recorded framing at 256x256, read it back and give it to the segmenter. */
     private fun segmentationPass() {
         val seg = segmenter ?: return
         val now = System.nanoTime()
-        if (seg.isBusy || now - lastSegNs < 125_000_000L) return
+        // 6 masks per second (the analysis runs on its own workers, so the recorder never waits for it)
+        if (seg.isBusy || now - lastSegNs < 166_000_000L) return
         lastSegNs = now
         try {
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mlFbo)

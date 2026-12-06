@@ -285,7 +285,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         store = Store(this)
         cfg = store.load("last") ?: Config()
         // Retire looks that are no longer part of the deliberately limited Inspired/Cinematic menus.
-        if (cfg.filterId !in setOf(0, 2, 3, 4, 5, 6, 7, 8, 9, 27, 28, 29, 31)) {
+        if (cfg.filterId !in setOf(0, 2, 3, 4, 5, 6, 7, 8, 9, 27, 28, 29, 31, 32, 33, 34, 35)) {
             cfg.filterId = 27
             cfgDirty = true
             store.save("last", cfg)
@@ -837,7 +837,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
             textSize = 10f
             setPadding(0, dp(2), 0, dp(4))
         })
-        MaterialAlertDialogBuilder(this).setTitle("LOOKS").setView(box).setNegativeButton("Done", null).show()
+        MaterialAlertDialogBuilder(this).setTitle("LOOKS")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setNegativeButton("Done", null).show()
     }
 
     private fun showPortraitPhotoModeDialog() {
@@ -2055,28 +2057,50 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun showSensorOutputDialog() {
         if (!idle()) return
-        val labels = arrayOf(
-            "Sensor output (no processing)",
-            "Disable stabilization",
-            "Disable noise reduction"
-        )
-        val checked = booleanArrayOf(cfg.sensorOutput, cfg.sensorDisableStab, cfg.sensorDisableNr)
+        val light = 0xFFF3F0E8.toInt()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+        }
+        val info = TextView(this).apply {
+            text = "On: no looks, contrast, RGB trim, flat profile, sharpening or colour-fringe correction; " +
+                "plain sRGB tone curve. Portrait and bokeh stay on. Stabilization and noise reduction are kept " +
+                "unless you tick them off below."
+            setTextColor(0xFFB9B4C0.toInt())
+            textSize = 12f
+            setPadding(0, 0, 0, dp(8))
+        }
+        val master = CheckBox(this).apply {
+            text = "Sensor output (no processing)"
+            setTextColor(light)
+            isChecked = cfg.sensorOutput
+        }
+        val noStab = CheckBox(this).apply {
+            text = "Disable stabilization"
+            setTextColor(light)
+            isChecked = cfg.sensorDisableStab
+        }
+        val noNr = CheckBox(this).apply {
+            text = "Disable noise reduction"
+            setTextColor(light)
+            isChecked = cfg.sensorDisableNr
+        }
+        box.addView(info)
+        box.addView(master)
+        box.addView(noStab)
+        box.addView(noNr)
         MaterialAlertDialogBuilder(this)
             .setTitle("Sensor output")
-            .setMessage(
-                "On: no looks, contrast, RGB trim, flat profile, sharpening or colour-fringe correction; plain " +
-                    "sRGB tone curve. Portrait and bokeh stay on.\n\nStabilization and noise reduction are kept " +
-                    "unless you tick them off below."
-            )
-            .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
+            .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Done") { _, _ ->
-                cfg.sensorOutput = checked[0]
-                cfg.sensorDisableStab = checked[1]
-                cfg.sensorDisableNr = checked[2]
+                cfg.sensorOutput = master.isChecked
+                cfg.sensorDisableStab = noStab.isChecked
+                cfg.sensorDisableNr = noNr.isChecked
                 cfgDirty = true
                 store.save("last", cfg)
                 if (cfg.mode == 0) streamChanged() else applyLive()
                 refreshUi()
+                toast(if (cfg.sensorOutput) "Sensor output on" else "Sensor output off")
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -2088,18 +2112,32 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun showPortraitVideoDialog() {
         if (!idle()) return
         var blur = cfg.portraitVideoBlur
+        val light = 0xFFF3F0E8.toInt()
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(12), dp(20), dp(8))
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+        }
+        val info = TextView(this).apply {
+            text = "Subtle background blur in the recorded video. Turning it on switches to 1080p 30 fps and " +
+                "turns the look off. A 256×256 picture is analysed 6 times a second, so the blur is kept light. " +
+                "The blur is applied to the recording, not the live preview."
+            setTextColor(0xFFB9B4C0.toInt())
+            textSize = 12f
+            setPadding(0, 0, 0, dp(8))
         }
         val check = CheckBox(this).apply {
             text = "Portrait video (background blur)"
-            setTextColor(0xFFF3F0E8.toInt())
+            setTextColor(light)
             isChecked = cfg.portraitVideo
+        }
+        val objects = CheckBox(this).apply {
+            text = "Also detect objects and pets (heavier)"
+            setTextColor(light)
+            isChecked = cfg.portraitVideoSubject
         }
         val label = TextView(this).apply {
             text = "BLUR · $blur%"
-            setTextColor(0xFFF3F0E8.toInt())
+            setTextColor(light)
             textSize = 12f
         }
         val seek = SeekBar(this).apply {
@@ -2114,23 +2152,32 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 override fun onStopTrackingTouch(bar: SeekBar?) {}
             })
         }
+        box.addView(info)
         box.addView(check)
+        box.addView(objects)
         box.addView(label)
         box.addView(seek, LinearLayout.LayoutParams(MATCH, WRAP))
         MaterialAlertDialogBuilder(this)
             .setTitle("Portrait video")
-            .setMessage(
-                "Subtle background blur in the recorded video. Works at 1080p and below, 30 fps or less. " +
-                    "ML Kit Selfie Segmentation looks at a 256×256 picture about 8 times a second, so it follows " +
-                    "people best and the blur is kept light. It is applied to the recording, not the live preview."
-            )
-            .setView(box)
+            .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Done") { _, _ ->
-                cfg.portraitVideo = check.isChecked
+                val turningOn = check.isChecked
+                cfg.portraitVideo = turningOn
+                cfg.portraitVideoSubject = objects.isChecked
                 cfg.portraitVideoBlur = blur
+                if (turningOn) {
+                    // Portrait video runs at 1080p 30 fps.
+                    cam.sizes.firstOrNull { it.height == 1080 && it.width * 9 == it.height * 16 }?.let {
+                        cfg.width = it.width
+                        cfg.height = it.height
+                    }
+                    cfg.outH = 0
+                    cfg.fps = 30
+                }
                 cfgDirty = true
                 store.save("last", cfg)
                 streamChanged()
+                refreshUi()
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -3913,11 +3960,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 cam.grade.matrix = floatArrayOf(
                     1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f
                 )
-                cam.grade.updateLut(null)
+                cam.grade.setLut(null)
             }
             appliedPreviewFilterId = Int.MIN_VALUE
             return
         }
+        // Portrait video records without a look, so the preview shows none either.
+        val lookId = if (::cam.isInitialized && cam.portraitVideoActive()) 0 else cfg.filterId
         val intensity = if (cfg.mode == 1) cfg.photoFilterIntensity else cfg.filterIntensity
         val calibrationLens = if (cfg.cameraId == "5") activeCalibrationLensId ?: "5" else cfg.cameraId
         val contrast = if (cfg.mode == 1) {
@@ -3931,12 +3980,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
             runCatching { tv.setLayerPaint(null) }
             val g = cam.grade
             g.matrix = Look.previewMatrix(
-                cfg.filterId, intensity, cfg.rgbRed, cfg.rgbGreen, cfg.rgbBlue, contrast,
+                lookId, intensity, cfg.rgbRed, cfg.rgbGreen, cfg.rgbBlue, contrast,
                 reduceRedChroma = false,
                 postRedChromaReduction = false,
                 rgbAfterContrast = cfg.mode == 1
             )
-            g.updateLut(if (cfg.filterId > 0) CineLut.get(cfg.filterId, cam.lutFlat()) else null)
+            g.setLut(if (lookId > 0) CineLut.get(lookId, cam.lutFlat()) else null)
             g.lutStrength = intensity.coerceIn(0, 100) / 100f
             appliedPreviewGl = true
             appliedPreviewFilterId = Int.MIN_VALUE
@@ -3946,25 +3995,25 @@ class MainActivity : Activity(), CameraController.Callbacks {
             appliedPreviewGl = false
             appliedPreviewFilterId = Int.MIN_VALUE
         }
-        if (appliedPreviewFilterId == cfg.filterId &&
+        if (appliedPreviewFilterId == lookId &&
             appliedPreviewFilterIntensity == intensity &&
             appliedPreviewRgbRed == cfg.rgbRed &&
             appliedPreviewRgbGreen == cfg.rgbGreen &&
             appliedPreviewRgbBlue == cfg.rgbBlue &&
             appliedPreviewContrast == contrast) return
         try {
-            val hasAdjustments = cfg.filterId > 0 || cfg.rgbRed != 100 || cfg.rgbGreen != 100 ||
+            val hasAdjustments = lookId > 0 || cfg.rgbRed != 100 || cfg.rgbGreen != 100 ||
                 cfg.rgbBlue != 100 || contrast > 0
             val paint = if (hasAdjustments) Paint().apply {
                 colorFilter = Look.previewFilter(
-                    cfg.filterId, intensity, cfg.rgbRed, cfg.rgbGreen, cfg.rgbBlue, contrast,
+                    lookId, intensity, cfg.rgbRed, cfg.rgbGreen, cfg.rgbBlue, contrast,
                     reduceRedChroma = false,
                     postRedChromaReduction = false,
                     rgbAfterContrast = cfg.mode == 1
                 )
             } else null
             tv.setLayerPaint(paint)
-            appliedPreviewFilterId = cfg.filterId
+            appliedPreviewFilterId = lookId
             appliedPreviewFilterIntensity = intensity
             appliedPreviewRgbRed = cfg.rgbRed
             appliedPreviewRgbGreen = cfg.rgbGreen
@@ -3972,7 +4021,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             appliedPreviewContrast = contrast
         } catch (e: RuntimeException) {
             runCatching { tv.setLayerPaint(null) }
-            appliedPreviewFilterId = cfg.filterId
+            appliedPreviewFilterId = lookId
             appliedPreviewFilterIntensity = cfg.filterIntensity
             if (!previewFilterWarningShown) {
                 previewFilterWarningShown = true

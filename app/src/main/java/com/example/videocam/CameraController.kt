@@ -754,13 +754,12 @@ class CameraController(
         val gradeBlue = initialRgb?.getOrNull(2)?.coerceIn(0, 200) ?: cfg.rgbBlue
         val gradeLensId = initialPhysicalId ?: cfg.cameraId
         val sensorOut = cfg.sensorOutput
-        val fId = if (sensorOut) 0 else cfg.filterId
+        // Portrait video records without a look.
+        val pvEligible = portraitVideoActive()
+        val fId = if (sensorOut || pvEligible) 0 else cfg.filterId
         val rgbActive = !sensorOut && (gradeRed != 100 || gradeGreen != 100 || gradeBlue != 100)
             val videoContrast = if (sensorOut) 0 else (cfg.videoContrastByLens[gradeLensId] ?: cfg.videoContrast).coerceIn(0, 100)
             val renderedOut = cfg.outH in 1 until cfg.height
-            // Portrait video: 1080p and below at 30 fps or less (the segmentation runs next to the encoder).
-            val pvEligible = cfg.portraitVideo && !highSpeed && cfg.fps <= 30 &&
-                maxOf(cfg.width, cfg.height) <= 1920
             if (cfg.portraitVideo && !pvEligible) {
                 ui.onMessage("Portrait video needs 1080p at 30 fps or less; recording without it.")
             }
@@ -819,7 +818,8 @@ class CameraController(
                     },
                     lut = if (fId > 0) CineLut.get(fId, lutFlat()) else null,
                     lutStrength = cfg.filterIntensity / 100f,
-                    portraitBlur = if (pvEligible) cfg.portraitVideoBlur / 100f else 0f
+                    portraitBlur = if (pvEligible) cfg.portraitVideoBlur / 100f else 0f,
+                    portraitSubject = cfg.portraitVideoSubject
                 )
             }
         } catch (e: Exception) {
@@ -901,6 +901,10 @@ class CameraController(
             b.set(CaptureRequest.TONEMAP_PRESET_CURVE, CameraMetadata.TONEMAP_PRESET_CURVE_SRGB)
         }
     }
+
+    /** Portrait video is on and the format allows it (1080p or below, 30 fps or less). */
+    fun portraitVideoActive(): Boolean = cfg.portraitVideo && cfg.mode == 0 && !highSpeed && cfg.fps <= 30 &&
+        maxOf(cfg.width, cfg.height) <= 1920
 
     /** Sensor output with "Disable stabilization" ticked. */
     private fun stabOffForSensor(): Boolean = cfg.sensorOutput && cfg.sensorDisableStab

@@ -39,7 +39,7 @@ class PreviewGrade {
     /** Video keeps 80% of red chroma after the look (as the recorder shader does); photos use 1. */
     @Volatile var redChroma: Float = 1f
 
-    fun updateLut(d: CineLut.Data?) {
+    fun setLut(d: CineLut.Data?) {
         if (d !== lut) {
             lut = d
             lutVersion++
@@ -290,7 +290,13 @@ class PreviewRenderer(
                 uploadedLutVersion = version
             }
             val clean = grade.clean
-            GLES20.glViewport(0, 0, outW, outH)
+            // The TextureView resizes its surface when the preview is laid out, so draw into the surface's
+            // current size (not the size it had at creation) or the picture ends up in one corner.
+            val sw = IntArray(1)
+            val sh = IntArray(1)
+            EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_WIDTH, sw, 0)
+            EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_HEIGHT, sh, 0)
+            GLES20.glViewport(0, 0, if (sw[0] > 0) sw[0] else outW, if (sh[0] > 0) sh[0] else outH)
             GLES20.glUseProgram(program)
             val m = grade.matrix
             if (!clean && m.size >= 20) {

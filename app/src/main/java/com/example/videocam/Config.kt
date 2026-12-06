@@ -113,7 +113,8 @@ data class Config(
     var sensorOutput: Boolean = false, // image menu: no processing (sensor output); portrait and bokeh stay on
     var outH: Int = 0,                 // 0 = record at the camera size; otherwise record this height (16:9) rendered by the GPU
     var portraitVideo: Boolean = false, // video: subtle background blur from selfie segmentation (1080p30 and below)
-    var portraitVideoBlur: Int = 25,    // portrait video blur amount 0..100 (25 = very subtle)
+    var portraitVideoBlur: Int = 15,    // portrait video blur amount 0..100 (15 = very subtle)
+    var portraitVideoSubject: Boolean = false, // portrait video: also find objects (Subject Segmentation, heavier) instead of people only
     var sensorDisableStab: Boolean = false, // sensor output: also switch stabilization off (default: keep it)
     var sensorDisableNr: Boolean = false,   // sensor output: also switch noise reduction off (default: keep it)
     var chromaticAberrationCorrection: Boolean = true, // request ISP lateral colour-fringe correction
@@ -194,6 +195,7 @@ data class Config(
         outH = o.outH
         portraitVideo = o.portraitVideo
         portraitVideoBlur = o.portraitVideoBlur
+        portraitVideoSubject = o.portraitVideoSubject
         sensorDisableStab = o.sensorDisableStab
         sensorDisableNr = o.sensorDisableNr
         chromaticAberrationCorrection = o.chromaticAberrationCorrection
@@ -275,6 +277,7 @@ data class Config(
         .put("outH", outH)
         .put("portraitVideo", portraitVideo)
         .put("portraitVideoBlur", portraitVideoBlur)
+        .put("portraitVideoSubject", portraitVideoSubject)
         .put("sensorDisableStab", sensorDisableStab)
         .put("sensorDisableNr", sensorDisableNr)
         .put("chromaticAberrationCorrection", chromaticAberrationCorrection)
@@ -415,6 +418,7 @@ data class Config(
                 outH = o.optInt("outH", d.outH).coerceIn(0, 2160),
                 portraitVideo = o.optBoolean("portraitVideo", d.portraitVideo),
                 portraitVideoBlur = o.optInt("portraitVideoBlur", d.portraitVideoBlur).coerceIn(0, 100),
+                portraitVideoSubject = o.optBoolean("portraitVideoSubject", d.portraitVideoSubject),
                 sensorDisableStab = o.optBoolean("sensorDisableStab", d.sensorDisableStab),
                 sensorDisableNr = o.optBoolean("sensorDisableNr", d.sensorDisableNr),
                 chromaticAberrationCorrection = o.optBoolean("chromaticAberrationCorrection", d.chromaticAberrationCorrection),

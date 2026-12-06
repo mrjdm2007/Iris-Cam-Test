@@ -72,3 +72,14 @@ The GitHub Actions workflow builds `:app:assembleDebug` using JDK 17 and Gradle 
 - The GPU preview now draws into an upright-shaped buffer (width/height swapped) so the TextureView transform is right,
   and the look is re-applied whenever the preview switches between the GPU renderer and the plain preview (prevents the
   look being applied twice after a resolution change).
+
+## Portrait video update
+
+- Segmentation rate is 6 masks per second, analysed by a pool of two workers (`PortraitVideoSegmenter`). People mode =
+  Selfie Segmentation (fast); "Also detect objects and pets" = Subject Segmentation (heavier). Default blur 15%.
+- The blur is computed once per frame in a half-resolution pre-pass (6 / 8 / 12 taps by blur amount) and the main pass
+  does a single lookup.
+- Turning portrait video on switches to 1080p 30 fps and records without a look; the preview shows no look either.
+- GPU preview draws into the surface's current size every frame (the TextureView resizes it on layout).
+- Fixed: saved look ids 32-35 (imported LUT and Cinema LUT looks) were reset to Sony at app start.
+- Sensor output and Portrait video dialogs use custom views (a dialog message hides list items); the Looks dialog scrolls.
