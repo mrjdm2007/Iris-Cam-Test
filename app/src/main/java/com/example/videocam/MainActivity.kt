@@ -3960,7 +3960,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 cam.grade.matrix = floatArrayOf(
                     1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f
                 )
-                cam.grade.setLut(null)
+                cam.grade.updateLut(null)
             }
             appliedPreviewFilterId = Int.MIN_VALUE
             return
@@ -3985,7 +3985,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 postRedChromaReduction = false,
                 rgbAfterContrast = cfg.mode == 1
             )
-            g.setLut(if (lookId > 0) CineLut.get(lookId, cam.lutFlat()) else null)
+            g.updateLut(if (lookId > 0) CineLut.get(lookId, cam.lutFlat()) else null)
             g.lutStrength = intensity.coerceIn(0, 100) / 100f
             appliedPreviewGl = true
             appliedPreviewFilterId = Int.MIN_VALUE
