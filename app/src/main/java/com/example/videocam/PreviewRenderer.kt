@@ -39,7 +39,28 @@ class PreviewGrade {
     /** Video keeps 80% of red chroma after the look (as the recorder shader does); photos use 1. */
     @Volatile var redChroma: Float = 1f
 
-    fun updateLut(d: CineLut.Data?) {
+    /** Portrait video: person/subject mask shared by the recorder (upright camera frame, row 0 = top). */
+    @Volatile var mask: ByteArray? = null
+    @Volatile var maskW: Int = 0
+    @Volatile var maskH: Int = 0
+    @Volatile var maskVersion: Int = 0
+
+    /** Portrait video + peaking: show which parts stay sharp (inside the mask) instead of plain edges. */
+    @Volatile var portraitPeak: Boolean = false
+
+    fun publishMask(m: ByteArray, w: Int, h: Int) {
+        mask = m
+        maskW = w
+        maskH = h
+        maskVersion++
+    }
+
+    fun clearMask() {
+        mask = null
+        maskVersion++
+    }
+
+    fun useLut(d: CineLut.Data?) {
         if (d !== lut) {
             lut = d
             lutVersion++
@@ -90,6 +111,10 @@ class PreviewRenderer(
     private var uFalse = 0
     private var uTexel = 0
     private var uRedChroma = 0
+    private var uMask = 0
+    private var uPortraitPeak = 0
+    private var maskTex = 0
+    private var uploadedMaskVersion = -1
     private var aPos = 0
     private var aTc = 0
     private var st: SurfaceTexture? = null
@@ -144,10 +169,22 @@ class PreviewRenderer(
         EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)
         EGL14.eglSwapInterval(display, 0)
 
-        val ids = IntArray(2)
-        GLES20.glGenTextures(2, ids, 0)
+        val ids = IntArray(3)
+        GLES20.glGenTextures(3, ids, 0)
         texId = ids[0]
         lutTex = ids[1]
+        maskTex = ids[2]
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTex)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+        val white = ByteBuffer.allocateDirect(1).order(ByteOrder.nativeOrder())
+        white.put(0xFF.toByte()).position(0)
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, 1, 1, 0, GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, white)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
@@ -164,14 +201,15 @@ class PreviewRenderer(
         one.put(byteArrayOf(0, 0, 0, -1)).position(0)
         GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, 1, 1, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, one)
 
-        val vs = "uniform mat4 uTex;attribute vec4 aPos;attribute vec2 aTc;varying vec2 vTc;" +
-            "void main(){gl_Position=aPos;vTc=(uTex*vec4(aTc,0.0,1.0)).xy;}"
+        val vs = "uniform mat4 uTex;attribute vec4 aPos;attribute vec2 aTc;varying vec2 vTc;varying vec2 vUp;" +
+            "void main(){gl_Position=aPos;vUp=aTc;vTc=(uTex*vec4(aTc,0.0,1.0)).xy;}"
         val fs = "#extension GL_OES_EGL_image_external : require\n" +
-            "precision highp float;varying vec2 vTc;" +
+            "precision highp float;varying vec2 vTc;varying vec2 vUp;" +
             "uniform samplerExternalOES sTex;uniform sampler2D uLut;" +
             "uniform vec4 uR;uniform vec4 uG;uniform vec4 uB;uniform vec4 uA;uniform vec4 uOffset;" +
             "uniform float uLutOn;uniform float uLutN;uniform float uLutStrength;" +
             "uniform float uPeak;uniform float uFalse;uniform vec2 uTexel;uniform float uRedChroma;" +
+            "uniform sampler2D uMask;uniform float uPortraitPeak;" +
             "float luma(vec3 c){return dot(c,vec3(0.2126,0.7152,0.0722));}" +
             "vec3 lutSample(vec3 c){" +
             "float n=uLutN;float bz=c.b*(n-1.0);float b0=floor(bz);float b1=min(b0+1.0,n-1.0);float fb=bz-b0;" +
@@ -208,7 +246,13 @@ class PreviewRenderer(
             "float gx=(l02+2.0*l12+l22)-(l00+2.0*l10+l20);" +
             "float gy=(l20+2.0*l21+l22)-(l00+2.0*l01+l02);" +
             "float mag=sqrt(gx*gx+gy*gy);" +
-            "if(mag>uPeak){outc=mix(outc,vec3(1.0,0.09,0.27),0.92);}}" +
+            "float m=1.0;if(uPortraitPeak>0.5){m=texture2D(uMask,vec2(vUp.x,1.0-vUp.y)).r;}" +
+            "if(uPortraitPeak>0.5){" +
+            // portrait video: sharp edges only where the picture stays unblurred, plus a line along the cut-out edge
+            "if(mag>uPeak&&m>0.5){outc=mix(outc,vec3(1.0,0.09,0.27),0.92);}" +
+            "float band=1.0-smoothstep(0.0,0.10,abs(m-0.5));" +
+            "outc=mix(outc,vec3(1.0,0.85,0.2),0.85*band);" +
+            "}else if(mag>uPeak){outc=mix(outc,vec3(1.0,0.09,0.27),0.92);}}" +
             "gl_FragColor=vec4(outc,1.0);}"
         program = link(compile(GLES20.GL_VERTEX_SHADER, vs), compile(GLES20.GL_FRAGMENT_SHADER, fs))
         uTex = GLES20.glGetUniformLocation(program, "uTex")
@@ -225,6 +269,8 @@ class PreviewRenderer(
         uFalse = GLES20.glGetUniformLocation(program, "uFalse")
         uTexel = GLES20.glGetUniformLocation(program, "uTexel")
         uRedChroma = GLES20.glGetUniformLocation(program, "uRedChroma")
+        uMask = GLES20.glGetUniformLocation(program, "uMask")
+        uPortraitPeak = GLES20.glGetUniformLocation(program, "uPortraitPeak")
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aTc = GLES20.glGetAttribLocation(program, "aTc")
 
@@ -290,12 +336,36 @@ class PreviewRenderer(
                 uploadedLutVersion = version
             }
             val clean = grade.clean
+            val maskBytes = grade.mask
+            if (grade.maskVersion != uploadedMaskVersion) {
+                uploadedMaskVersion = grade.maskVersion
+                if (maskBytes != null && grade.maskW > 0 && grade.maskH > 0) {
+                    val mb = ByteBuffer.allocateDirect(maskBytes.size).order(ByteOrder.nativeOrder())
+                    mb.put(maskBytes).position(0)
+                    GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTex)
+                    GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+                    GLES20.glTexImage2D(
+                        GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, grade.maskW, grade.maskH, 0,
+                        GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, mb
+                    )
+                    GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                }
+            }
             // The TextureView resizes its surface when the preview is laid out, so draw into the surface's
             // current size (not the size it had at creation) or the picture ends up in one corner.
             val sw = IntArray(1)
             val sh = IntArray(1)
             EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_WIDTH, sw, 0)
             EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_HEIGHT, sh, 0)
+            // The TextureView resets its surface's default size to the view size whenever it is laid out, which
+            // shrinks the picture into a corner. Put the size back; the viewport follows the real size.
+            if (sw[0] != outW || sh[0] != outH) {
+                try {
+                    output.setDefaultBufferSize(outW, outH)
+                } catch (_: Throwable) {
+                }
+            }
             GLES20.glViewport(0, 0, if (sw[0] > 0) sw[0] else outW, if (sh[0] > 0) sh[0] else outH)
             GLES20.glUseProgram(program)
             val m = grade.matrix
@@ -324,6 +394,11 @@ class PreviewRenderer(
             }
             GLES20.glUniform1f(uPeak, if (clean) 0f else th)
             GLES20.glUniform1f(uFalse, if (!clean && grade.falseColor) 1f else 0f)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTex)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glUniform1i(uMask, 2)
+            GLES20.glUniform1f(uPortraitPeak, if (!clean && grade.portraitPeak && maskBytes != null) 1f else 0f)
             GLES20.glUniform2f(uTexel, 1f / bufW.coerceAtLeast(1), 1f / bufH.coerceAtLeast(1))
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)

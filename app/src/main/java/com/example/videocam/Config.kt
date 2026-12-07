@@ -93,7 +93,7 @@ data class Config(
     var bw: Boolean = false,         // photo black and white, high contrast
     var blue: Boolean = false,        // cool blue cinematic photo filter
     var glow: Boolean = false,       // legacy setting migrated to filterId
-    var filterId: Int = 27,          // default Sony S-Cinetone-inspired colour profile; 0 = Natural
+    var filterId: Int = 0,           // default Natural (no look); the last look you pick is remembered
     var filterIntensity: Int = 100,  // default video look strength, 0..100
     var photoFilterIntensity: Int = 100, // default photo look strength, 0..100
     var rgbRed: Int = 100, // active lens RGB channel intensity, 0..200%; 100 = neutral
@@ -113,14 +113,14 @@ data class Config(
     var sensorOutput: Boolean = false, // image menu: no processing (sensor output); portrait and bokeh stay on
     var outH: Int = 0,                 // 0 = record at the camera size; otherwise record this height (16:9) rendered by the GPU
     var portraitVideo: Boolean = false, // video: subtle background blur from selfie segmentation (1080p30 and below)
-    var portraitVideoBlur: Int = 15,    // portrait video blur amount 0..100 (15 = very subtle)
+    var portraitVideoBlur: Int = 10,    // portrait video blur amount 0..100 (10 = very subtle)
     var portraitVideoSubject: Boolean = false, // portrait video: also find objects (Subject Segmentation, heavier) instead of people only
     var sensorDisableStab: Boolean = false, // sensor output: also switch stabilization off (default: keep it)
     var sensorDisableNr: Boolean = false,   // sensor output: also switch noise reduction off (default: keep it)
     var chromaticAberrationCorrection: Boolean = true, // request ISP lateral colour-fringe correction
     var lensKeys: Boolean = false,   // show the 0.5x / 1x / 2.7x shortcut buttons
     var haptics: Boolean = true,     // subtle shutter and manual slider feedback
-    var ver: Int = 17
+    var ver: Int = 18
 ) {
     fun copyFrom(o: Config) {
         cameraId = o.cameraId
@@ -302,7 +302,7 @@ data class Config(
             val oldVersion = o.optInt("ver", 0)
             // Upgrade only the old untouched Natural/100% default; preserve explicitly selected looks.
             val migrateDefaultLook = oldVersion < 2 && storedFilter == 0 && o.optInt("filterIntensity", 100) == 100
-            val selectedFilter = if (migrateDefaultLook) 18 else storedFilter.coerceIn(0, 31).let { if (it == 30) 0 else it }
+            val selectedFilter = if (migrateDefaultLook) 18 else storedFilter.coerceIn(0, 35).let { if (it == 30) 0 else it }
             val storedVideoIntensity = o.optInt("filterIntensity", if (migrateDefaultLook) 25 else d.filterIntensity).coerceIn(0, 100)
             val storedPhotoIntensity = o.optInt("photoFilterIntensity", d.photoFilterIntensity).coerceIn(0, 100)
             // Version 3: raise only the untouched previous Zeiss defaults.
@@ -417,7 +417,8 @@ data class Config(
                 sensorOutput = o.optBoolean("sensorOutput", d.sensorOutput),
                 outH = o.optInt("outH", d.outH).coerceIn(0, 2160),
                 portraitVideo = o.optBoolean("portraitVideo", d.portraitVideo),
-                portraitVideoBlur = o.optInt("portraitVideoBlur", d.portraitVideoBlur).coerceIn(0, 100),
+                portraitVideoBlur = o.optInt("portraitVideoBlur", d.portraitVideoBlur).coerceIn(0, 100)
+                    .let { if (oldVersion < 18 && it == 15) 10 else it },
                 portraitVideoSubject = o.optBoolean("portraitVideoSubject", d.portraitVideoSubject),
                 sensorDisableStab = o.optBoolean("sensorDisableStab", d.sensorDisableStab),
                 sensorDisableNr = o.optBoolean("sensorDisableNr", d.sensorDisableNr),

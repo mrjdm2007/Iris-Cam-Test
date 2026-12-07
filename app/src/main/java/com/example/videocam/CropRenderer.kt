@@ -48,7 +48,11 @@ class CropRenderer(
     /** Portrait video: background blur amount 0..1 (0 = off). Uses ML Kit selfie segmentation at ~8 fps. */
     private val portraitBlur: Float = 0f,
     /** Portrait video: true = Subject Segmentation (objects too, heavier), false = Selfie Segmentation (people). */
-    private val portraitSubject: Boolean = false
+    private val portraitSubject: Boolean = false,
+    /** Segmentation only runs while this returns true (recording, or portrait peaking in the preview). */
+    private val segmentWhen: () -> Boolean = { true },
+    /** Receives every new mask (upright camera frame, row 0 = top) so the preview can show it. */
+    private val maskSink: ((ByteArray, Int, Int) -> Unit)? = null
 ) {
     private val thread = HandlerThread("crop-gl").apply { start() }
     private val handler = Handler(thread.looper)
@@ -81,6 +85,13 @@ class CropRenderer(
     private var bTexel = 0
     private var bRad = 0
     private var bTaps = 0
+    private val mlVerts: FloatBuffer by lazy {
+        val a = floatArrayOf(-1f, -1f, 0f, 0f, 1f, -1f, 1f, 0f, -1f, 1f, 0f, 1f, 1f, 1f, 1f, 1f)
+        ByteBuffer.allocateDirect(a.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().also {
+            it.put(a)
+            it.position(0)
+        }
+    }
     private var blurFbo = 0
     private var blurTex = 0
     private var blurW = 2
@@ -246,8 +257,10 @@ class CropRenderer(
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             // Half-resolution blurred copy of the camera frame: the blur is computed once per frame here and the
             // main pass only does one lookup, instead of a 12-tap blur on every full-size background pixel.
-            blurW = maxOf(2, (srcW / 2) / 2 * 2)
-            blurH = maxOf(2, (srcH / 2) / 2 * 2)
+            // half resolution up to 1440p, quarter resolution for bigger sources (keeps the pre-pass about 1 MP)
+            val blurDiv = if (srcH >= 1600) 4 else 2
+            blurW = maxOf(2, (srcW / blurDiv) / 2 * 2)
+            blurH = maxOf(2, (srcH / blurDiv) / 2 * 2)
             val bf = IntArray(1)
             val bt = IntArray(1)
             GLES20.glGenFramebuffers(1, bf, 0)
@@ -288,15 +301,16 @@ class CropRenderer(
             blurVerts.put(bq).position(0)
             if (status == GLES20.GL_FRAMEBUFFER_COMPLETE && blurStatus == GLES20.GL_FRAMEBUFFER_COMPLETE) {
                 segmenter = PortraitVideoSegmenter(portraitSubject, 2) { m, w, h ->
+                    maskSink?.invoke(m, w, h)
                     handler.post { if (!released) uploadMask(m, w, h) }
                 }
             }
         }
 
-        val vs = "uniform mat4 uTex;uniform float uFlipY;attribute vec4 aPos;attribute vec2 aTc;varying vec2 vTc;" +
-            "void main(){gl_Position=vec4(aPos.x,aPos.y*uFlipY,aPos.z,aPos.w);vTc=(uTex*vec4(aTc,0.0,1.0)).xy;}"
+        val vs = "uniform mat4 uTex;uniform float uFlipY;attribute vec4 aPos;attribute vec2 aTc;varying vec2 vTc;varying vec2 vUp;" +
+            "void main(){gl_Position=vec4(aPos.x,aPos.y*uFlipY,aPos.z,aPos.w);vUp=aTc;vTc=(uTex*vec4(aTc,0.0,1.0)).xy;}"
         val fs = "#extension GL_OES_EGL_image_external : require\n" +
-            "precision highp float;varying vec2 vTc;uniform samplerExternalOES sTex;" +
+            "precision highp float;varying vec2 vTc;varying vec2 vUp;uniform samplerExternalOES sTex;" +
             "uniform vec4 uR;uniform vec4 uG;uniform vec4 uB;uniform vec4 uA;uniform vec4 uOffset;" +
             "uniform int uEffect;uniform float uStrength;uniform float uContrast;uniform vec2 uTexel;" +
             "uniform sampler2D uLut;uniform float uLutOn;uniform float uLutN;uniform float uLutStrength;uniform float uRedChroma;" +
@@ -309,8 +323,7 @@ class CropRenderer(
             "return mix(a,b,fb);}" +
             "void main(){vec4 c=texture2D(sTex,vTc);" +
             "if(uPortrait>0.5){" +
-            "vec2 ouv=gl_FragCoord.xy/uView;" +
-            "float fg=smoothstep(0.30,0.70,texture2D(uMask,vec2(ouv.x,1.0-ouv.y)).r);" +
+            "float fg=smoothstep(0.30,0.70,texture2D(uMask,vec2(vUp.x,1.0-vUp.y)).r);" +
             "if(fg<0.99){c.rgb=mix(texture2D(uBlur,vTc).rgb,c.rgb,fg);}}" +
             "vec4 g=vec4(dot(uR,c),dot(uG,c),dot(uB,c),dot(uA,c))+uOffset;" +
             "float contrast=1.0+clamp(uContrast,0.0,1.0);" +
@@ -549,12 +562,19 @@ class CropRenderer(
         val now = System.nanoTime()
         // 6 masks per second (the analysis runs on its own workers, so the recorder never waits for it)
         if (seg.isBusy || now - lastSegNs < 166_000_000L) return
+        // Cut-outs are only taken while recording (or while peaking needs them in the preview), not in standby.
+        if (!segmentWhen()) return
         lastSegNs = now
         try {
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mlFbo)
             GLES20.glViewport(0, 0, mlSize, mlSize)
             GLES20.glUniform1f(uPortrait, 0f)
             GLES20.glUniform1f(uFlipY, -1f)
+            // the whole upright camera frame (the mask is shared with the preview, so it is not cropped)
+            mlVerts.position(0)
+            GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, mlVerts)
+            mlVerts.position(2)
+            GLES20.glVertexAttribPointer(aTc, 2, GLES20.GL_FLOAT, false, 16, mlVerts)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             mlBuf.clear()
             GLES20.glReadPixels(0, 0, mlSize, mlSize, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, mlBuf)

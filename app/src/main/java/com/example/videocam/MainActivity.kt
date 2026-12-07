@@ -114,6 +114,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private lateinit var tv: TextureView
     private lateinit var falseView: ImageView
     private lateinit var peakView: ImageView
+    private lateinit var eyeView: EyeBoxView
+    private val eyeTracker by lazy { EyeTracker() }
+    private var lastEyeMs = 0L
+    private var lastEyeErrorMs = -60_000L
+    private var eyeMisses = 0
     private lateinit var falseLegend: TextView
     private lateinit var grid: GridOverlayView
     private lateinit var previewBlink: View
@@ -286,7 +291,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         cfg = store.load("last") ?: Config()
         // Retire looks that are no longer part of the deliberately limited Inspired/Cinematic menus.
         if (cfg.filterId !in setOf(0, 2, 3, 4, 5, 6, 7, 8, 9, 27, 28, 29, 31, 32, 33, 34, 35)) {
-            cfg.filterId = 27
+            cfg.filterId = 0
             cfgDirty = true
             store.save("last", cfg)
         }
@@ -1087,8 +1092,17 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }.start()
     }
 
+    /** Looks are off while Portrait video is on. */
+    private fun lookLocked(): Boolean {
+        if (cfg.portraitVideo && cfg.mode == 0) {
+            toast("Looks are off while Portrait video is on")
+            return true
+        }
+        return false
+    }
+
     private fun applyLook(id: Int) {
-        if (!idle()) return
+        if (!idle() || lookLocked()) return
         cfg.filterId = id
         cfg.bw = id == 1
         cfg.blue = false
@@ -1096,6 +1110,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         cfg.photoLook = 0
         cfg.flat = false
         cfgDirty = true
+        store.save("last", cfg) // the last look is remembered
         if (cfg.mode == 0) streamChanged() else applyLive()
         toast("${Look.FILTER_NAMES[id]} selected")
     }
@@ -1185,6 +1200,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         root.addView(peakView, lp(MATCH, MATCH, Gravity.CENTER))
         grid = GridOverlayView(this)
         root.addView(grid, lp(MATCH, MATCH, Gravity.CENTER))
+        eyeView = EyeBoxView(this)
+        root.addView(eyeView, lp(MATCH, MATCH, Gravity.CENTER))
         // Brief dark dip confirms the instant the captured image is fully received.
         // This layer matches the preview bounds and stays underneath all controls.
         previewBlink = View(this).apply {
@@ -1979,14 +1996,17 @@ class MainActivity : Activity(), CameraController.Callbacks {
         root.getLocationOnScreen(loc)
         val sx = dm.widthPixels / refW
         val sy = dm.heightPixels / refH
-        f.setPanelSizePercent(50)
+        // The readouts panel is shrunk so it never reaches the AF button.
+        f.setPanelSizePercent(if (f.key == "readouts") 34 else 50)
         if (f.key == "readouts" || f.key == "zoomPanel" || f.key == "exposurePanel") {
             // These panels change width with the mode (photo readouts are wider): keep their left/top edge
             // where the reference puts it so they only grow to the right. In photo mode the readouts sit
             // below the AF button instead of on top of it.
             val top = if (f.key == "readouts" && portrait && cfg.mode == 1) 590 else t[1]
-            f.x = t[0] * sx - loc[0]
-            f.y = top * sy - loc[1]
+            // the panel scales around its centre, so compensate to keep its visible left/top edge on the target
+            val sc = f.scaleX
+            f.x = t[0] * sx - loc[0] - f.width * (1f - sc) / 2f
+            f.y = top * sy - loc[1] - f.height * (1f - sc) / 2f
         } else {
             val cx = (t[0] + t[2]) / 2f * sx - loc[0]
             val cy = (t[1] + t[3]) / 2f * sy - loc[1]
@@ -2053,9 +2073,22 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun sensorOutputItem(): Pair<String, () -> Unit> =
-        "Sensor output: ${if (cfg.sensorOutput) "On" else "Off"}…" to { showSensorOutputDialog() }
+        "Sensor output: ${if (cfg.sensorOutput) "On" else "Off"}" to {
+            if (idle()) {
+                cfg.sensorOutput = !cfg.sensorOutput
+                cfgDirty = true
+                store.save("last", cfg)
+                if (cfg.mode == 0) streamChanged() else applyLive()
+                refreshUi()
+                toast(if (cfg.sensorOutput) "Sensor output on: no looks, contrast, RGB or sharpening" else "Sensor output off")
+            }
+        }
 
-    private fun showSensorOutputDialog() {
+    private fun sensorSettingsItem(): Pair<String, () -> Unit> =
+        "Sensor output settings…" to { showSensorSettingsDialog() }
+
+    /** Which parts of the camera's processing are switched off in sensor output (stabilization and noise reduction are kept by default). */
+    private fun showSensorSettingsDialog() {
         if (!idle()) return
         val light = 0xFFF3F0E8.toInt()
         val box = LinearLayout(this).apply {
@@ -2063,17 +2096,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setPadding(dp(20), dp(8), dp(20), dp(4))
         }
         val info = TextView(this).apply {
-            text = "On: no looks, contrast, RGB trim, flat profile, sharpening or colour-fringe correction; " +
-                "plain sRGB tone curve. Portrait and bokeh stay on. Stabilization and noise reduction are kept " +
-                "unless you tick them off below."
+            text = "Sensor output always turns off looks, contrast, RGB trim, the flat profile, sharpening and " +
+                "colour-fringe correction. Stabilization and noise reduction are kept unless you tick them here."
             setTextColor(0xFFB9B4C0.toInt())
             textSize = 12f
             setPadding(0, 0, 0, dp(8))
-        }
-        val master = CheckBox(this).apply {
-            text = "Sensor output (no processing)"
-            setTextColor(light)
-            isChecked = cfg.sensorOutput
         }
         val noStab = CheckBox(this).apply {
             text = "Disable stabilization"
@@ -2086,21 +2113,17 @@ class MainActivity : Activity(), CameraController.Callbacks {
             isChecked = cfg.sensorDisableNr
         }
         box.addView(info)
-        box.addView(master)
         box.addView(noStab)
         box.addView(noNr)
         MaterialAlertDialogBuilder(this)
-            .setTitle("Sensor output")
+            .setTitle("Sensor output settings")
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Done") { _, _ ->
-                cfg.sensorOutput = master.isChecked
                 cfg.sensorDisableStab = noStab.isChecked
                 cfg.sensorDisableNr = noNr.isChecked
                 cfgDirty = true
                 store.save("last", cfg)
                 if (cfg.mode == 0) streamChanged() else applyLive()
-                refreshUi()
-                toast(if (cfg.sensorOutput) "Sensor output on" else "Sensor output off")
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -2162,11 +2185,30 @@ class MainActivity : Activity(), CameraController.Callbacks {
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Done") { _, _ ->
                 val turningOn = check.isChecked
+                val wasOn = cfg.portraitVideo
                 cfg.portraitVideo = turningOn
                 cfg.portraitVideoSubject = objects.isChecked
                 cfg.portraitVideoBlur = blur
-                if (turningOn) {
-                    // Portrait video runs at 1080p 30 fps.
+                val uiPrefs = getSharedPreferences("iris_ui", MODE_PRIVATE)
+                if (turningOn && !wasOn) {
+                    // Looks are off in portrait video; the look you had is restored when it is switched off.
+                    uiPrefs.edit().putInt("pv_prev_look", cfg.filterId).apply()
+                    cfg.filterId = 0
+                    cfg.bw = false
+                    cfg.blue = false
+                    cfg.glow = false
+                    cfg.photoLook = 0
+                    cfg.flat = false
+                } else if (!turningOn && wasOn) {
+                    val prev = uiPrefs.getInt("pv_prev_look", -1)
+                    if (prev >= 0 && cfg.filterId == 0) {
+                        cfg.filterId = prev
+                        cfg.bw = prev == 1
+                    }
+                    uiPrefs.edit().remove("pv_prev_look").apply()
+                }
+                if (turningOn && !wasOn) {
+                    // Portrait video starts at 1080p 30 fps (you can go up to 1440p, or 1080p 60 fps).
                     cam.sizes.firstOrNull { it.height == 1080 && it.width * 9 == it.height * 16 }?.let {
                         cfg.width = it.width
                         cfg.height = it.height
@@ -2304,6 +2346,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun videoImageItems(): List<Pair<String, () -> Unit>> = listOf(
         sensorOutputItem(),
+        sensorSettingsItem(),
         portraitVideoItem(),
         edgeItem(true),
         "Contrast by lens: ${runCatching { cam.cameraLabel(cfg.cameraId) }.getOrDefault(cfg.cameraId)} · ${(cfg.videoContrastByLens[cfg.cameraId] ?: cfg.videoContrast).coerceIn(0, 100)}%" to { showVideoLensContrastPicker() },
@@ -2357,7 +2400,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val items = presets.map { (label, id) ->
             val title = (if (cfg.filterId == id) "✓ " else "") + label
             title to {
-                if (idle()) {
+                if (idle() && !lookLocked()) {
                     cfg.filterId = id
                     cfg.bw = id == 1
                     cfg.blue = false
@@ -2365,6 +2408,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     cfg.photoLook = 0
                     cfg.flat = false
                     cfgDirty = true
+                    store.save("last", cfg) // the last look is remembered
                     // The recording EGL pipeline is created when Camera2 is configured.
                     // Rebuild it whenever the selected video look changes so the encoder
                     // receives the filtered renderer surface, not the raw recorder surface.
@@ -2588,6 +2632,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun photoImageItems(): List<Pair<String, () -> Unit>> = listOf(
         sensorOutputItem(),
+        sensorSettingsItem(),
         edgeItem(false),
         "Contrast by lens: ${runCatching { cam.cameraLabel(cfg.cameraId) }.getOrDefault(cfg.cameraId)} · ${(cfg.photoContrastByLens[cfg.cameraId] ?: cfg.photoContrast).coerceIn(0, 100)}%" to { showLensContrastPicker() },
         "Fast moving objects: ${if (cfg.fastMovingObjects) "On" else "Off"} · Main lens only" to {
@@ -2715,13 +2760,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
             cfg.afFast = !cfg.afFast
             applyLive()
         },
-        "Face autofocus: ${if (!cam.faceAfSupported) "n/a" else if (cfg.faceAf) "On" else "Off"}" to {
-            if (!cam.faceAfSupported) {
-                toast("Face detection isn't available on this camera")
-            } else {
-                cfg.faceAf = !cfg.faceAf
-                applyLive()
+        "Eye autofocus: ${if (cfg.faceAf) "On" else "Off"}" to {
+            cfg.faceAf = !cfg.faceAf
+            cfgDirty = true
+            if (!cfg.faceAf) {
+                eyeView.hide()
+                cam.clearEyeFocus()
             }
+            applyLive()
         },
         "Laptop monitor (Wi-Fi): ${if (monitor != null) "On — tap for connection" else "Off"}" to { toggleMonitor() },
         "Settings guide" to { SettingsGuide.show(this) },
@@ -2848,6 +2894,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // GPU preview: peaking and false colour are drawn by the shader. Otherwise the CPU overlays are used.
         cam.grade.peak = cfg.peak.coerceIn(0, 3)
         cam.grade.falseColor = showFalse
+        cam.grade.portraitPeak = cam.portraitVideoActive()
         cam.grade.clean = monitor != null
         falseView.visibility = if (showFalse && !gpuPreview) View.VISIBLE else View.GONE
         falseLegend.visibility = if (showFalse) View.VISIBLE else View.GONE
@@ -3014,7 +3061,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (available.isEmpty()) return
         // 4K, 3K, 1440p and 1080p. A size the camera lists is recorded natively; 3K and 1440p fall back to
         // being rendered by the GPU from the next larger camera size when the camera doesn't list them.
-        val preferred = listOf(2160, 1728, 1440, 1080)
+        // Portrait video works up to 1440p.
+        val preferred = if (cfg.portraitVideo) listOf(1440, 1080) else listOf(2160, 1728, 1440, 1080)
         class ResChoice(val source: android.util.Size, val outH: Int, val label: String)
         val choices = preferred.mapNotNull { h ->
             val native = available.firstOrNull { it.height == h }
@@ -3898,6 +3946,41 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private var statusCache = ""
     private var statusTick = -100
 
+    /** Eye autofocus: find the eye on a small copy of the preview, box it in green and point AF at it. */
+    private fun sampleEyes() {
+        if (!::eyeView.isInitialized) return
+        if (!cfg.faceAf || cam.manualFocus || !tv.isAvailable || tv.width <= 0) {
+            eyeView.hide()
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastEyeMs < 200 || eyeTracker.isBusy) return
+        lastEyeMs = now
+        val w = 320
+        val h = (w.toFloat() * tv.height / tv.width).toInt().coerceAtLeast(2)
+        val bmp = try {
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { tv.getBitmap(it) }
+        } catch (_: Throwable) {
+            return
+        }
+        eyeTracker.detect(bmp, onError = { msg ->
+            // tell the user once in a while why nothing is being tracked
+            if (now - lastEyeErrorMs > 30_000L) {
+                lastEyeErrorMs = now
+                toast("Eye autofocus: $msg")
+            }
+        }) { eye ->
+            if (eye != null) {
+                eyeMisses = 0
+                eyeView.show(eye.first, eye.second)
+                cam.setEyeFocus(eye.first, eye.second)
+            } else if (++eyeMisses >= 3) {
+                eyeView.hide()
+                cam.clearEyeFocus()
+            }
+        }
+    }
+
     private val ticker = object : Runnable {
         var n = 0
         override fun run() {
@@ -3931,6 +4014,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 if (falseOn && !cam.recording) sampleFalseColor()
                 if (cfg.peak > 0) samplePeaking()
             }
+            sampleEyes()
             if (n % 8 == 1) updateWarnings()
             if (n % 5 == 0 && cfgDirty) {
                 store.save("last", cfg)
@@ -3960,7 +4044,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 cam.grade.matrix = floatArrayOf(
                     1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f
                 )
-                cam.grade.updateLut(null)
+                cam.grade.useLut(null)
             }
             appliedPreviewFilterId = Int.MIN_VALUE
             return
@@ -3985,7 +4069,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 postRedChromaReduction = false,
                 rgbAfterContrast = cfg.mode == 1
             )
-            g.updateLut(if (lookId > 0) CineLut.get(lookId, cam.lutFlat()) else null)
+            g.useLut(if (lookId > 0) CineLut.get(lookId, cam.lutFlat()) else null)
             g.lutStrength = intensity.coerceIn(0, 100) / 100f
             appliedPreviewGl = true
             appliedPreviewFilterId = Int.MIN_VALUE
@@ -4407,6 +4491,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         falseView.layoutParams = lp(vw, vh, Gravity.CENTER)
         peakView.layoutParams = lp(vw, vh, Gravity.CENTER)
         grid.layoutParams = lp(vw, vh, Gravity.CENTER)
+        if (::eyeView.isInitialized) eyeView.layoutParams = lp(vw, vh, Gravity.CENTER)
         previewBlink.layoutParams = lp(vw, vh, Gravity.CENTER)
         cam.refreshTransform()
     }

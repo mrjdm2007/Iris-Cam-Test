@@ -83,3 +83,20 @@ The GitHub Actions workflow builds `:app:assembleDebug` using JDK 17 and Gradle 
 - GPU preview draws into the surface's current size every frame (the TextureView resizes it on layout).
 - Fixed: saved look ids 32-35 (imported LUT and Cinema LUT looks) were reset to Sony at app start.
 - Sensor output and Portrait video dialogs use custom views (a dialog message hides list items); the Looks dialog scrolls.
+
+## Eye autofocus, portrait video peaking, fixes (latest)
+
+- **Build fix**: `PreviewGrade.setLut()` clashed with the generated setter of `var lut` (JVM signature clash); the method is
+  now `useLut()`. Mask helpers are `publishMask()`/`clearMask()` for the same reason.
+- **Eye autofocus** replaces face-box autofocus (TOOLS > Eye autofocus): `EyeTracker.kt` runs ML Kit Face Detection (bundled model, works offline) on a
+  small copy of the preview (about 5 times a second), picks the eye nearer the camera, draws a small green box
+  (`EyeBoxView`) and points AF at it (`CameraController.setEyeFocus()`). The focus slider follows the live AF distance
+  as before. Paused while focus is manual or tapped.
+- **Portrait video**: segmentation runs only while recording, or in standby only when PEAK is on (peaking preview). With PEAK on,
+  the preview shows sharp edges only where the picture stays unblurred plus a yellow line along the cut-out edge. The mask is
+  stored in upright camera-frame coordinates (`vUp`), shared by the recorder and the preview. Up to 1440p at 30 fps, or 1080p at
+  60 fps with stabilization and noise reduction off. Turning it on switches looks off and restores the previous look afterwards.
+- **Looks**: default Natural; the last look is saved immediately and remembered (the saved id was previously clamped to 31).
+- **Sensor output**: tapping the item toggles it; "Sensor output settings" has the two tick boxes.
+- Readouts panel is scaled to 68% so it stays clear of the AF button.
+- GPU preview puts its surface back to the camera-frame size when the TextureView resizes it.

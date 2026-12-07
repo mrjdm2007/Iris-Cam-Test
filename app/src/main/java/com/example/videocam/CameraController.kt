@@ -761,7 +761,9 @@ class CameraController(
             val videoContrast = if (sensorOut) 0 else (cfg.videoContrastByLens[gradeLensId] ?: cfg.videoContrast).coerceIn(0, 100)
             val renderedOut = cfg.outH in 1 until cfg.height
             if (cfg.portraitVideo && !pvEligible) {
-                ui.onMessage("Portrait video needs 1080p at 30 fps or less; recording without it.")
+                ui.onMessage("Portrait video works up to 1440p at 30 fps, or 1080p at 60 fps; recording without it.")
+            } else if (pvEligible && cfg.fps > 30) {
+                ui.onMessage("Portrait video at 60 fps: stabilization and noise reduction are switched off.")
             }
             val useGlRenderer = cropIt || fId > 0 || cfg.portrait || rgbActive || videoContrast > 0 ||
                 renderedOut || pvEligible
@@ -819,7 +821,9 @@ class CameraController(
                     lut = if (fId > 0) CineLut.get(fId, lutFlat()) else null,
                     lutStrength = cfg.filterIntensity / 100f,
                     portraitBlur = if (pvEligible) cfg.portraitVideoBlur / 100f else 0f,
-                    portraitSubject = cfg.portraitVideoSubject
+                    portraitSubject = cfg.portraitVideoSubject,
+                    segmentWhen = { recording || (grade.portraitPeak && grade.peak > 0) },
+                    maskSink = { m, w, h -> grade.publishMask(m, w, h) }
                 )
             }
         } catch (e: Exception) {
@@ -903,11 +907,17 @@ class CameraController(
     }
 
     /** Portrait video is on and the format allows it (1080p or below, 30 fps or less). */
-    fun portraitVideoActive(): Boolean = cfg.portraitVideo && cfg.mode == 0 && !highSpeed && cfg.fps <= 30 &&
-        maxOf(cfg.width, cfg.height) <= 1920
+    fun portraitVideoActive(): Boolean {
+        val outH = if (cfg.outH in 1 until cfg.height) cfg.outH else cfg.height
+        return cfg.portraitVideo && cfg.mode == 0 && !highSpeed && outH <= 1440 &&
+            (cfg.fps <= 30 || (cfg.fps <= 60 && outH <= 1080))
+    }
+
+    /** 1080p 60 fps portrait video runs with stabilization and noise reduction fully off to keep up. */
+    fun portraitLean(): Boolean = portraitVideoActive() && cfg.fps > 30
 
     /** Sensor output with "Disable stabilization" ticked. */
-    private fun stabOffForSensor(): Boolean = cfg.sensorOutput && cfg.sensorDisableStab
+    private fun stabOffForSensor(): Boolean = (cfg.sensorOutput && cfg.sensorDisableStab) || portraitLean()
 
     private fun releasePreviewGl() {
         val r = previewGl
@@ -1283,7 +1293,7 @@ class CameraController(
         pick(
             b, CaptureRequest.NOISE_REDUCTION_MODE,
             CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
-            if (cfg.nrOff || (cfg.sensorOutput && cfg.sensorDisableNr)) listOf(CameraMetadata.NOISE_REDUCTION_MODE_OFF, CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL)
+            if (cfg.nrOff || (cfg.sensorOutput && cfg.sensorDisableNr) || portraitLean()) listOf(CameraMetadata.NOISE_REDUCTION_MODE_OFF, CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL)
             else listOf(CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY, CameraMetadata.NOISE_REDUCTION_MODE_FAST)
         )
         applyEdgeMode(b, if (cfg.sensorOutput) 0 else cfg.edgeLevel)
@@ -1355,34 +1365,65 @@ class CameraController(
                     handler.post { ui.onActivePhysicalLensChanged(physicalId) }
                 }
             }
-            if (!(cfg.faceAf && faceAfSupported)) return
-            val now = SystemClock.elapsedRealtime()
-            if (now - last < 400) return
-            last = now
-            val a = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
-            val face = res.get(CaptureResult.STATISTICS_FACES)
-                ?.maxByOrNull { it.bounds.width() * it.bounds.height() }
-            val old = faceRegion
-            if (face == null) {
-                if (old != null) {
-                    faceRegion = null
-                    handler.post { updateRepeating() }
-                }
-                return
+            // Face-box autofocus was replaced by eye autofocus: the eye tracker sets the AF region
+            // through setEyeFocus() (see below); the face statistics above are only used for the face count.
+        }
+    }
+
+    /** Eye autofocus: point AF at an eye given in view coordinates (0..1). Ignored while focus is manual or tapped. */
+    fun setEyeFocus(nx: Float, ny: Float) {
+        if (highSpeed || session == null || manualFocus || afRegion != null) return
+        if ((chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) <= 0) return
+        val a = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
+        val sensor = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        val x: Float
+        val y: Float
+        when ((sensor - displayDegrees() + 360) % 360) {
+            180 -> {
+                x = 1f - nx
+                y = 1f - ny
             }
-            val fb = face.bounds
-            val rect = Rect(
-                max(fb.left, a.left), max(fb.top, a.top),
-                min(fb.right, a.right - 1), min(fb.bottom, a.bottom - 1)
-            )
-            if (rect.width() <= 0 || rect.height() <= 0) return
-            val moved = old == null ||
-                abs(old.rect.centerX() - rect.centerX()) > a.width() * 0.04 ||
-                abs(old.rect.centerY() - rect.centerY()) > a.height() * 0.04
-            if (moved) {
-                faceRegion = MeteringRectangle(rect, 1000)
-                handler.post { updateRepeating() }
+            90 -> {
+                x = ny
+                y = 1f - nx
             }
+            270 -> {
+                x = 1f - ny
+                y = nx
+            }
+            else -> {
+                x = nx
+                y = ny
+            }
+        }
+        val ar = lastPreview.width.toFloat() / lastPreview.height
+        val aa = a.width().toFloat() / a.height()
+        val cw = if (ar >= aa) a.width() else (a.height() * ar).toInt()
+        val chh = if (ar >= aa) (a.width() / ar).toInt() else a.height()
+        val left = a.left + (a.width() - cw) / 2
+        val top = a.top + (a.height() - chh) / 2
+        val cx = left + (x * cw).toInt()
+        val cy = top + (y * chh).toInt()
+        val half = (a.width() * 0.025f).toInt() // a small box on the eye
+        val r = Rect(
+            max(cx - half, a.left), max(cy - half, a.top),
+            min(cx + half, a.right - 1), min(cy + half, a.bottom - 1)
+        )
+        if (r.width() <= 0 || r.height() <= 0) return
+        val old = faceRegion
+        val moved = old == null ||
+            abs(old.rect.centerX() - r.centerX()) > a.width() * 0.012 ||
+            abs(old.rect.centerY() - r.centerY()) > a.height() * 0.012
+        if (moved) {
+            faceRegion = MeteringRectangle(r, 1000)
+            handler.post { updateRepeating() }
+        }
+    }
+
+    fun clearEyeFocus() {
+        if (faceRegion != null) {
+            faceRegion = null
+            handler.post { updateRepeating() }
         }
     }
 
