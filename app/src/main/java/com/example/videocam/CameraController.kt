@@ -761,9 +761,9 @@ class CameraController(
             val videoContrast = if (sensorOut) 0 else (cfg.videoContrastByLens[gradeLensId] ?: cfg.videoContrast).coerceIn(0, 100)
             val renderedOut = cfg.outH in 1 until cfg.height
             if (cfg.portraitVideo && !pvEligible) {
-                ui.onMessage("Portrait video works up to 1440p at 30 fps, or 1080p at 60 fps; recording without it.")
-            } else if (pvEligible && cfg.fps > 30) {
-                ui.onMessage("Portrait video at 60 fps: stabilization and noise reduction are switched off.")
+                ui.onMessage("Portrait video works up to 4K at 30 fps, or 1080p at 60 fps; recording without it.")
+            } else if (portraitLean()) {
+                ui.onMessage("Portrait video at this size/frame rate: stabilization and noise reduction are switched off.")
             }
             val useGlRenderer = cropIt || fId > 0 || cfg.portrait || rgbActive || videoContrast > 0 ||
                 renderedOut || pvEligible
@@ -909,12 +909,16 @@ class CameraController(
     /** Portrait video is on and the format allows it (1080p or below, 30 fps or less). */
     fun portraitVideoActive(): Boolean {
         val outH = if (cfg.outH in 1 until cfg.height) cfg.outH else cfg.height
-        return cfg.portraitVideo && cfg.mode == 0 && !highSpeed && outH <= 1440 &&
+        // 4K / 3K / 1440p / 1080p at 30 fps, or 1080p at 60 fps
+        return cfg.portraitVideo && cfg.mode == 0 && !highSpeed && outH <= 2160 &&
             (cfg.fps <= 30 || (cfg.fps <= 60 && outH <= 1080))
     }
 
-    /** 1080p 60 fps portrait video runs with stabilization and noise reduction fully off to keep up. */
-    fun portraitLean(): Boolean = portraitVideoActive() && cfg.fps > 30
+    /** Above 1440p, or at 60 fps, portrait video runs with stabilization and noise reduction fully off to keep up. */
+    fun portraitLean(): Boolean {
+        val outH = if (cfg.outH in 1 until cfg.height) cfg.outH else cfg.height
+        return portraitVideoActive() && (cfg.fps > 30 || outH > 1440)
+    }
 
     /** Sensor output with "Disable stabilization" ticked. */
     private fun stabOffForSensor(): Boolean = (cfg.sensorOutput && cfg.sensorDisableStab) || portraitLean()

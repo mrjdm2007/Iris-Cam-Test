@@ -118,6 +118,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private val eyeTracker by lazy { EyeTracker() }
     private var lastEyeMs = 0L
     private var lastEyeErrorMs = -60_000L
+
+    /** Eye autofocus also looks for animals (head area) when no person is found. */
+    private fun eyeAnimals(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("eye_animals", true)
     private var eyeMisses = 0
     private lateinit var falseLegend: TextView
     private lateinit var grid: GridOverlayView
@@ -618,7 +621,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun popup(anchor: View, items: List<Pair<String, () -> Unit>>) {
-        if (items.size > 14) {
+        if (items.size > 8) {
             // Long menus (Looks) open as a scrollable list so every item can be reached.
             val title = (anchor as? TextView)?.text?.toString()?.replace("▾", "")?.trim() ?: ""
             MaterialAlertDialogBuilder(this)
@@ -2760,6 +2763,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
             cfg.afFast = !cfg.afFast
             applyLive()
         },
+        "Eye autofocus for animals (head area): ${if (eyeAnimals()) "On" else "Off"}" to {
+            getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("eye_animals", !eyeAnimals()).apply()
+        },
         "Eye autofocus: ${if (cfg.faceAf) "On" else "Off"}" to {
             cfg.faceAf = !cfg.faceAf
             cfgDirty = true
@@ -2806,7 +2812,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val photo = cfg.mode == 1
         formatChip.text = "FORMAT ▾"
         setActive(formatChip, false)
-        setActive(imageChip, false)
+        setActive(imageChip, cfg.sensorOutput || (cfg.mode == 0 && cfg.portraitVideo))
         setActive(filtersChip, cfg.filterId != 0)
         setActive(gridChip, cfg.grid != 0)
         setActive(toolsChip, false)
@@ -3061,8 +3067,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (available.isEmpty()) return
         // 4K, 3K, 1440p and 1080p. A size the camera lists is recorded natively; 3K and 1440p fall back to
         // being rendered by the GPU from the next larger camera size when the camera doesn't list them.
-        // Portrait video works up to 1440p.
-        val preferred = if (cfg.portraitVideo) listOf(1440, 1080) else listOf(2160, 1728, 1440, 1080)
+        val preferred = listOf(2160, 1728, 1440, 1080)
         class ResChoice(val source: android.util.Size, val outH: Int, val label: String)
         val choices = preferred.mapNotNull { h ->
             val native = available.firstOrNull { it.height == h }
@@ -3963,7 +3968,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         } catch (_: Throwable) {
             return
         }
-        eyeTracker.detect(bmp, onError = { msg ->
+        eyeTracker.detect(bmp, eyeAnimals(), onError = { msg ->
             // tell the user once in a while why nothing is being tracked
             if (now - lastEyeErrorMs > 30_000L) {
                 lastEyeErrorMs = now

@@ -100,3 +100,17 @@ The GitHub Actions workflow builds `:app:assembleDebug` using JDK 17 and Gradle 
 - **Sensor output**: tapping the item toggles it; "Sensor output settings" has the two tick boxes.
 - Readouts panel is scaled to 68% so it stays clear of the AF button.
 - GPU preview puts its surface back to the camera-frame size when the TextureView resizes it.
+
+## Eye autofocus for animals, menus
+
+- `EyeTracker`: people first (face landmarks -> nearer eye). With no face and "Eye autofocus for animals" on (TOOLS), ML Kit
+  Image Labeling (about twice a second) checks for an animal and ML Kit Object Detection finds the main object; AF aims at the
+  upper part of it (head area). ML Kit has no animal-eye model, so this is approximate. A real animal-eye TFLite model could
+  replace `findAnimal()`.
+- No face or animal for about 0.6 s -> the AF region is cleared and normal continuous AF resumes.
+- The green box glides to each new position (`EyeBoxView`).
+- Menus with more than 8 items (Image, Tools, Looks list) open as scrollable dialogs; the IMAGE chip lights up when Sensor
+  output or Portrait video is on.
+
+- Portrait video is allowed up to 4K at 30 fps (and 1080p at 60 fps). Above 1440p, or at 60 fps, stabilization and noise
+  reduction are forced off and looks are off (`CameraController.portraitLean()`). 4K is the heaviest case for the GPU/encoder.
