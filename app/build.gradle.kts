@@ -22,6 +22,9 @@ android {
 
     buildTypes {
         release {
+            // Sign with the standard debug key so this test release APK can be installed directly.
+            // Replace with a private upload key before public distribution.
+            signingConfig = signingConfigs.getByName("debug")
             // R8 removes unused code and optimizes the remaining bytecode.
             isMinifyEnabled = true
             // Remove unused Android resources from the release APK.
