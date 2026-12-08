@@ -114,3 +114,28 @@ The GitHub Actions workflow builds `:app:assembleDebug` using JDK 17 and Gradle 
 
 - Portrait video is allowed up to 4K at 30 fps (and 1080p at 60 fps). Above 1440p, or at 60 fps, stabilization and noise
   reduction are forced off and looks are off (`CameraController.portraitLean()`). 4K is the heaviest case for the GPU/encoder.
+
+## Portrait cut-out quality
+
+- Segmentation alternates between the whole frame (every 3rd pass) and a zoomed square crop around the subject, so the person
+  fills the model's 256x256 input. Results are merged (`CropRenderer.composite()`) into one 512x512 mask in upright-frame
+  coordinates, smoothed over time (EMA 0.4/0.6), and the crop for the next passes is derived from the mask's bounding box
+  (25% margin). Edge transition in the shader is a little crisper (0.36-0.64).
+- `PortraitVideoSegmenter` now returns raw masks plus the crop used (tag); smoothing moved to the compositor.
+- Next step if more quality is wanted: a dedicated video-matting TFLite model (for example RVM) instead of Selfie Segmentation.
+
+## 1.4x mode, eye AF Kalman, highlight metering, frame-drop warning
+
+- **1.4x mode** (`MainActivity.toggleQuick14()`): photo = 1.4x + Portrait 100% + Bokeh 60%. Video = 1.4x + Portrait video 10% blur at
+  1440p 30 fps with looks off (stabilization stays on at 1440p30; it is forced off only above 1440p or at 60 fps). Panel positions are
+  saved per orientation and separately for 1.4x mode (`layoutPrefs()` adds `_14`); TOOLS > Edit layout while 1.4x is on edits the 1.4x
+  layout. Tapping the button again restores zoom, settings and the normal layout. 1.4x mode ends when the app restarts.
+- **Eye AF**: `EyeKalman` (constant-velocity Kalman filter) smooths the eye position and predicts it between detections. Two stages:
+  face box as the AF target first, then a small box on the eye once the eye has settled (3 steady detections); the AF region only
+  moves when the target moves by half a box (`CameraController.setEyeFocus(nx, ny, sizeFrac)`).
+- **Highlight-weighted metering** (Image menu): `PreviewRenderer.clipStats()` measures the share of white pixels on a 64x36 copy of the
+  camera frame (`PreviewGrade.clipFraction`); `CameraController.adjustHighlights()` lowers AE compensation (up to 9 steps) when more
+  than 2% clips and relaxes it slowly. Needs the GPU preview (not available above 60 fps).
+- **Frame drops**: the GPU recorder compares frame timestamps (`CropRenderer`), otherwise the camera's sensor timestamps are used;
+  `Callbacks.onFrameDrop()` shows a red "FRAMES DROPPED" label for 4 s and a count when the clip ends.
+- The portrait cut-out analysis now also runs in standby when PEAK is on in portrait video (before, the renderer returned early).

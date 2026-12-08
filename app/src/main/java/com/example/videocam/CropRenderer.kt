@@ -52,7 +52,10 @@ class CropRenderer(
     /** Segmentation only runs while this returns true (recording, or portrait peaking in the preview). */
     private val segmentWhen: () -> Boolean = { true },
     /** Receives every new mask (upright camera frame, row 0 = top) so the preview can show it. */
-    private val maskSink: ((ByteArray, Int, Int) -> Unit)? = null
+    private val maskSink: ((ByteArray, Int, Int) -> Unit)? = null,
+    /** Frame rate the recording should hold; frames the renderer misses are reported through [onFrameDrop]. */
+    private val expectedFps: Int = 30,
+    private val onFrameDrop: ((Int) -> Unit)? = null
 ) {
     private val thread = HandlerThread("crop-gl").apply { start() }
     private val handler = Handler(thread.looper)
@@ -92,6 +95,21 @@ class CropRenderer(
             it.position(0)
         }
     }
+    // Portrait video mask: the segmenter looks at the whole frame every third time and at a zoomed crop around the
+    // subject otherwise (so the person fills the model's 256x256 input). Results are merged into one 512x512 mask.
+    private val gridN = 512
+    private val comp = FloatArray(gridN * gridN)
+    private var compValid = false
+    private var roiValid = false
+    private var roi = floatArrayOf(0f, 0f, 1f, 1f)
+    private val compLock = Any()
+    private var passIndex = 0
+    private var lastFrameTs = 0L
+    private var framesSinceStart = 0
+    @Volatile
+    private var upW = 1
+    @Volatile
+    private var upH = 1
     private var blurFbo = 0
     private var blurTex = 0
     private var blurW = 2
@@ -300,9 +318,11 @@ class CropRenderer(
             blurVerts = ByteBuffer.allocateDirect(bq.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
             blurVerts.put(bq).position(0)
             if (status == GLES20.GL_FRAMEBUFFER_COMPLETE && blurStatus == GLES20.GL_FRAMEBUFFER_COMPLETE) {
-                segmenter = PortraitVideoSegmenter(portraitSubject, 2) { m, w, h ->
-                    maskSink?.invoke(m, w, h)
-                    handler.post { if (!released) uploadMask(m, w, h) }
+                segmenter = PortraitVideoSegmenter(portraitSubject, 2) { vals, w, h, tag ->
+                    val rect = (tag as? FloatArray) ?: floatArrayOf(0f, 0f, 1f, 1f)
+                    val out = composite(vals, w, h, rect)
+                    maskSink?.invoke(out, gridN, gridN)
+                    handler.post { if (!released) uploadMask(out, gridN, gridN) }
                 }
             }
         }
@@ -323,7 +343,7 @@ class CropRenderer(
             "return mix(a,b,fb);}" +
             "void main(){vec4 c=texture2D(sTex,vTc);" +
             "if(uPortrait>0.5){" +
-            "float fg=smoothstep(0.30,0.70,texture2D(uMask,vec2(vUp.x,1.0-vUp.y)).r);" +
+            "float fg=smoothstep(0.36,0.64,texture2D(uMask,vec2(vUp.x,1.0-vUp.y)).r);" +
             "if(fg<0.99){c.rgb=mix(texture2D(uBlur,vTc).rgb,c.rgb,fg);}}" +
             "vec4 g=vec4(dot(uR,c),dot(uG,c),dot(uB,c),dot(uA,c))+uOffset;" +
             "float contrast=1.0+clamp(uContrast,0.0,1.0);" +
@@ -460,8 +480,13 @@ class CropRenderer(
                 throw IllegalStateException("EGL could not activate the encoder surface")
             }
             t.updateTexImage()
-            if (!active) return
+            // In standby the renderer only keeps running when the portrait cut-out is needed for the peaking preview.
+            if (!active && !(segmenter != null && segmentWhen())) return
             t.getTransformMatrix(tm)
+            // size of the upright camera frame (the transform rotates it by 90 degrees on most phones)
+            val rotated = Math.abs(tm[1]) > 0.5f
+            upW = if (rotated) srcH else srcW
+            upH = if (rotated) srcW else srcH
             if (segmenter != null) blurPass()
             GLES20.glViewport(0, 0, outW, outH)
             GLES20.glClearColor(0f, 0f, 0f, 1f)
@@ -514,9 +539,19 @@ class CropRenderer(
             GLES20.glVertexAttribPointer(aTc, 2, GLES20.GL_FLOAT, false, 16, verts)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             if (segmenter != null) segmentationPass()
+            if (!active) return // standby: only the cut-out analysis ran, nothing goes to the encoder
             // The recorder's audio runs on the monotonic clock; frames that reach us straight from the camera are
             // stamped on the boot clock (it keeps counting while the phone sleeps), which made clips look hours long.
             val ts = t.timestamp
+            run {
+                val prev = lastFrameTs
+                lastFrameTs = ts
+                if (prev != 0L && ++framesSinceStart > 5 && expectedFps > 0) {
+                    val expected = 1_000_000_000L / expectedFps
+                    val delta = ts - prev
+                    if (delta > expected * 3 / 2) onFrameDrop?.invoke(((delta / expected) - 1).toInt().coerceAtLeast(1))
+                }
+            }
             val boot = SystemClock.elapsedRealtimeNanos()
             val mono = System.nanoTime()
             val pts = if (abs(ts - boot) < abs(ts - mono)) ts - (boot - mono) else ts
@@ -565,7 +600,22 @@ class CropRenderer(
         // Cut-outs are only taken while recording (or while peaking needs them in the preview), not in standby.
         if (!segmentWhen()) return
         lastSegNs = now
+        // every third pass sees the whole frame (new people, recovery); the others zoom in on the subject
+        val rect: FloatArray = synchronized(compLock) {
+            val full = passIndex % 3 == 0 || !roiValid
+            passIndex++
+            if (full) floatArrayOf(0f, 0f, 1f, 1f) else roi.copyOf()
+        }
         try {
+            val a = floatArrayOf(
+                -1f, -1f, rect[0], rect[1],
+                1f, -1f, rect[2], rect[1],
+                -1f, 1f, rect[0], rect[3],
+                1f, 1f, rect[2], rect[3]
+            )
+            mlVerts.position(0)
+            mlVerts.put(a)
+            mlVerts.position(0)
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mlFbo)
             GLES20.glViewport(0, 0, mlSize, mlSize)
             GLES20.glUniform1f(uPortrait, 0f)
@@ -581,13 +631,99 @@ class CropRenderer(
             mlBuf.rewind()
             val bmp = Bitmap.createBitmap(mlSize, mlSize, Bitmap.Config.ARGB_8888)
             bmp.copyPixelsFromBuffer(mlBuf)
-            seg.submit(bmp)
+            seg.submit(bmp, rect)
         } finally {
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             GLES20.glViewport(0, 0, outW, outH)
             GLES20.glUniform1f(uPortrait, 1f)
             GLES20.glUniform1f(uFlipY, 1f)
         }
+    }
+
+    private fun sampleBilinear(v: FloatArray, w: Int, h: Int, x: Float, y: Float): Float {
+        val xf = x.coerceIn(0f, (w - 1).toFloat())
+        val yf = y.coerceIn(0f, (h - 1).toFloat())
+        val x0 = xf.toInt()
+        val y0 = yf.toInt()
+        val x1 = minOf(x0 + 1, w - 1)
+        val y1 = minOf(y0 + 1, h - 1)
+        val fx = xf - x0
+        val fy = yf - y0
+        val top = v[y0 * w + x0] * (1f - fx) + v[y0 * w + x1] * fx
+        val bottom = v[y1 * w + x0] * (1f - fx) + v[y1 * w + x1] * fx
+        return top * (1f - fy) + bottom * fy
+    }
+
+    /**
+     * Merge a segmenter result (whole frame or a zoomed crop, [rect] in upright-frame uv, v up) into the shared
+     * 512x512 mask (row 0 = top), smooth it over time and work out the crop for the next zoomed passes.
+     */
+    private fun composite(vals: FloatArray, w: Int, h: Int, rect: FloatArray): ByteArray {
+        val out = ByteArray(gridN * gridN)
+        synchronized(compLock) {
+            val u0 = rect[0]
+            val v0 = rect[1]
+            val u1 = rect[2]
+            val v1 = rect[3]
+            var minX = gridN
+            var maxX = -1
+            var minY = gridN
+            var maxY = -1
+            for (r in 0 until gridN) {
+                val v = 1f - (r + 0.5f) / gridN
+                for (c in 0 until gridN) {
+                    val u = (c + 0.5f) / gridN
+                    var value = 0f
+                    if (u >= u0 && u <= u1 && v >= v0 && v <= v1) {
+                        val ru = (u - u0) / (u1 - u0)
+                        val rv = (v - v0) / (v1 - v0)
+                        value = sampleBilinear(vals, w, h, ru * w - 0.5f, (1f - rv) * h - 0.5f).coerceIn(0f, 1f)
+                    }
+                    val i = r * gridN + c
+                    val s = if (compValid) comp[i] * 0.4f + value * 0.6f else value
+                    comp[i] = s
+                    out[i] = (s * 255f + 0.5f).toInt().coerceIn(0, 255).toByte()
+                    if (s > 0.5f) {
+                        if (c < minX) minX = c
+                        if (c > maxX) maxX = c
+                        if (r < minY) minY = r
+                        if (r > maxY) maxY = r
+                    }
+                }
+            }
+            compValid = true
+            if (maxX < minX || maxY < minY) {
+                roiValid = false
+            } else {
+                val bu0 = minX / gridN.toFloat()
+                val bu1 = (maxX + 1) / gridN.toFloat()
+                val bvTop = 1f - minY / gridN.toFloat()
+                val bvBottom = 1f - (maxY + 1) / gridN.toFloat()
+                val cu = (bu0 + bu1) / 2f
+                val cv = (bvTop + bvBottom) / 2f
+                val wPx = (bu1 - bu0) * upW
+                val hPx = (bvTop - bvBottom) * upH
+                // a square (in pixels) around the subject with 25% margin
+                val side = maxOf(wPx, hPx) * 1.25f + 0.04f * maxOf(upW, upH)
+                val su = minOf(side / upW, 1f)
+                val sv = minOf(side / upH, 1f)
+                if (su >= 0.9f && sv >= 0.9f) {
+                    roi = floatArrayOf(0f, 0f, 1f, 1f)
+                } else {
+                    var a0 = cu - su / 2f
+                    var a1 = cu + su / 2f
+                    if (a0 < 0f) { a1 -= a0; a0 = 0f }
+                    if (a1 > 1f) { a0 -= a1 - 1f; a1 = 1f }
+                    var b0 = cv - sv / 2f
+                    var b1 = cv + sv / 2f
+                    if (b0 < 0f) { b1 -= b0; b0 = 0f }
+                    if (b1 > 1f) { b0 -= b1 - 1f; b1 = 1f }
+                    roi = floatArrayOf(a0.coerceIn(0f, 1f), b0.coerceIn(0f, 1f), a1.coerceIn(0f, 1f), b1.coerceIn(0f, 1f))
+                }
+                roiValid = true
+            }
+        }
+        return out
     }
 
     /** Runs on the GL thread: replace the person mask. */

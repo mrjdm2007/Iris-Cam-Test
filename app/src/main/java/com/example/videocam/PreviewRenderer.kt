@@ -45,6 +45,9 @@ class PreviewGrade {
     @Volatile var maskH: Int = 0
     @Volatile var maskVersion: Int = 0
 
+    /** Share of the picture at (or very near) white, measured on the camera frame; -1 = not measured. */
+    @Volatile var clipFraction: Float = -1f
+
     /** Portrait video + peaking: show which parts stay sharp (inside the mask) instead of plain edges. */
     @Volatile var portraitPeak: Boolean = false
 
@@ -115,6 +118,14 @@ class PreviewRenderer(
     private var uPortraitPeak = 0
     private var maskTex = 0
     private var uploadedMaskVersion = -1
+    private var statsFbo = 0
+    private var statsTex = 0
+    private var statsProgram = 0
+    private var sP = 0
+    private var statsOk = false
+    private var frameCount = 0
+    private lateinit var statsVerts: FloatBuffer
+    private val statsBuf: ByteBuffer by lazy { ByteBuffer.allocateDirect(64 * 36 * 4).order(ByteOrder.nativeOrder()) }
     private var aPos = 0
     private var aTc = 0
     private var st: SurfaceTexture? = null
@@ -283,6 +294,36 @@ class PreviewRenderer(
         verts = ByteBuffer.allocateDirect(q.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
         verts.put(q).position(0)
 
+        // Tiny 64x36 copy of the camera frame, read back a few times a second to measure clipped highlights.
+        try {
+            val fb = IntArray(1)
+            val ft = IntArray(1)
+            GLES20.glGenFramebuffers(1, fb, 0)
+            GLES20.glGenTextures(1, ft, 0)
+            statsFbo = fb[0]
+            statsTex = ft[0]
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, statsTex)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, 64, 36, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, statsFbo)
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, statsTex, 0)
+            val status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            val svs = "attribute vec2 aP;varying vec2 vUv;void main(){gl_Position=vec4(aP,0.0,1.0);vUv=aP*0.5+0.5;}"
+            val sfs = "#extension GL_OES_EGL_image_external : require\n" +
+                "precision mediump float;varying vec2 vUv;uniform samplerExternalOES sTex;" +
+                "void main(){gl_FragColor=vec4(texture2D(sTex,vUv).rgb,1.0);}"
+            statsProgram = link(compile(GLES20.GL_VERTEX_SHADER, svs), compile(GLES20.GL_FRAGMENT_SHADER, sfs))
+            sP = GLES20.glGetAttribLocation(statsProgram, "aP")
+            val sq = floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
+            statsVerts = ByteBuffer.allocateDirect(sq.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            statsVerts.put(sq).position(0)
+            statsOk = status == GLES20.GL_FRAMEBUFFER_COMPLETE
+        } catch (_: Throwable) {
+            statsOk = false
+        }
+
         val t = SurfaceTexture(texId)
         t.setDefaultBufferSize(bufW, bufH)
         st = t
@@ -414,8 +455,37 @@ class PreviewRenderer(
             GLES20.glEnableVertexAttribArray(aTc)
             GLES20.glVertexAttribPointer(aTc, 2, GLES20.GL_FLOAT, false, 16, verts)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            if (statsOk && ++frameCount % 8 == 0) clipStats()
             EGL14.eglSwapBuffers(display, eglSurface)
         } catch (_: Throwable) {
+        }
+    }
+
+    /** Measure the share of pixels at white on a 64x36 copy of the camera frame (before any look or overlay). */
+    private fun clipStats() {
+        try {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, statsFbo)
+            GLES20.glViewport(0, 0, 64, 36)
+            GLES20.glUseProgram(statsProgram)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
+            statsVerts.position(0)
+            GLES20.glEnableVertexAttribArray(sP)
+            GLES20.glVertexAttribPointer(sP, 2, GLES20.GL_FLOAT, false, 8, statsVerts)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            statsBuf.clear()
+            GLES20.glReadPixels(0, 0, 64, 36, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, statsBuf)
+            var clipped = 0
+            for (i in 0 until 64 * 36) {
+                val r = statsBuf.get(i * 4).toInt() and 0xFF
+                val g = statsBuf.get(i * 4 + 1).toInt() and 0xFF
+                val b = statsBuf.get(i * 4 + 2).toInt() and 0xFF
+                if (maxOf(r, maxOf(g, b)) >= 250) clipped++
+            }
+            grade.clipFraction = clipped / (64f * 36f)
+        } catch (_: Throwable) {
+        } finally {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         }
     }
 

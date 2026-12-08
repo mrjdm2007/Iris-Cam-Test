@@ -82,6 +82,9 @@ class CameraController(
         fun onReady()
         fun onPreviewSize(w: Int, h: Int)
 
+        /** Frames were lost while recording ([count] since the last call). */
+        fun onFrameDrop(count: Int) {}
+
         /** The preview switched between the GPU renderer and the plain TextureView (so the look must be re-applied). */
         fun onPreviewGl(active: Boolean) {}
         fun onRecording(on: Boolean)
@@ -822,6 +825,8 @@ class CameraController(
                     lutStrength = cfg.filterIntensity / 100f,
                     portraitBlur = if (pvEligible) cfg.portraitVideoBlur / 100f else 0f,
                     portraitSubject = cfg.portraitVideoSubject,
+                    expectedFps = cfg.fps,
+                    onFrameDrop = { n -> onDropped(n) },
                     segmentWhen = { recording || (grade.portraitPeak && grade.peak > 0) },
                     maskSink = { m, w, h -> grade.publishMask(m, w, h) }
                 )
@@ -1274,7 +1279,7 @@ class CameraController(
             b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, ns)
             b.set(CaptureRequest.SENSOR_SENSITIVITY, cfg.iso.coerceIn(isoRange.lower, isoRange.upper))
         } else {
-            b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, cfg.ev)
+            b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, effectiveEv())
             if (aeLock && aeLockAvail) b.set(CaptureRequest.CONTROL_AE_LOCK, true)
         }
         if (awbLock && awbLockAvail) b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
@@ -1343,6 +1348,12 @@ class CameraController(
             r: CaptureRequest,
             res: TotalCaptureResult
         ) {
+            res.get(CaptureResult.SENSOR_TIMESTAMP)?.let { trackSensorDrops(it) }
+            if (cfg.highlightMeter) adjustHighlights()
+            else if (highlightOffset != 0) {
+                highlightOffset = 0
+                handler.post { updateRepeating() }
+            }
             liveIso = res.get(CaptureResult.SENSOR_SENSITIVITY) ?: liveIso
             res.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let {
                 if (it > 0) {
@@ -1374,8 +1385,70 @@ class CameraController(
         }
     }
 
+    // ---- frame drops ----
+    private var lastSensorTs = 0L
+    private var dropsInClip = 0
+
+    private fun onDropped(n: Int) {
+        if (recording) {
+            dropsInClip += n
+            ui.onFrameDrop(n)
+        }
+    }
+
+    /** Camera-side drops (used when the recorder is fed straight from the camera; the GPU recorder counts its own). */
+    private fun trackSensorDrops(ts: Long) {
+        val prev = lastSensorTs
+        lastSensorTs = ts
+        if (prev == 0L || !recording || crop != null) return
+        val expected = 1_000_000_000L / cfg.fps.coerceAtLeast(1)
+        val delta = ts - prev
+        if (delta > expected * 3 / 2) onDropped(((delta / expected) - 1).toInt().coerceAtLeast(1))
+    }
+
+    // ---- highlight-weighted metering ----
+    /** Exposure steps taken off by highlight metering (0 or negative). */
+    @Volatile
+    var highlightOffset = 0
+    private var hlLastAdjust = 0L
+    private var hlLastRelax = 0L
+
+    private fun effectiveEv(): Int =
+        (cfg.ev + if (cfg.highlightMeter) highlightOffset else 0).coerceIn(evRange.lower, evRange.upper)
+
+    fun resetHighlightMeter() {
+        highlightOffset = 0
+        hlLastRelax = 0L
+        handler.post { updateRepeating() }
+    }
+
+    /**
+     * Highlight-weighted metering: the preview renderer reports how much of the picture is at white. If more than
+     * about 2% is clipped, exposure comes down a step (two when it is a lot); once almost nothing is clipped it
+     * creeps back up slowly, so the highlights are protected without leaving the picture dark.
+     */
+    private fun adjustHighlights() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - hlLastAdjust < 300) return
+        hlLastAdjust = now
+        val clip = grade.clipFraction
+        if (clip < 0f) return // no statistics (the GPU preview is off)
+        var off = highlightOffset
+        if (clip > 0.02f && off > -9) {
+            off -= if (clip > 0.08f) 2 else 1
+        } else if (clip < 0.0015f && off < 0 && now - hlLastRelax > 2500) {
+            off += 1
+            hlLastRelax = now
+        }
+        off = off.coerceIn(-9, 0)
+        if (off != highlightOffset) {
+            highlightOffset = off
+            handler.post { updateRepeating() }
+        }
+    }
+
     /** Eye autofocus: point AF at an eye given in view coordinates (0..1). Ignored while focus is manual or tapped. */
-    fun setEyeFocus(nx: Float, ny: Float) {
+    fun setEyeFocus(nx: Float, ny: Float, sizeFrac: Float = 0.05f) {
         if (highSpeed || session == null || manualFocus || afRegion != null) return
         if ((chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) <= 0) return
         val a = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
@@ -1408,16 +1481,20 @@ class CameraController(
         val top = a.top + (a.height() - chh) / 2
         val cx = left + (x * cw).toInt()
         val cy = top + (y * chh).toInt()
-        val half = (a.width() * 0.025f).toInt() // a small box on the eye
+        // face stage: a box about the size of the face; eye stage: a smaller box on the eye inside the face
+        val half = (a.width() * sizeFrac.coerceIn(0.03f, 0.40f) / 2f).toInt()
         val r = Rect(
             max(cx - half, a.left), max(cy - half, a.top),
             min(cx + half, a.right - 1), min(cy + half, a.bottom - 1)
         )
         if (r.width() <= 0 || r.height() <= 0) return
         val old = faceRegion
+        // only re-aim when the target has really moved (half a box), so autofocus doesn't hunt
+        val thr = maxOf(a.width() * 0.012f, half * 0.5f)
         val moved = old == null ||
-            abs(old.rect.centerX() - r.centerX()) > a.width() * 0.012 ||
-            abs(old.rect.centerY() - r.centerY()) > a.height() * 0.012
+            abs(old.rect.centerX() - r.centerX()) > thr ||
+            abs(old.rect.centerY() - r.centerY()) > thr ||
+            abs(old.rect.width() - r.width()) > half * 0.6f
         if (moved) {
             faceRegion = MeteringRectangle(r, 1000)
             handler.post { updateRepeating() }
@@ -1626,7 +1703,7 @@ class CameraController(
                     else -> CameraMetadata.CONTROL_AE_MODE_ON
                 }
             )
-            b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, cfg.ev)
+            b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, effectiveEv())
             if (aeLock && aeLockAvail) b.set(CaptureRequest.CONTROL_AE_LOCK, true)
         }
         if (flash && cfg.flashMode == 1) b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_SINGLE)
@@ -2657,6 +2734,8 @@ class CameraController(
             activeRecorder.start()
             crop?.active = true
             recording = true
+            dropsInClip = 0
+            lastSensorTs = 0L
             ui.onRecording(true)
         } catch (e: Exception) {
             recording = false
@@ -2671,6 +2750,7 @@ class CameraController(
     fun stopRecording() {
         if (!recording) return
         recording = false
+        if (dropsInClip > 0) ui.onMessage("$dropsInClip frames were dropped in this clip")
         crop?.active = false
         try {
             session?.stopRepeating()

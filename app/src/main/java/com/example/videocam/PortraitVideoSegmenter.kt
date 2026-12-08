@@ -25,8 +25,8 @@ import java.util.concurrent.Executors
 class PortraitVideoSegmenter(
     private val subjectMode: Boolean,
     workers: Int = 2,
-    /** Called off the GL thread with a smoothed 0..255 mask of [width] x [height]. */
-    private val onMask: (mask: ByteArray, width: Int, height: Int) -> Unit
+    /** Called off the GL thread with a raw 0..1 mask of [width] x [height] and the tag given to [submit]. */
+    private val onMask: (mask: FloatArray, width: Int, height: Int, tag: Any?) -> Unit
 ) {
     private class Worker(
         val people: Segmenter?,
@@ -63,7 +63,6 @@ class PortraitVideoSegmenter(
     @Volatile
     private var closed = false
     private val lock = Any()
-    private var previous: FloatArray? = null
     private var submitted = 0L
     private var delivered = 0L
 
@@ -71,7 +70,7 @@ class PortraitVideoSegmenter(
     val isBusy: Boolean get() = pool.all { it.busy }
 
     /** Takes ownership of [bitmap] (recycled when the model is done with it). */
-    fun submit(bitmap: Bitmap) {
+    fun submit(bitmap: Bitmap, tag: Any? = null) {
         val worker = pool.firstOrNull { !it.busy }
         if (worker == null || closed) {
             bitmap.recycle()
@@ -91,7 +90,7 @@ class PortraitVideoSegmenter(
                                 if (fb.remaining() >= n) {
                                     val values = FloatArray(n)
                                     fb.get(values)
-                                    deliver(values, bitmap.width, bitmap.height, seq)
+                                    deliver(values, bitmap.width, bitmap.height, seq, tag)
                                 }
                             }
                         } catch (_: Throwable) {
@@ -110,7 +109,7 @@ class PortraitVideoSegmenter(
                             val buf = result.buffer
                             buf.rewind()
                             val values = FloatArray(w * h) { buf.float }
-                            deliver(values, w, h, seq)
+                            deliver(values, w, h, seq, tag)
                         } catch (_: Throwable) {
                         }
                     }
@@ -125,24 +124,12 @@ class PortraitVideoSegmenter(
         }
     }
 
-    private fun deliver(values: FloatArray, w: Int, h: Int, seq: Long) {
-        val out: ByteArray
+    private fun deliver(values: FloatArray, w: Int, h: Int, seq: Long, tag: Any?) {
         synchronized(lock) {
             if (seq <= delivered) return // an older frame finished after a newer one
             delivered = seq
-            val n = w * h
-            val prev = previous?.takeIf { it.size == n }
-            val next = FloatArray(n)
-            out = ByteArray(n)
-            for (i in 0 until n) {
-                val v = values[i].coerceIn(0f, 1f)
-                val s = if (prev != null) prev[i] * 0.5f + v * 0.5f else v
-                next[i] = s
-                out[i] = (s * 255f + 0.5f).toInt().coerceIn(0, 255).toByte()
-            }
-            previous = next
         }
-        if (!closed) onMask(out, w, h)
+        if (!closed) onMask(values, w, h, tag)
     }
 
     fun close() {

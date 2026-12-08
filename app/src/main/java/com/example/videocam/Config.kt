@@ -111,6 +111,7 @@ data class Config(
     var edgeLevel: Int = 0,          // video edge enhancement: 0 off, 1 standard (camera default), 2 high
     var photoEdgeLevel: Int = 1,     // photo edge enhancement: 0 off, 1 standard (camera default), 2 high
     var sensorOutput: Boolean = false, // image menu: no processing (sensor output); portrait and bokeh stay on
+    var highlightMeter: Boolean = false, // highlight-weighted metering: exposure follows how much of the picture clips
     var outH: Int = 0,                 // 0 = record at the camera size; otherwise record this height (16:9) rendered by the GPU
     var portraitVideo: Boolean = false, // video: subtle background blur from selfie segmentation (1080p30 and below)
     var portraitVideoBlur: Int = 10,    // portrait video blur amount 0..100 (10 = very subtle)
@@ -192,6 +193,7 @@ data class Config(
         edgeLevel = o.edgeLevel
         photoEdgeLevel = o.photoEdgeLevel
         sensorOutput = o.sensorOutput
+        highlightMeter = o.highlightMeter
         outH = o.outH
         portraitVideo = o.portraitVideo
         portraitVideoBlur = o.portraitVideoBlur
@@ -274,6 +276,7 @@ data class Config(
         .put("edgeLevel", edgeLevel)
         .put("photoEdgeLevel", photoEdgeLevel)
         .put("sensorOutput", sensorOutput)
+        .put("highlightMeter", highlightMeter)
         .put("outH", outH)
         .put("portraitVideo", portraitVideo)
         .put("portraitVideoBlur", portraitVideoBlur)
@@ -415,6 +418,7 @@ data class Config(
                 edgeLevel = o.optInt("edgeLevel", d.edgeLevel).coerceIn(0, 2),
                 photoEdgeLevel = o.optInt("photoEdgeLevel", d.photoEdgeLevel).coerceIn(0, 2),
                 sensorOutput = o.optBoolean("sensorOutput", d.sensorOutput),
+                highlightMeter = o.optBoolean("highlightMeter", d.highlightMeter),
                 outH = o.optInt("outH", d.outH).coerceIn(0, 2160),
                 portraitVideo = o.optBoolean("portraitVideo", d.portraitVideo),
                 portraitVideoBlur = o.optInt("portraitVideoBlur", d.portraitVideoBlur).coerceIn(0, 100)

@@ -17,6 +17,109 @@ import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import com.google.mlkit.vision.objects.ObjectDetection
 import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
 
+/** Where the tracked eye (or an animal's head area) and its face box are, all 0..1 in the picture. */
+data class EyeDetection(
+    val eyeX: Float,
+    val eyeY: Float,
+    val faceCx: Float,
+    val faceCy: Float,
+    val faceW: Float,
+    val faceH: Float,
+    val animal: Boolean
+)
+
+/** One axis of a constant-velocity Kalman filter: position + velocity. */
+private class Kalman1D(private val q: Float, private val r: Float) {
+    var p = 0f
+    var v = 0f
+    private var p00 = 1f
+    private var p01 = 0f
+    private var p10 = 0f
+    private var p11 = 1f
+
+    fun reset(z: Float) {
+        p = z
+        v = 0f
+        p00 = 0.01f
+        p01 = 0f
+        p10 = 0f
+        p11 = 1f
+    }
+
+    fun predict(dt: Float) {
+        p += v * dt
+        val n00 = p00 + dt * (p01 + p10) + dt * dt * p11 + q * dt * dt * dt / 3f
+        val n01 = p01 + dt * p11 + q * dt * dt / 2f
+        val n10 = p10 + dt * p11 + q * dt * dt / 2f
+        val n11 = p11 + q * dt
+        p00 = n00
+        p01 = n01
+        p10 = n10
+        p11 = n11
+    }
+
+    fun update(z: Float) {
+        val s = p00 + r
+        val k0 = p00 / s
+        val k1 = p10 / s
+        val y = z - p
+        p += k0 * y
+        v += k1 * y
+        val n00 = (1f - k0) * p00
+        val n01 = (1f - k0) * p01
+        val n10 = p10 - k1 * p00
+        val n11 = p11 - k1 * p01
+        p00 = n00
+        p01 = n01
+        p10 = n10
+        p11 = n11
+    }
+}
+
+/**
+ * Kalman filter for the eye position. Each detection is blended with where the eye was predicted to be, so the box
+ * and the AF region glide instead of jumping, and [predict] keeps the box moving between detections.
+ */
+class EyeKalman {
+    private val fx = Kalman1D(q = 1.5f, r = 0.0005f)
+    private val fy = Kalman1D(q = 1.5f, r = 0.0005f)
+    private var lastMs = 0L
+    var active = false
+        private set
+
+    fun reset() {
+        active = false
+        lastMs = 0L
+    }
+
+    /** Fold in a new detection and return the filtered position. */
+    fun update(x: Float, y: Float, nowMs: Long): Pair<Float, Float> {
+        if (!active || nowMs - lastMs > 1500) {
+            fx.reset(x)
+            fy.reset(y)
+            active = true
+        } else {
+            val dt = ((nowMs - lastMs) / 1000f).coerceIn(0.01f, 0.5f)
+            fx.predict(dt)
+            fy.predict(dt)
+            fx.update(x)
+            fy.update(y)
+        }
+        lastMs = nowMs
+        return Pair(fx.p.coerceIn(0f, 1f), fy.p.coerceIn(0f, 1f))
+    }
+
+    /** Where the eye probably is now, from its last position and velocity (for up to a third of a second). */
+    fun predict(nowMs: Long): Pair<Float, Float>? {
+        if (!active) return null
+        val dt = ((nowMs - lastMs) / 1000f).coerceIn(0f, 0.33f)
+        return Pair((fx.p + fx.v * dt).coerceIn(0f, 1f), (fy.p + fy.v * dt).coerceIn(0f, 1f))
+    }
+
+    /** How fast the eye is moving, as a fraction of the picture per second. */
+    fun speed(): Float = Math.hypot(fx.v.toDouble(), fy.v.toDouble()).toFloat()
+}
+
 /**
  * Eye autofocus helper. On a small picture of the preview it:
  *  1. looks for a person: the eye of the largest face (the eye nearer the camera when the head is turned);
@@ -64,7 +167,7 @@ class EyeTracker {
         bitmap: Bitmap,
         animals: Boolean,
         onError: (String) -> Unit = {},
-        onResult: (Pair<Float, Float>?) -> Unit
+        onResult: (EyeDetection?) -> Unit
     ) {
         if (isBusy) {
             bitmap.recycle()
@@ -73,7 +176,7 @@ class EyeTracker {
         isBusy = true
         val w = bitmap.width.toFloat()
         val h = bitmap.height.toFloat()
-        fun finish(result: Pair<Float, Float>?) {
+        fun finish(result: EyeDetection?) {
             bitmap.recycle()
             isBusy = false
             onResult(result)
@@ -83,7 +186,7 @@ class EyeTracker {
             faceDetector.process(image)
                 .addOnSuccessListener { faces ->
                     val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
-                    var result: Pair<Float, Float>? = null
+                    var result: EyeDetection? = null
                     if (face != null) {
                         val a = face.getLandmark(FaceLandmark.LEFT_EYE)?.position
                         val b = face.getLandmark(FaceLandmark.RIGHT_EYE)?.position
@@ -102,7 +205,14 @@ class EyeTracker {
                             a != null -> a
                             else -> b
                         }
-                        if (eye != null) result = Pair((eye.x / w).coerceIn(0f, 1f), (eye.y / h).coerceIn(0f, 1f))
+                        if (eye != null) {
+                            val bb = face.boundingBox
+                            result = EyeDetection(
+                                (eye.x / w).coerceIn(0f, 1f), (eye.y / h).coerceIn(0f, 1f),
+                                (bb.exactCenterX() / w).coerceIn(0f, 1f), (bb.exactCenterY() / h).coerceIn(0f, 1f),
+                                (bb.width() / w).coerceIn(0f, 1f), (bb.height() / h).coerceIn(0f, 1f), false
+                            )
+                        }
                     }
                     val now = SystemClock.elapsedRealtime()
                     if (result != null || !animals || now - lastAnimalMs < 600) {
@@ -126,7 +236,7 @@ class EyeTracker {
         image: InputImage,
         w: Float,
         h: Float,
-        finish: (Pair<Float, Float>?) -> Unit,
+        finish: (EyeDetection?) -> Unit,
         onError: (String) -> Unit
     ) {
         labeler.process(image)
@@ -148,9 +258,14 @@ class EyeTracker {
                             val box = main.boundingBox
                             // head area: horizontally centred, in the upper part of the animal
                             finish(
-                                Pair(
+                                EyeDetection(
                                     (box.exactCenterX() / w).coerceIn(0f, 1f),
-                                    ((box.top + box.height() * 0.30f) / h).coerceIn(0f, 1f)
+                                    ((box.top + box.height() * 0.30f) / h).coerceIn(0f, 1f),
+                                    (box.exactCenterX() / w).coerceIn(0f, 1f),
+                                    (box.exactCenterY() / h).coerceIn(0f, 1f),
+                                    (box.width() / w).coerceIn(0f, 1f),
+                                    (box.height() / h).coerceIn(0f, 1f),
+                                    true
                                 )
                             )
                         }

@@ -115,6 +115,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private lateinit var falseView: ImageView
     private lateinit var peakView: ImageView
     private lateinit var eyeView: EyeBoxView
+    private var pendingQ14Exit = false
+    private val eyeFilter = EyeKalman()
+    private var eyeStable = 0
+    private lateinit var dropView: TextView
+    private var dropCount = 0
     private val eyeTracker by lazy { EyeTracker() }
     private var lastEyeMs = 0L
     private var lastEyeErrorMs = -60_000L
@@ -289,9 +294,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CineLut.customDir = filesDir
+        pendingQ14Exit = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("q14_active", false)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         store = Store(this)
         cfg = store.load("last") ?: Config()
+        if (pendingQ14Exit) {
+            // The 1.4x zoom is not kept across launches, so 1.4x mode ends with the app: put the settings back.
+            val ui14 = getSharedPreferences("iris_ui", MODE_PRIVATE)
+            if (ui14.contains("q14_w")) restoreQ14VideoConfig(ui14)
+            ui14.edit().putBoolean("q14_active", false).apply()
+        }
         // Retire looks that are no longer part of the deliberately limited Inspired/Cinematic menus.
         if (cfg.filterId !in setOf(0, 2, 3, 4, 5, 6, 7, 8, 9, 27, 28, 29, 31, 32, 33, 34, 35)) {
             cfg.filterId = 0
@@ -1205,6 +1217,21 @@ class MainActivity : Activity(), CameraController.Callbacks {
         root.addView(grid, lp(MATCH, MATCH, Gravity.CENTER))
         eyeView = EyeBoxView(this)
         root.addView(eyeView, lp(MATCH, MATCH, Gravity.CENTER))
+        dropView = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = GradientDrawable().apply {
+                setColor(0xE6B3261E.toInt())
+                cornerRadius = dp(14).toFloat()
+            }
+            visibility = View.GONE
+            elevation = dp(6).toFloat()
+        }
+        root.addView(dropView, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(110)
+        })
         // Brief dark dip confirms the instant the captured image is fully received.
         // This layer matches the preview bounds and stays underneath all controls.
         previewBlink = View(this).apply {
@@ -1917,7 +1944,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     // ---------- movable layout ----------
 
-    private fun layoutPrefs() = getSharedPreferences(if (isPortrait()) "layout_p" else "layout", MODE_PRIVATE)
+    /** Panel positions are saved per orientation, and separately for the 1.4x (clip-on lens) mode. */
+    private fun layoutPrefs() = getSharedPreferences(
+        (if (isPortrait()) "layout_p" else "layout") + if (q14Active()) "_14" else "", MODE_PRIVATE
+    )
 
     private fun setEditing(on: Boolean) {
         editing = on
@@ -2032,10 +2062,45 @@ class MainActivity : Activity(), CameraController.Callbacks {
     /** Portrait on/off, blur %, bokeh on/off, bokeh strength as they were before the 1.4x button changed them. */
     private var quick14Saved: IntArray? = null
 
-    /** 1.4x button: 1.4x crop, and in photo mode Portrait at 100% and Bokeh enhancement at 60%. Tap again to undo. */
+    /** True while 1.4x mode (clip-on lens) is on. */
+    private fun q14Active(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("q14_active", false)
+
+    /** Pick a 16:9 video height (native if the camera lists it, otherwise rendered from the next larger size). */
+    private fun selectVideoHeight(h: Int): Boolean {
+        val native = cam.sizes.firstOrNull { it.height == h && it.width * 9 == it.height * 16 }
+        if (native != null) {
+            cfg.width = native.width
+            cfg.height = native.height
+            cfg.outH = 0
+            return true
+        }
+        val src = cam.sizes.filter { it.height > h && it.width * 9 == it.height * 16 }.minByOrNull { it.height } ?: return false
+        cfg.width = src.width
+        cfg.height = src.height
+        cfg.outH = h
+        return true
+    }
+
+    /** Re-apply panel positions after the layout set changed (normal <-> 1.4x). */
+    private fun switchLayoutSet() {
+        frames.forEach {
+            it.translationX = 0f
+            it.translationY = 0f
+        }
+        applyOrientationLayout()
+        root.post { applyPositions() }
+    }
+
+    /**
+     * 1.4x button = 1.4x mode. Photo: 1.4x crop, Portrait 100%, Bokeh enhancement 60%. Video: 1.4x crop and Portrait
+     * video at 10% blur at 1440p 30 fps with looks off. The layout switches to the 1.4x layout (arrange it with
+     * TOOLS > Edit layout while 1.4x is on; it is saved for 1.4x). Tap again to go back to everything as it was.
+     */
     private fun toggleQuick14() {
-        val on = Math.abs(cam.zoom - 1.4f) < 0.08f
-        if (!on) {
+        if (!idle()) return
+        val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
+        if (!q14Active()) {
+            ui.edit().putBoolean("q14_active", true).apply()
             cam.setZoom(1.4f)
             if (cfg.mode == 1) {
                 quick14Saved = intArrayOf(
@@ -2048,10 +2113,43 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 cfg.bokehStrength = 60
                 cfgDirty = true
                 applyLive()
-                toast("1.4x · Portrait 100% · Bokeh 60%")
+                toast("1.4x mode · Portrait 100% · Bokeh 60%")
+            } else {
+                ui.edit()
+                    .putBoolean("q14_pv", cfg.portraitVideo).putInt("q14_blur", cfg.portraitVideoBlur)
+                    .putInt("q14_w", cfg.width).putInt("q14_h", cfg.height).putInt("q14_outH", cfg.outH)
+                    .putInt("q14_fps", cfg.fps).putInt("q14_look", cfg.filterId).apply()
+                if (!cfg.portraitVideo) {
+                    ui.edit().putInt("pv_prev_look", cfg.filterId).apply()
+                    cfg.filterId = 0
+                    cfg.bw = false
+                    cfg.blue = false
+                    cfg.glow = false
+                    cfg.photoLook = 0
+                    cfg.flat = false
+                }
+                cfg.portraitVideo = true
+                cfg.portraitVideoBlur = 10
+                selectVideoHeight(1440)
+                cfg.fps = 30
+                cfgDirty = true
+                store.save("last", cfg)
+                streamChanged()
+                toast("1.4x mode · Portrait video 10% · 1440p 30 fps")
             }
+            switchLayoutSet()
         } else {
+            exitQuick14Settings(ui)
             cam.setZoom(1f)
+            switchLayoutSet()
+        }
+        refreshUi()
+    }
+
+    /** Put back the portrait / video settings that were changed when 1.4x mode was switched on. */
+    private fun exitQuick14Settings(ui: android.content.SharedPreferences) {
+        ui.edit().putBoolean("q14_active", false).apply()
+        if (cfg.mode == 1) {
             quick14Saved?.let { s ->
                 cfg.portraitPhotoModeEnabled = s[0] == 1
                 cfg.portraitBlurPercent = s[1]
@@ -2061,7 +2159,32 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 applyLive()
             }
             quick14Saved = null
+        } else if (ui.contains("q14_w")) {
+            restoreQ14VideoConfig(ui)
+            cfgDirty = true
+            store.save("last", cfg)
+            streamChanged()
         }
+    }
+
+    /** Video settings as they were before 1.4x mode (settings only; the caller restarts the camera if needed). */
+    private fun restoreQ14VideoConfig(ui: android.content.SharedPreferences) {
+        val wasPortrait = ui.getBoolean("q14_pv", false)
+        cfg.portraitVideo = wasPortrait
+        cfg.portraitVideoBlur = ui.getInt("q14_blur", cfg.portraitVideoBlur)
+        cfg.width = ui.getInt("q14_w", cfg.width)
+        cfg.height = ui.getInt("q14_h", cfg.height)
+        cfg.outH = ui.getInt("q14_outH", 0)
+        cfg.fps = ui.getInt("q14_fps", cfg.fps)
+        if (!wasPortrait) {
+            val prev = ui.getInt("pv_prev_look", ui.getInt("q14_look", -1))
+            if (prev >= 0 && cfg.filterId == 0) {
+                cfg.filterId = prev
+                cfg.bw = prev == 1
+            }
+            ui.edit().remove("pv_prev_look").apply()
+        }
+        ui.edit().remove("q14_w").apply()
     }
 
     private fun edgeLabel(level: Int) = when (level) {
@@ -2085,6 +2208,18 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 refreshUi()
                 toast(if (cfg.sensorOutput) "Sensor output on: no looks, contrast, RGB or sharpening" else "Sensor output off")
             }
+        }
+
+    private fun highlightItem(): Pair<String, () -> Unit> =
+        "Highlight-weighted metering: ${if (cfg.highlightMeter) "On" else "Off"}" to {
+            cfg.highlightMeter = !cfg.highlightMeter
+            cfgDirty = true
+            store.save("last", cfg)
+            cam.resetHighlightMeter()
+            toast(
+                if (cfg.highlightMeter) "Highlight metering on: exposure comes down when highlights clip"
+                else "Highlight metering off"
+            )
         }
 
     private fun sensorSettingsItem(): Pair<String, () -> Unit> =
@@ -2348,6 +2483,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun videoImageItems(): List<Pair<String, () -> Unit>> = listOf(
+        highlightItem(),
         sensorOutputItem(),
         sensorSettingsItem(),
         portraitVideoItem(),
@@ -2634,6 +2770,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun photoImageItems(): List<Pair<String, () -> Unit>> = listOf(
+        highlightItem(),
         sensorOutputItem(),
         sensorSettingsItem(),
         edgeItem(false),
@@ -2852,7 +2989,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         setRecLook(cam.recording)
 
         t2x.text = if (quick14()) "1.4x" else "2x"
-        setActive(t2x, if (quick14()) Math.abs(cam.zoom - 1.4f) < 0.08f else cam.zoom >= 1.9f)
+        setActive(t2x, if (quick14()) q14Active() else cam.zoom >= 1.9f)
         setActive(tPeak, cfg.peak > 0)
         setActive(tFalse, falseOn)
         setActive(tTorch, if (photo) (cfg.flashMode != 0 && !flashBlocked) else cam.torch)
@@ -3956,9 +4093,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (!::eyeView.isInitialized) return
         if (!cfg.faceAf || cam.manualFocus || !tv.isAvailable || tv.width <= 0) {
             eyeView.hide()
+            eyeFilter.reset()
+            eyeStable = 0
             return
         }
         val now = SystemClock.elapsedRealtime()
+        // between detections the green box keeps moving along the Kalman prediction
+        if (eyeMisses < 3) eyeFilter.predict(now)?.let { eyeView.show(it.first, it.second) }
         if (now - lastEyeMs < 200 || eyeTracker.isBusy) return
         lastEyeMs = now
         val w = 320
@@ -3974,14 +4115,25 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 lastEyeErrorMs = now
                 toast("Eye autofocus: $msg")
             }
-        }) { eye ->
-            if (eye != null) {
+        }) { det ->
+            if (det != null) {
                 eyeMisses = 0
-                eyeView.show(eye.first, eye.second)
-                cam.setEyeFocus(eye.first, eye.second)
+                val (ex, ey) = eyeFilter.update(det.eyeX, det.eyeY, SystemClock.elapsedRealtime())
+                eyeView.show(ex, ey)
+                if (det.animal) {
+                    cam.setEyeFocus(ex, ey, 0.12f)
+                } else {
+                    // Stage 1: focus on the whole face (a big, steady target). Stage 2: once the eye has settled,
+                    // aim a small box at the eye inside that face. This stops autofocus hunting for the eye.
+                    eyeStable = if (eyeFilter.speed() < 0.12f) eyeStable + 1 else 0
+                    if (eyeStable >= 3) cam.setEyeFocus(ex, ey, maxOf(0.04f, det.faceW * 0.45f))
+                    else cam.setEyeFocus(det.faceCx, det.faceCy, (det.faceW * 0.8f).coerceIn(0.08f, 0.35f))
+                }
             } else if (++eyeMisses >= 3) {
                 eyeView.hide()
                 cam.clearEyeFocus()
+                eyeFilter.reset()
+                eyeStable = 0
             }
         }
     }
@@ -4469,6 +4621,21 @@ class MainActivity : Activity(), CameraController.Callbacks {
         refreshUi()
     }
 
+    override fun onFrameDrop(count: Int) {
+        runOnUiThread {
+            dropCount += count
+            dropView.text = "\u26A0 FRAMES DROPPED  $dropCount"
+            dropView.visibility = View.VISIBLE
+            dropView.removeCallbacks(hideDropWarning)
+            dropView.postDelayed(hideDropWarning, 4000L)
+        }
+    }
+
+    private val hideDropWarning = Runnable {
+        dropView.visibility = View.GONE
+        dropCount = 0
+    }
+
     override fun onPreviewGl(active: Boolean) {
         runOnUiThread { applyBwLook() }
     }
@@ -4548,7 +4715,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     override fun onZoomChanged(z: Float) {
         zoomLabel.text = rackIndicator("ZOOM", rackTarget == 0)
         zoomSlider.setZoomSilently(z)
-        setActive(t2x, if (quick14()) Math.abs(z - 1.4f) < 0.08f else z >= 1.9f)
+        setActive(t2x, if (quick14()) q14Active() else z >= 1.9f)
     }
 
     override fun onActivePhysicalLensChanged(id: String) {
