@@ -25,10 +25,10 @@ jobs:
       - name: Build optimized release APK
         run: gradle assembleRelease --no-daemon
 
-      - name: Upload release APK
+      - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: IrisCam-release-apk
-          path: app/build/outputs/apk/release/*.apk
+          name: IrisCam-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
