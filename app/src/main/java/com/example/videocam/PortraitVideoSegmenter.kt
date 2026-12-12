@@ -52,7 +52,7 @@ class PortraitVideoSegmenter(
             Executors.newSingleThreadExecutor { r ->
                 Thread {
                     try {
-                        Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
+                        Process.setThreadPriority(Process.THREAD_PRIORITY_FOREGROUND) // below the camera / encoder threads
                     } catch (_: Throwable) {
                     }
                     r.run()

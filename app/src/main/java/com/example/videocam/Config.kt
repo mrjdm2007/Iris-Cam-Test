@@ -123,6 +123,17 @@ data class Config(
     var lensKeys: Boolean = false,   // show the 0.5x / 1x / 2.7x shortcut buttons
     var haptics: Boolean = true,     // subtle shutter and manual slider feedback
     var gentleExposure: Boolean = false, // video: exposure changes ramp over 3 seconds instead of jumping
+    var portraitSmartVideo: Boolean = true, // portrait video blur: true = Smart blur (distance based), false = Manual (fixed amount)
+    var portraitSmartPhoto: Boolean = true, // portrait photo blur: true = Smart blur, false = Manual
+    var gradingOn: Boolean = true,   // false = none of the app's own colour grading (looks, RGB trim, contrast, saturation) is applied
+    var lensCorrection: Boolean = true, // photo: ask the camera for distortion correction on the main and ultrawide lenses
+    var focusStack: Boolean = false, // photo: capture several focus distances and merge them (extended depth of field)
+    var sceneTags: Boolean = true,   // photo: show what the frame contains (sky, vegetation, buildings, people, ground)
+    var diagOn: Boolean = true,      // show recording diagnostics (text only) while recording
+    var perfAuto: Boolean = true,    // performance level follows the load of the setup
+    var perfLevel: Int = 60,         // manual performance level 0..100
+    var waveformOn: Boolean = false, // small RGB waveform
+    var hdrMode: Boolean = false,    // dedicated HDR mode (photo pipeline): 0 EV + -2 EV bracket, NAFNet denoise, Zero-DCE
     var ver: Int = 19
 ) {
     fun copyFrom(o: Config) {
@@ -207,6 +218,17 @@ data class Config(
         lensKeys = o.lensKeys
         haptics = o.haptics
         gentleExposure = o.gentleExposure
+        portraitSmartVideo = o.portraitSmartVideo
+        portraitSmartPhoto = o.portraitSmartPhoto
+        hdrMode = o.hdrMode
+        gradingOn = o.gradingOn
+        lensCorrection = o.lensCorrection
+        focusStack = o.focusStack
+        sceneTags = o.sceneTags
+        diagOn = o.diagOn
+        perfAuto = o.perfAuto
+        perfLevel = o.perfLevel
+        waveformOn = o.waveformOn
         ver = o.ver
     }
 
@@ -292,6 +314,17 @@ data class Config(
         .put("lensKeys", lensKeys)
         .put("haptics", haptics)
         .put("gentleExposure", gentleExposure)
+        .put("portraitSmartVideo", portraitSmartVideo)
+        .put("portraitSmartPhoto", portraitSmartPhoto)
+        .put("hdrMode", hdrMode)
+        .put("gradingOn", gradingOn)
+        .put("lensCorrection", lensCorrection)
+        .put("focusStack", focusStack)
+        .put("sceneTags", sceneTags)
+        .put("diagOn", diagOn)
+        .put("perfAuto", perfAuto)
+        .put("perfLevel", perfLevel)
+        .put("waveformOn", waveformOn)
         .put("ver", ver)
         .toString()
 
@@ -440,6 +473,17 @@ data class Config(
                 lensKeys = o.optBoolean("lensKeys", d.lensKeys),
                 haptics = o.optBoolean("haptics", d.haptics),
                 gentleExposure = o.optBoolean("gentleExposure", d.gentleExposure),
+                portraitSmartVideo = o.optBoolean("portraitSmartVideo", d.portraitSmartVideo),
+                portraitSmartPhoto = o.optBoolean("portraitSmartPhoto", d.portraitSmartPhoto),
+                hdrMode = o.optBoolean("hdrMode", false),
+                gradingOn = o.optBoolean("gradingOn", true),
+                lensCorrection = o.optBoolean("lensCorrection", true),
+                focusStack = o.optBoolean("focusStack", false),
+                sceneTags = o.optBoolean("sceneTags", true),
+                diagOn = o.optBoolean("diagOn", true),
+                perfAuto = o.optBoolean("perfAuto", true),
+                perfLevel = o.optInt("perfLevel", 60).coerceIn(0, 100),
+                waveformOn = o.optBoolean("waveformOn", false),
                 ver = maxOf(19, o.optInt("ver", d.ver)) // stamp the current schema so one-time migrations do not repeat
             )
         }

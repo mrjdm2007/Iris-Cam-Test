@@ -154,10 +154,10 @@ class EyeTracker {
     private var lastSide = 0
 
     // The animal models are only created when animals are switched on.
-    private val labeler by lazy {
+    private val labelerLazy = lazy {
         ImageLabeling.getClient(ImageLabelerOptions.Builder().setConfidenceThreshold(0.6f).build())
     }
-    private val objects by lazy {
+    private val objectsLazy = lazy {
         ObjectDetection.getClient(
             ObjectDetectorOptions.Builder()
                 .setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE)
@@ -165,6 +165,8 @@ class EyeTracker {
                 .build()
         )
     }
+    private val labeler get() = labelerLazy.value
+    private val objects get() = objectsLazy.value
 
     @Volatile
     var isBusy = false
@@ -398,6 +400,19 @@ class EyeTracker {
     }
 
     fun close() {
+        // the animal models only exist if animals were ever switched on: never create them just to close them
+        if (labelerLazy.isInitialized()) {
+            try {
+                labelerLazy.value.close()
+            } catch (_: Throwable) {
+            }
+        }
+        if (objectsLazy.isInitialized()) {
+            try {
+                objectsLazy.value.close()
+            } catch (_: Throwable) {
+            }
+        }
         try {
             faceOnlyDetector.close()
         } catch (_: Throwable) {

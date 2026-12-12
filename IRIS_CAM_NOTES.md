@@ -168,3 +168,15 @@ The GitHub Actions workflow builds `:app:assembleDebug` using JDK 17 and Gradle 
 - UI: PORTRAIT button above 1.4x (1.4x no longer switches portrait on); Focus peaking / False colour moved to GRID;
   A->B zoom rack moved to Tools > Dolly Zoom; small live histogram (Tools > Histogram to hide).
 - Portrait photo blur follows the same focus/lens/face rules, scaled 30-100% (video: 0-12%). Segmentation runs at 8 fps when blur < 3%.
+
+## Change set v20
+- Stop recording: no more abortCaptures() before the encoder stops (it froze the last seconds), the file is closed on a
+  worker thread, record button no longer blocks the UI.
+- Smart blur is distance based (0 at 1.5 m, full at 0.5 m); Manual option for photo and video portrait.
+- Standby person cut-out (up to 20/s, only with a face) reused by portrait photos; photo gap: none / 1 s / 1.25 s / 0.75 s.
+- HDR mode (3rd mode): auto bracket (-1..-3 EV, optional +1.5 EV), fuse, NAFNet (ISO>=200, 256 tiles), Zero-DCE gain map.
+  Import the two .tflite files via Tools > HDR AI models.
+- Focus stacking (Tools), aligned sigma-clipped astro stacking, lens distortion correction request (1x / 0.5x).
+- Perf.kt: central scheduler (recording first), Performance slider, adaptive eye detection, diagnostics text, RGB waveform,
+  focus distance, scene tags, metadata JSON beside every clip (Documents/Iris Cam).
+- Colour grading master switch in LOOKS; LUT preview button; dolly zoom box; Fibonacci grid fills any landscape ratio.

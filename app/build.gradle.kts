@@ -27,6 +27,10 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+    // keep the .tflite models uncompressed if they are bundled in assets
+    androidResources {
+        noCompress += "tflite"
+    }
 }
 
 
@@ -37,4 +41,6 @@ dependencies {
     implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("com.google.mlkit:object-detection:17.0.2")
     implementation("com.google.mlkit:image-labeling:17.0.9")
+    // HDR mode: NAFNet denoise + Zero-DCE gain map run on-device with TensorFlow Lite
+    implementation("org.tensorflow:tensorflow-lite:2.14.0")
 }

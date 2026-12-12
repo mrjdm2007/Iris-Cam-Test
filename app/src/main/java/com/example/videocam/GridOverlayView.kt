@@ -134,49 +134,67 @@ class GridOverlayView(ctx: Context) : View(ctx) {
         }
     }
 
-    /** Fibonacci squares in a golden rectangle with the spiral running through them. */
+    private val fibPath = Path()
+    private val fibSquares = Path()
+    private val fibMatrix = android.graphics.Matrix()
+    private val fibSquareLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x99FFFFFF.toInt()
+        strokeWidth = 0.7f * density
+        style = Paint.Style.STROKE
+    }
+
+    /**
+     * Fibonacci spiral: the golden-rectangle construction (squares 1, 1, 2, 3, 5 ... with the spiral running through
+     * them) is built in a unit golden rectangle and then stretched to fill the whole frame, so it fits every aspect
+     * ratio (4:3, 16:9, 21:9, 1:1 ...) with no empty margins. Landscape only: nothing is drawn in a vertical frame.
+     */
     private fun drawFibonacci(c: Canvas, w: Float, h: Float) {
+        if (w <= h) return
         val phi = PHI.toFloat()
-        val gw = min(w, h * phi)
-        val gh = gw / phi
-        var l = (w - gw) / 2f
-        var t = (h - gh) / 2f
-        var r = l + gw
-        var b = t + gh
-        val path = Path()
-        c.save()
-        c.scale(if ((flip and 1) != 0) -1f else 1f, if ((flip and 2) != 0) -1f else 1f, w / 2f, h / 2f)
-        for (i in 0 until 9) {
+        fibPath.reset()
+        fibSquares.reset()
+        var l = 0f
+        var t = 0f
+        var r = phi
+        var b = 1f
+        for (i in 0 until 10) {
             when (i % 4) {
-                0 -> {
+                0 -> { // square on the left, spiral turns up through it
                     val s = b - t
-                    box(c, l, t, l + s, b)
-                    path.arcTo(RectF(l, b - s, l + 2 * s, b + s), 180f, 90f, i == 0)
+                    fibSquares.addRect(l, t, l + s, b, Path.Direction.CW)
+                    fibPath.arcTo(RectF(l, b - s, l + 2 * s, b + s), 180f, 90f, i == 0)
                     l += s
                 }
-                1 -> {
+                1 -> { // square on top
                     val s = r - l
-                    box(c, l, t, r, t + s)
-                    path.arcTo(RectF(l - s, t, l + s, t + 2 * s), 270f, 90f, false)
+                    fibSquares.addRect(l, t, r, t + s, Path.Direction.CW)
+                    fibPath.arcTo(RectF(l - s, t, l + s, t + 2 * s), 270f, 90f, false)
                     t += s
                 }
-                2 -> {
+                2 -> { // square on the right
                     val s = b - t
-                    box(c, r - s, t, r, b)
-                    path.arcTo(RectF(r - 2 * s, t - s, r, t + s), 0f, 90f, false)
+                    fibSquares.addRect(r - s, t, r, b, Path.Direction.CW)
+                    fibPath.arcTo(RectF(r - 2 * s, t - s, r, t + s), 0f, 90f, false)
                     r -= s
                 }
-                else -> {
+                else -> { // square at the bottom
                     val s = r - l
-                    box(c, l, b - s, r, b)
-                    path.arcTo(RectF(r - s, b - 2 * s, r + s, b), 90f, 90f, false)
+                    fibSquares.addRect(l, b - s, r, b, Path.Direction.CW)
+                    fibPath.arcTo(RectF(r - s, b - 2 * s, r + s, b), 90f, 90f, false)
                     b -= s
                 }
             }
         }
-        c.drawPath(path, spiralShadow)
-        c.drawPath(path, spiral)
-        c.restore()
+        // unit golden rectangle -> frame; flips (menu: Rotate) mirror it about the frame centre
+        fibMatrix.reset()
+        fibMatrix.setScale(w / phi, h)
+        fibMatrix.postScale(if ((flip and 1) != 0) -1f else 1f, if ((flip and 2) != 0) -1f else 1f, w / 2f, h / 2f)
+        fibSquares.transform(fibMatrix)
+        fibPath.transform(fibMatrix)
+        c.drawPath(fibSquares, lineShadow)
+        c.drawPath(fibSquares, fibSquareLine)
+        c.drawPath(fibPath, spiralShadow)
+        c.drawPath(fibPath, spiral)
     }
 
     /** Logarithmic golden spiral winding clockwise in toward the lower-right phi intersection. */

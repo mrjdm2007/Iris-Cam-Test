@@ -133,6 +133,7 @@ class PreviewRenderer(
     private var statsOk = false
     private var frameCount = 0
     private lateinit var statsVerts: FloatBuffer
+    private var lutUploadBuf: ByteBuffer? = null
     private val statsBuf: ByteBuffer by lazy { ByteBuffer.allocateDirect(64 * 36 * 4).order(ByteOrder.nativeOrder()) }
     private var aPos = 0
     private var aTc = 0
@@ -365,8 +366,15 @@ class PreviewRenderer(
     private fun uploadLut(d: CineLut.Data?) {
         if (d == null) return
         val w = d.n * d.n
-        val buf = ByteBuffer.allocateDirect(d.strip.size).order(ByteOrder.nativeOrder())
-        buf.put(d.strip).position(0)
+        // one direct buffer is kept and reused for every LUT change (grown only when a bigger LUT arrives)
+        var buf = lutUploadBuf
+        if (buf == null || buf.capacity() < d.strip.size) {
+            buf = ByteBuffer.allocateDirect(d.strip.size).order(ByteOrder.nativeOrder())
+            lutUploadBuf = buf
+        }
+        buf!!.clear()
+        buf.put(d.strip)
+        buf.flip()
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTex)
         GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
