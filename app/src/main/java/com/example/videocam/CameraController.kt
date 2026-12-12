@@ -1740,6 +1740,8 @@ class CameraController(
         return if (t <= 0.001f) 0 else (30f + 70f * t).roundToInt()
     }
 
+    private var pvStrength = 0f
+    private var pvTarget = 0f
     private var pvLastMs = 0L
     private var faceSeenMs = 0L
     private var faceLostMs = 0L
