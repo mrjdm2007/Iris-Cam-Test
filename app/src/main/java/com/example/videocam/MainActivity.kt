@@ -24,6 +24,10 @@ import android.graphics.Path
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -123,6 +127,25 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private val eyeTracker by lazy { EyeTracker() }
     private var lastEyeMs = 0L
     private var lastEyeErrorMs = -60_000L
+    private var eyeFaceStreak = 0
+    private lateinit var tPortrait: TextView
+    private lateinit var histView: HistogramView
+    private var histBmp: Bitmap? = null
+    private val histPx = IntArray(64 * 36)
+    private fun histogramOn(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("histogram", true)
+
+    // Gravity direction: Face AF / Eye AF are off while the phone points (nearly) straight up or down.
+    private val gravityListener = object : SensorEventListener {
+        override fun onSensorChanged(e: SensorEvent) {
+            if (!::cam.isInitialized) return
+            val g = Math.sqrt((e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2]).toDouble()).toFloat()
+            if (g < 1f) return
+            // the camera looks along the device z axis: |gz| near 1 = sky or ground. Hysteresis stops flicker at the edge.
+            val limit = if (cam.pointingVertical) 0.84f else 0.90f
+            cam.pointingVertical = Math.abs(e.values[2]) / g > limit
+        }
+        override fun onAccuracyChanged(s: Sensor?, a: Int) {}
+    }
 
     /** Eye autofocus also looks for animals (head area) when no person is found. */
     private fun eyeAnimals(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("eye_animals", true)
@@ -382,7 +405,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             subtleSliderHaptic(slider)
             refreshUi()
         }
-        zoomSlider.onInteraction = { setRackTarget(0) }
+        zoomSlider.onInteraction = { }
         expSlider.onInteraction = { setRackTarget(1) }
         zoomSlider.onChange = { z ->
             cam.cancelZoomPull()
@@ -421,10 +444,15 @@ class MainActivity : Activity(), CameraController.Callbacks {
         loadLatestClip()
         updateOrientationMode()
         updateAudioTap()
+        (getSystemService(SENSOR_SERVICE) as SensorManager).let { sm ->
+            val s = sm.getDefaultSensor(Sensor.TYPE_GRAVITY) ?: sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+            if (s != null) sm.registerListener(gravityListener, s, SensorManager.SENSOR_DELAY_NORMAL)
+        }
         ui.post(ticker)
     }
 
     override fun onPause() {
+        runCatching { (getSystemService(SENSOR_SERVICE) as SensorManager).unregisterListener(gravityListener) }
         ui.removeCallbacks(ticker)
         cancelCountdown()
         cancelExpPull()
@@ -866,7 +894,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (cfg.mode != 1 || !idle()) return
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(8), dp(18), dp(8)) }
         val note = TextView(this).apply {
-            text = "Photo-only. When one or two faces are detected, tap the green prompt to enable Portrait Mode. Confirmation lasts five minutes; effects turn off when the face leaves and reactivate if they return during that period. Three or more faces never activate portrait mode. Default blur is 50%."
+            text = "Photo-only. When one or two faces are detected, tap the green prompt to enable Portrait Mode. Confirmation lasts five minutes; effects turn off when the face leaves and reactivate if they return during that period. Three or more faces never activate portrait mode. Blur follows the focus slider: 30% at 50% rising to 100% at 85%, none outside that range."
             setTextColor(0xFFBDB8C7.toInt()); textSize = 12f; setPadding(0, 0, 0, dp(10))
         }
         box.addView(note)
@@ -1109,8 +1137,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     /** Looks are off while Portrait video is on. */
     private fun lookLocked(): Boolean {
-        if (cfg.portraitVideo && cfg.mode == 0) {
-            toast("Looks are off while Portrait video is on")
+        if (cfg.portraitVideo && cfg.mode == 0 && ::cam.isInitialized && !cam.portraitLooksAllowed()) {
+            toast("With Portrait video, Looks work at 1080p 30 fps")
             return true
         }
         return false
@@ -1217,6 +1245,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         root.addView(grid, lp(MATCH, MATCH, Gravity.CENTER))
         eyeView = EyeBoxView(this)
         root.addView(eyeView, lp(MATCH, MATCH, Gravity.CENTER))
+        histView = HistogramView(this)
+        histView.visibility = if (histogramOn()) View.VISIBLE else View.GONE
+        drag("histogram", histView, dp(104), dp(48), Gravity.TOP or Gravity.START, dp(150), dp(80), 0, 0)
         dropView = TextView(this).apply {
             setTextColor(Color.WHITE)
             textSize = 12f
@@ -1342,30 +1373,22 @@ class MainActivity : Activity(), CameraController.Callbacks {
             cam.cancelZoomPull()
             if (quick14()) toggleQuick14() else cam.setZoom(if (cam.zoom >= 1.9f) 1f else 2f)
         }
+        tPortrait = chip("PORTRAIT") { togglePortraitButton() }
         tTorch = chip("\u26A1") { if (cfg.mode == 1) cycleFlash() else cam.toggleTorch() }
         tTorch.textSize = 18f
-        tPeak = chip("PEAK") {
-            cfg.peak = if (cfg.peak == 0) 2 else 0
-            applyLive()
-        }
-        tFalse = chip("FALSE") {
-            if (cam.recording) {
-                toast("False colour is preview-only")
-            } else {
-                falseOn = !falseOn
-                refreshUi()
-            }
-        }
+        // Focus peaking and false colour moved into the GRID menu; the chips stay (unattached) so state code is unchanged.
+        tPeak = chip("PEAK") { }
+        tFalse = chip("FALSE") { }
         tTimer = chip("") {
             cfg.timer = TIMERS[(TIMERS.indexOf(cfg.timer) + 1) % TIMERS.size]
             applyLive()
         }
         toolsCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        listOf(t2x, tPeak, tFalse, tTorch, tTimer).forEachIndexed { index, item ->
+        listOf(tPortrait, t2x, tTorch, tTimer).forEachIndexed { index, item ->
             item.maxLines = 1
             if (item !== tTorch) item.textSize = 11f
             item.setPadding(dp(4), dp(6), dp(4), dp(6))
-            val key = listOf("tool2x", "toolPeak", "toolFalse", "toolTorch", "toolTimer")[index]
+            val key = listOf("toolPortrait", "tool2x", "toolTorch", "toolTimer")[index]
             drag(key, item, dp(70), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(8), dp(20 + index * 58), 0, 0)
         }
 
@@ -1523,7 +1546,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             addView(rackTargetLabel, LinearLayout.LayoutParams(MATCH, dp(22))); addView(rackRow1); addView(rackRow2)
         }
         drag("rackPanel", rackPanel, dp(92), dp(104), Gravity.END or Gravity.BOTTOM, 0, 0, dp(240), dp(8))
-        setRackTarget(0)
+        setRackTarget(1) // the on-screen A/B rack is for exposure; the zoom rack is in Tools > Dolly Zoom
 
         // ----- record, thumbnail -----
         recBtn = View(this)
@@ -1985,11 +2008,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
      * own natural size and is centred on that rectangle. Layouts you move yourself are saved and win.
      */
     private fun defaultTargets(portrait: Boolean): Map<String, IntArray> = if (portrait) mapOf(
-        "tool2x" to intArrayOf(17, 1510, 203, 1604),
-        "toolPeak" to intArrayOf(17, 1618, 203, 1712),
-        "toolFalse" to intArrayOf(17, 1727, 203, 1821),
-        "toolTorch" to intArrayOf(17, 1836, 203, 1934),
-        "toolTimer" to intArrayOf(17, 1944, 203, 2038),
+        "toolPortrait" to intArrayOf(17, 1510, 203, 1604),
+        "tool2x" to intArrayOf(17, 1618, 203, 1712),
+        "toolTorch" to intArrayOf(17, 1727, 203, 1825),
+        "toolTimer" to intArrayOf(17, 1836, 203, 1930),
+        "histogram" to intArrayOf(880, 330, 1110, 400),
         "focusSlider" to intArrayOf(992, 509, 1142, 1900),
         "focusTools" to intArrayOf(737, 470, 948, 566),
         "readouts" to intArrayOf(30, 452, 655, 560),
@@ -2000,11 +2023,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
         "thumb" to intArrayOf(898, 2357, 1040, 2497),
         "mode" to intArrayOf(766, 2001, 895, 2130)
     ) else mapOf(
-        "tool2x" to intArrayOf(137, 157, 325, 254),
-        "toolPeak" to intArrayOf(137, 271, 325, 368),
-        "toolFalse" to intArrayOf(137, 385, 325, 482),
+        "toolPortrait" to intArrayOf(137, 157, 325, 254),
+        "tool2x" to intArrayOf(137, 271, 325, 368),
+        "toolTorch" to intArrayOf(137, 385, 325, 483),
         "toolTimer" to intArrayOf(137, 499, 325, 596),
-        "toolTorch" to intArrayOf(137, 613, 325, 715),
+        "histogram" to intArrayOf(380, 150, 610, 220),
         "focusSlider" to intArrayOf(2398, 157, 2548, 1117),
         "focusTools" to intArrayOf(2159, 165, 2370, 262),
         "readouts" to intArrayOf(797, 1013, 1397, 1121),
@@ -2102,21 +2125,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (!q14Active()) {
             ui.edit().putBoolean("q14_active", true).apply()
             cam.setZoom(1.4f)
-            if (cfg.mode == 1) {
-                quick14Saved = intArrayOf(
-                    if (cfg.portraitPhotoModeEnabled) 1 else 0, cfg.portraitBlurPercent,
-                    if (cfg.bokehEnhancementEnabled) 1 else 0, cfg.bokehStrength
-                )
-                cfg.portraitPhotoModeEnabled = true
-                cfg.portraitBlurPercent = 100
-                cfg.bokehEnhancementEnabled = true
-                cfg.bokehStrength = 60
-                cfgDirty = true
-                applyLive()
-                toast("1.4x mode · Portrait 100% · Bokeh 60%")
-            } else {
-                toast("1.4x mode")
-            }
+            // Portrait is no longer switched on automatically: use the PORTRAIT button above this one.
+            toast("1.4x mode")
             switchLayoutSet()
         } else {
             exitQuick14Settings(ui)
@@ -2300,21 +2310,21 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun portraitVideoItem(): Pair<String, () -> Unit> =
-        "Portrait video: ${if (cfg.portraitVideo) "On · ${cfg.portraitVideoBlur}%" else "Off"}…" to { showPortraitVideoDialog() }
+        "Portrait video: ${if (cfg.portraitVideo) "On · follows focus" else "Off"}…" to { showPortraitVideoDialog() }
 
     private fun showPortraitVideoDialog() {
         if (!idle()) return
-        var blur = cfg.portraitVideoBlur
         val light = 0xFFF3F0E8.toInt()
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), dp(4))
         }
         val info = TextView(this).apply {
-            text = "Subtle background blur in the recorded video. Turning it on switches to 1080p 30 fps and " +
-                "turns the look off. The blur only starts when a face is detected and eases in over 3 seconds; it eases out " +
-                "again when the face is gone. A 256×256 picture is analysed 6 times a second, so the blur is kept light. " +
-                "The blur is applied to the recording, not the live preview."
+            text = "Background blur in the recorded video (the PORTRAIT button does the same). The blur follows the focus " +
+                "slider: 0% below 50%, rising to 12% at 85%, 0% above that. Max 12% on the main lens, 8% on the telephoto, " +
+                "0% on the 0.5x ultrawide, a fixed 7% on the selfie camera, and 0% with more than 2 faces. It starts only " +
+                "when a face is detected and rolls in and out over 2 seconds. Looks, stabilization and Portrait video work " +
+                "together at 1080p 30 fps. The blur is applied to the recording, not the live preview."
             setTextColor(0xFFB9B4C0.toInt())
             textSize = 12f
             setPadding(0, 0, 0, dp(8))
@@ -2324,70 +2334,109 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setTextColor(light)
             isChecked = cfg.portraitVideo
         }
-        val label = TextView(this).apply {
-            text = "BLUR · $blur%"
-            setTextColor(light)
-            textSize = 12f
-        }
-        val seek = SeekBar(this).apply {
-            max = 100
-            progress = blur
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
-                    blur = value
-                    label.text = "BLUR · $value%"
-                }
-                override fun onStartTrackingTouch(bar: SeekBar?) {}
-                override fun onStopTrackingTouch(bar: SeekBar?) {}
-            })
-        }
         box.addView(info)
         box.addView(check)
-        box.addView(label)
-        box.addView(seek, LinearLayout.LayoutParams(MATCH, WRAP))
         MaterialAlertDialogBuilder(this)
             .setTitle("Portrait video")
             .setView(ScrollView(this).apply { addView(box) })
-            .setPositiveButton("Done") { _, _ ->
-                val turningOn = check.isChecked
-                val wasOn = cfg.portraitVideo
-                cfg.portraitVideo = turningOn
-                cfg.portraitVideoSubject = false
-                cfg.portraitVideoBlur = blur
-                val uiPrefs = getSharedPreferences("iris_ui", MODE_PRIVATE)
-                if (turningOn && !wasOn) {
-                    // Looks are off in portrait video; the look you had is restored when it is switched off.
-                    uiPrefs.edit().putInt("pv_prev_look", cfg.filterId).apply()
-                    cfg.filterId = 0
-                    cfg.bw = false
-                    cfg.blue = false
-                    cfg.glow = false
-                    cfg.photoLook = 0
-                    cfg.flat = false
-                } else if (!turningOn && wasOn) {
-                    val prev = uiPrefs.getInt("pv_prev_look", -1)
-                    if (prev >= 0 && cfg.filterId == 0) {
-                        cfg.filterId = prev
-                        cfg.bw = prev == 1
-                    }
-                    uiPrefs.edit().remove("pv_prev_look").apply()
-                }
-                if (turningOn && !wasOn) {
-                    // Portrait video starts at 1080p 30 fps (you can go up to 1440p, or 1080p 60 fps).
-                    cam.sizes.firstOrNull { it.height == 1080 && it.width * 9 == it.height * 16 }?.let {
-                        cfg.width = it.width
-                        cfg.height = it.height
-                    }
-                    cfg.outH = 0
-                    cfg.fps = 30
-                }
-                cfgDirty = true
-                store.save("last", cfg)
-                streamChanged()
-                refreshUi()
-            }
+            .setPositiveButton("Done") { _, _ -> setPortraitVideo(check.isChecked) }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    /** Portrait video on/off. Turning it on starts at 1080p 30 fps; the look is kept (allowed at 1080p 30 fps). */
+    private fun setPortraitVideo(on: Boolean) {
+        if (!idle()) return
+        val was = cfg.portraitVideo
+        cfg.portraitVideo = on
+        cfg.portraitVideoSubject = false
+        if (on && !was) {
+            cam.sizes.firstOrNull { it.height == 1080 && it.width * 9 == it.height * 16 }?.let {
+                cfg.width = it.width
+                cfg.height = it.height
+            }
+            cfg.outH = 0
+            cfg.fps = 30
+        }
+        cfgDirty = true
+        store.save("last", cfg)
+        if (cfg.mode == 0) streamChanged()
+        refreshUi()
+        toast(if (on) "Portrait video on · 1080p 30 fps" else "Portrait video off")
+    }
+
+    /** The PORTRAIT button above 1.4x: Portrait video in video mode, Portrait photo mode in photo mode. */
+    private fun togglePortraitButton() {
+        if (!idle()) return
+        if (cfg.mode == 1) {
+            cfg.portraitPhotoModeEnabled = !cfg.portraitPhotoModeEnabled
+            if (cfg.portraitPhotoModeEnabled) cam.confirmAutoPortraitForFiveMinutes()
+            cfgDirty = true
+            applyLive()
+            toast(if (cfg.portraitPhotoModeEnabled) "Portrait photo on" else "Portrait photo off")
+        } else {
+            setPortraitVideo(!cfg.portraitVideo)
+        }
+    }
+
+    /** Tools > Dolly Zoom: the A→B zoom rack (with optional linked focus) lives here instead of on the main screen. */
+    private fun showDollyZoomDialog() {
+        if (cfg.mode != 0) {
+            toast("Dolly Zoom is for video")
+            return
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(4))
+        }
+        val status = TextView(this).apply {
+            setTextColor(0xFFF3F0E8.toInt())
+            textSize = 12f
+            setPadding(0, 0, 0, dp(8))
+        }
+        var dialog: android.app.Dialog? = null
+        fun refresh() {
+            val za = zoomSlider.markA?.let { fmtZoom(it) } ?: "—"
+            val zb = zoomSlider.markB?.let { fmtZoom(it) } ?: "—"
+            val fa = slider.markA?.let { "${(it * 100).toInt()}%" } ?: "—"
+            val fb = slider.markB?.let { "${(it * 100).toInt()}%" } ?: "—"
+            status.text = "Zoom A $za → B $zb      Focus A $fa → B $fb\nCurrent zoom ${fmtZoom(cam.zoom)} · ${rackSeconds}s · " +
+                "${if (zoomToB) "A→B" else "B→A"} · focus link ${if (zoomLinked) "on" else "off"}"
+        }
+        fun row(vararg views: TextView): LinearLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            views.forEach { addView(it, LinearLayout.LayoutParams(0, WRAP, 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }) }
+        }
+        fun cell(text: String, onClick: () -> Unit) = chip(text) { onClick(); refresh() }.apply { gravity = Gravity.CENTER }
+        val zA = cell("Set zoom A") { zoomSlider.markA = cam.zoom; zoomSlider.invalidate() }
+        val zB = cell("Set zoom B") { zoomSlider.markB = cam.zoom; zoomSlider.invalidate() }
+        val fA = cell("Set focus A") { slider.markA = slider.fraction; slider.invalidate() }
+        val fB = cell("Set focus B") { slider.markB = slider.fraction; slider.invalidate() }
+        val link = cell("Link focus") { zoomLinked = !zoomLinked; refreshUi() }
+        val time = cell("Seconds") { rackSeconds = PULL_SECONDS[(PULL_SECONDS.indexOf(rackSeconds) + 1) % PULL_SECONDS.size]; refreshUi() }
+        val runBtn = cell("▶ Run") { }
+        runBtn.setOnClickListener {
+            if (zoomSlider.markA == null || zoomSlider.markB == null) {
+                toast("Set zoom A and B first")
+            } else {
+                dialog?.dismiss()
+                doZoomPull()
+            }
+        }
+        box.addView(status)
+        box.addView(row(zA, zB))
+        box.addView(row(fA, fB))
+        box.addView(row(link, time))
+        box.addView(row(runBtn))
+        refresh()
+        dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Dolly Zoom")
+            .setMessage("Frame the shot at zoom A and tap Set zoom A, move to B and tap Set zoom B. With Link focus, set focus A/B with the focus slider too. Run does the A→B move (run again for B→A).")
+            .setView(box)
+            .setNegativeButton("Close", null)
+            .create()
+        dialog.show()
     }
 
     private fun showEdgeSlider(video: Boolean) {
@@ -2894,6 +2943,21 @@ class MainActivity : Activity(), CameraController.Callbacks {
         "Rotate Fibonacci / spiral" to {
             cfg.gridFlip = (cfg.gridFlip + 1) % 4
             applyLive()
+        },
+        "Focus peaking: ${PEAK[cfg.peak.coerceIn(0, 3)]}" to {
+            choose("Focus peaking sensitivity", PEAK) {
+                cfg.peak = it
+                applyLive()
+            }
+        },
+        "False colour: ${if (falseOn) "On" else "Off"}" to {
+            if (cam.recording) {
+                toast("False colour is preview-only")
+            } else {
+                falseOn = !falseOn
+                refreshUi()
+                toast("False colour ${if (falseOn) "on" else "off"}")
+            }
         }
     )
 
@@ -2910,12 +2974,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
         "Self-timer: ${if (cfg.timer == 0) "Off" else "${cfg.timer} s"}" to {
             choose("Self-timer", TIMERS.map { if (it == 0) "Off" else "$it seconds" }) {
                 cfg.timer = TIMERS[it]
-                applyLive()
-            }
-        },
-        "Focus peaking: ${PEAK[cfg.peak.coerceIn(0, 3)]}" to {
-            choose("Focus peaking sensitivity", PEAK) {
-                cfg.peak = it
                 applyLive()
             }
         },
@@ -2942,10 +3000,17 @@ class MainActivity : Activity(), CameraController.Callbacks {
         },
         "Laptop monitor (Wi-Fi): ${if (monitor != null) "On — tap for connection" else "Off"}" to { toggleMonitor() },
         "Settings guide" to { SettingsGuide.show(this) },
-        "Dolly Zoom (linked zoom + focus): ${if (zoomLinked) "On" else "Off"}" to {
-            zoomLinked = !zoomLinked
-            refreshUi()
-            toast(if (zoomLinked) "Dolly Zoom enabled: set zoom A/B and focus A/B, then run the zoom rack" else "Dolly Zoom disabled")
+        "Dolly Zoom (A→B zoom rack, linked focus)…" to { showDollyZoomDialog() },
+        "Gentle exposure shift: ${if (cfg.gentleExposure) "On (3 s)" else "Off"}" to {
+            cfg.gentleExposure = !cfg.gentleExposure
+            cfgDirty = true
+            applyLive()
+            toast(if (cfg.gentleExposure) "Exposure changes now glide over 3 seconds" else "Exposure changes jump as before")
+        },
+        "Histogram: ${if (histogramOn()) "On" else "Off"}" to {
+            val on = !histogramOn()
+            getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("histogram", on).apply()
+            histView.visibility = if (on) View.VISIBLE else View.GONE
         },
         "Chromatic aberration correction: ${if (cfg.chromaticAberrationCorrection) "On" else "Off"}" to {
             cfg.chromaticAberrationCorrection = !cfg.chromaticAberrationCorrection
@@ -3018,6 +3083,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
         t2x.text = if (quick14()) "1.4x" else "2x"
         setActive(t2x, if (quick14()) q14Active() else cam.zoom >= 1.9f)
+        setActive(tPortrait, if (photo) cfg.portraitPhotoModeEnabled else cfg.portraitVideo)
         setActive(tPeak, cfg.peak > 0)
         setActive(tFalse, falseOn)
         setActive(tTorch, if (photo) (cfg.flashMode != 0 && !flashBlocked) else cam.torch)
@@ -3082,7 +3148,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val eligibleFaceCount = cam.liveFaceCount in 1..2
         val confirmed = cam.hasValidAutoPortraitConfirmation()
         facePortraitStatus.text = if (confirmed) {
-            "Face detected, portrait mode at 50% active."
+            "Face detected, portrait mode active (blur follows focus)."
         } else {
             "Face detected — Tap to enable Portrait Mode."
         }
@@ -3140,11 +3206,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun refreshZoomSlider() {
         // The visible zoom control is deliberately limited to the requested 1×–7× range.
-        val maxZoom = cam.zoomHi().coerceAtLeast(1f).coerceAtMost(7f)
+        val minZoom = cam.zoomLo()
+        val maxZoom = cam.zoomHi().coerceAtLeast(1f).coerceAtMost(10f)
         zoomSlider.configure(
-            1f, maxZoom, true, listOf(1f, 2f, 3f, 5f, 7f).filter { it <= maxZoom + 0.01f }
+            minZoom, maxZoom, true, listOf(0.5f, 1f, 2f, 3f, 5f, 7f, 10f).filter { it >= minZoom - 0.01f && it <= maxZoom + 0.01f }
         ) { fmtZoom(it) }
-        zoomSlider.setZoomSilently(cam.zoom.coerceIn(1f, maxZoom))
+        zoomSlider.setZoomSilently(cam.zoom.coerceIn(minZoom, maxZoom))
     }
 
     private fun lensIdForLabel(label: String): String = when (label) {
@@ -4119,15 +4186,21 @@ class MainActivity : Activity(), CameraController.Callbacks {
     /** Eye autofocus: find the eye on a small copy of the preview, box it in green and point AF at it. */
     private fun sampleEyes() {
         if (!::eyeView.isInitialized) return
-        if (!cfg.faceAf || cam.manualFocus || !tv.isAvailable || tv.width <= 0) {
+        val vertical = cam.pointingVertical
+        if (!cfg.faceAf || cam.manualFocus || !tv.isAvailable || tv.width <= 0 || vertical) {
             eyeView.hide()
             eyeFilter.reset()
             eyeStable = 0
+            eyeFaceStreak = 0
+            cam.mlKitActive = false
+            // phone pointing at the sky / ground: no Face AF and no Eye AF, the camera's own AF takes over
+            if (vertical && cfg.faceAf) cam.clearEyeFocus()
             return
         }
+        cam.mlKitActive = true
         val now = SystemClock.elapsedRealtime()
-        // between detections the green box keeps moving along the Kalman prediction
-        if (eyeMisses < 3) eyeFilter.predict(now)?.let { eyeView.show(it.first, it.second) }
+        // between detections the green box keeps moving along the Kalman prediction (only while Eye AF is on)
+        if (eyeFaceStreak >= 3 && eyeMisses < 3) eyeFilter.predict(now)?.let { eyeView.show(it.first, it.second) }
         // Accurate and quick while recording video and in photo mode; relaxed in video standby.
         val accurate = cam.recording || cfg.mode == 1
         if (now - lastEyeMs < (if (accurate) 200L else 700L) || eyeTracker.isBusy) return
@@ -4151,32 +4224,71 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 }
             }
         }
+        // Eye AF is never used on the 0.5x ultrawide (Face AF still is).
+        val eyeLensOk = cam.eyeAfAllowedOnLens()
         eyeTracker.detect(bmp, eyeAnimals(), refine, onError = { msg ->
             // tell the user once in a while why nothing is being tracked
             if (now - lastEyeErrorMs > 30_000L) {
                 lastEyeErrorMs = now
                 toast("Eye autofocus: $msg")
             }
-        }) { det ->
-            if (det != null) {
+        }, allowEye = eyeLensOk) { det ->
+            val t = SystemClock.elapsedRealtime()
+            if (det != null && det.animal) {
+                // animals: head area as before
                 eyeMisses = 0
-                val (ex, ey) = eyeFilter.update(det.eyeX, det.eyeY, SystemClock.elapsedRealtime())
+                eyeFaceStreak = 0
+                cam.mlFaceCount = 0
+                cam.mlFaceCountAtMs = t
+                val (ex, ey) = eyeFilter.update(det.eyeX, det.eyeY, t)
                 eyeView.show(ex, ey)
-                if (det.animal) {
-                    cam.setEyeFocus(ex, ey, 0.12f)
-                } else {
-                    // Stage 1: focus on the whole face (a big, steady target). Stage 2: once the eye has settled,
-                    // aim a small box at the eye inside that face. This stops autofocus hunting for the eye.
+                cam.setEyeFocus(ex, ey, 0.12f)
+            } else if (det != null) {
+                eyeMisses = 0
+                cam.mlFaceCount = det.faceCount
+                cam.mlFaceCountAtMs = t
+                // Eye AF turns on only after a face has been seen in 3 frames in a row.
+                eyeFaceStreak++
+                val faceBox = (det.faceW * 0.8f).coerceIn(0.08f, 0.35f)
+                if (det.hasEye && eyeLensOk && det.faceCount <= 2 && eyeFaceStreak >= 3) {
+                    // Face AF first (a big, steady target); once the eye has settled, a small box on the eye.
+                    val (ex, ey) = eyeFilter.update(det.eyeX, det.eyeY, t)
+                    eyeView.show(ex, ey)
                     eyeStable = if (eyeFilter.speed() < 0.12f) eyeStable + 1 else 0
                     if (eyeStable >= 3) cam.setEyeFocus(ex, ey, maxOf(0.04f, det.faceW * 0.45f))
-                    else cam.setEyeFocus(det.faceCx, det.faceCy, (det.faceW * 0.8f).coerceIn(0.08f, 0.35f))
+                    else cam.setEyeFocus(det.faceCx, det.faceCy, faceBox)
+                } else {
+                    // Eye AF off (ultrawide, more than 2 faces, face too small / large, or not yet 3 frames): Face AF only
+                    eyeView.hide()
+                    eyeFilter.reset()
+                    eyeStable = 0
+                    cam.setEyeFocus(det.faceCx, det.faceCy, faceBox)
                 }
-            } else if (++eyeMisses >= 3) {
+            } else {
+                // no face: Eye AF off at once, and it needs 3 new frames with a face before it comes back
+                eyeFaceStreak = 0
                 eyeView.hide()
-                cam.clearEyeFocus()
                 eyeFilter.reset()
                 eyeStable = 0
+                cam.mlFaceCount = 0
+                if (++eyeMisses >= 3) cam.clearEyeFocus()
             }
+        }
+    }
+
+    /** About twice a second: a tiny copy of the preview feeds the small live histogram. */
+    private var lastHistMs = 0L
+    private fun sampleHistogram() {
+        if (!::histView.isInitialized || histView.visibility != View.VISIBLE || !tv.isAvailable) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastHistMs < 400L) return
+        lastHistMs = now
+        val b = histBmp ?: Bitmap.createBitmap(64, 36, Bitmap.Config.ARGB_8888).also { histBmp = it }
+        try {
+            tv.getBitmap(b)
+            b.getPixels(histPx, 0, 64, 0, 0, 64, 36)
+            histView.update(histPx, 64 * 36)
+        } catch (_: Throwable) {
         }
     }
 
@@ -4214,6 +4326,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 if (cfg.peak > 0) samplePeaking()
             }
             sampleEyes()
+            sampleHistogram()
             if (n % 8 == 1) updateWarnings()
             if (n % 5 == 0 && cfgDirty) {
                 store.save("last", cfg)
@@ -4250,7 +4363,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             return
         }
         // Portrait video records without a look, so the preview shows none either.
-        val lookId = if (::cam.isInitialized && cam.portraitVideoActive()) 0 else cfg.filterId
+        val lookId = if (::cam.isInitialized && cam.portraitVideoActive() && !cam.portraitLooksAllowed()) 0 else cfg.filterId
         val intensity = if (cfg.mode == 1) cfg.photoFilterIntensity else cfg.filterIntensity
         val calibrationLens = if (cfg.cameraId == "5") activeCalibrationLensId ?: "5" else cfg.cameraId
         val contrast = if (cfg.mode == 1) {

@@ -63,7 +63,7 @@ data class Config(
     var grid: Int = 0,
     var ratio: Int = 0,              // cinematic shape of the video resolution (index into Ratios), 0 = 16:9
     var gridFlip: Int = 0,
-    var previewP: Int = 720,         // default preview stream height: 720p
+    var previewP: Int = 480,         // default preview stream height: 480p (light on the GPU/CPU)
     var antiband: Int = 0,           // 0 = auto, 1 = 50 Hz, 2 = 60 Hz, 3 = off
     var zoomMethod: Int = 0,         // 0 = zoom ratio, 1 = crop region
     var peak: Int = 0,               // focus peaking: 0 = off, 1 = low, 2 = medium, 3 = high
@@ -108,7 +108,7 @@ data class Config(
     var fastMovingObjects: Boolean = false, // short-exposure photo mode; main lens only
     var photoLook: Int = 0,          // 0 natural, 1 golden hour, 2 dream glow
     var photoNr: Int = 1,            // photo noise reduction: 0 minimal, 1 standard, 2 high
-    var edgeLevel: Int = 0,          // video edge enhancement: 0 off, 1 standard (camera default), 2 high
+    var edgeLevel: Int = 1,          // video edge enhancement: 0 off, 1 standard (camera default), 2 high
     var photoEdgeLevel: Int = 1,     // photo edge enhancement: 0 off, 1 standard (camera default), 2 high
     var sensorOutput: Boolean = false, // image menu: no processing (sensor output); portrait and bokeh stay on
     var highlightMeter: Boolean = false, // highlight-weighted metering: exposure follows how much of the picture clips
@@ -122,7 +122,8 @@ data class Config(
     var chromaticAberrationCorrection: Boolean = true, // request ISP lateral colour-fringe correction
     var lensKeys: Boolean = false,   // show the 0.5x / 1x / 2.7x shortcut buttons
     var haptics: Boolean = true,     // subtle shutter and manual slider feedback
-    var ver: Int = 18
+    var gentleExposure: Boolean = false, // video: exposure changes ramp over 3 seconds instead of jumping
+    var ver: Int = 19
 ) {
     fun copyFrom(o: Config) {
         cameraId = o.cameraId
@@ -205,6 +206,7 @@ data class Config(
         chromaticAberrationCorrection = o.chromaticAberrationCorrection
         lensKeys = o.lensKeys
         haptics = o.haptics
+        gentleExposure = o.gentleExposure
         ver = o.ver
     }
 
@@ -289,6 +291,7 @@ data class Config(
         .put("chromaticAberrationCorrection", chromaticAberrationCorrection)
         .put("lensKeys", lensKeys)
         .put("haptics", haptics)
+        .put("gentleExposure", gentleExposure)
         .put("ver", ver)
         .toString()
 
@@ -373,7 +376,8 @@ data class Config(
                 grid = o.optInt("grid", d.grid),
                 ratio = o.optInt("ratio", d.ratio),
                 gridFlip = o.optInt("gridFlip", d.gridFlip),
-                previewP = o.optInt("previewP", d.previewP),
+                // v19: the untouched 720p default becomes 480p; an explicit 1080p/480p choice is kept
+                previewP = o.optInt("previewP", d.previewP).let { if (oldVersion < 19 && it == 720) 480 else it },
                 antiband = o.optInt("antiband", d.antiband),
                 zoomMethod = o.optInt("zoomMethod", d.zoomMethod),
                 peak = o.optInt("peak", d.peak),
@@ -418,7 +422,9 @@ data class Config(
                 fastMovingObjects = o.optBoolean("fastMovingObjects", d.fastMovingObjects),
                 photoLook = 0,
                 photoNr = o.optInt("photoNr", if (o.optBoolean("photoNrOff", false)) 0 else d.photoNr),
-                edgeLevel = o.optInt("edgeLevel", d.edgeLevel).coerceIn(0, 2),
+                // v19: video edge enhancement "Off" was the old default and made footage softer than the camera's
+                // own pipeline; move untouched "Off" to the camera default (Standard).
+                edgeLevel = o.optInt("edgeLevel", 1).coerceIn(0, 2).let { if (oldVersion < 19 && it == 0) 1 else it },
                 photoEdgeLevel = o.optInt("photoEdgeLevel", d.photoEdgeLevel).coerceIn(0, 2),
                 sensorOutput = o.optBoolean("sensorOutput", d.sensorOutput),
                 highlightMeter = o.optBoolean("highlightMeter", d.highlightMeter),
@@ -433,7 +439,8 @@ data class Config(
                 chromaticAberrationCorrection = o.optBoolean("chromaticAberrationCorrection", d.chromaticAberrationCorrection),
                 lensKeys = o.optBoolean("lensKeys", d.lensKeys),
                 haptics = o.optBoolean("haptics", d.haptics),
-                ver = maxOf(14, o.optInt("ver", d.ver))
+                gentleExposure = o.optBoolean("gentleExposure", d.gentleExposure),
+                ver = maxOf(19, o.optInt("ver", d.ver)) // stamp the current schema so one-time migrations do not repeat
             )
         }
     }

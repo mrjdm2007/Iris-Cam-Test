@@ -151,3 +151,20 @@ The GitHub Actions workflow builds `:app:assembleDebug` using JDK 17 and Gradle 
 - Eye AF: stage 2 cuts the face box out of a 640 px copy and searches it again (accurate mode = recording or photo; relaxed 700 ms in video standby).
 - 1.4x in video is a zoom button only (the 1.4x layout still switches); photo keeps portrait 100% / bokeh 60%.
 - Video saturation (Image menu, video): 100% = untouched; other values go through the GPU renderer and also show in the preview.
+
+## Change set v19 (video quality, exposure, AF gating, portrait, UI)
+- Video: H.264 High / H.265 Main profile requested from the hardware encoder (falls back to the phone default if refused);
+  video edge enhancement defaults to Standard (camera default) instead of Off; lens-ID-5 lens switching no longer
+  re-applies a look when the recorder was built without one.
+- Exposure: shutter floor for moving subjects 1/250; auto exposure locks when recording starts (moving the EV slider
+  releases the lock briefly); optional Gentle exposure shift (Tools) ramps EV / manual ISO+shutter over 3 s.
+- AF: Face AF first, Eye AF after 3 consecutive face frames; Eye AF off with no face, >2 faces, face width outside
+  15-60%, or on the 0.5x ultrawide; Face+Eye AF off when the phone points straight up/down (gravity sensor);
+  smoothed/rate-limited AF region while recording and sticky eye selection.
+- Portrait video: blur follows the focus slider (0% <50%, 0->12% across 50-85%, 0% >85%), per-lens caps, 7% selfie,
+  0% with >2 faces, 2 s roll-in/out, no segmentation at 0%; Looks allowed at 1080p30; preview default 480p.
+- Photo: 2 s gap between shots only while ML Kit work is active; LUT is applied over Flat as-is.
+- ID 5: 0.5x-10x zoom slider, blur ramps in from 0 at 0.5x to full by 1x.
+- UI: PORTRAIT button above 1.4x (1.4x no longer switches portrait on); Focus peaking / False colour moved to GRID;
+  A->B zoom rack moved to Tools > Dolly Zoom; small live histogram (Tools > Histogram to hide).
+- Portrait photo blur follows the same focus/lens/face rules, scaled 30-100% (video: 0-12%). Segmentation runs at 8 fps when blur < 3%.

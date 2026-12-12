@@ -37,6 +37,7 @@ import android.media.AudioManager
 import android.media.Image
 import android.media.ImageReader
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
@@ -190,8 +191,19 @@ class CameraController(
     private var reader: ImageReader? = null
     private var shot: Shot? = null
     @Volatile private var lastCaptureStartedAt = 0L
+    /**
+     * The 2 s gap between photos only protects the ML Kit work that follows a shot (face detection, portrait
+     * cut-out, bokeh, colour shift). With no ML Kit running there is nothing to protect, so no gap.
+     */
+    @Volatile var mlKitActive = false
+    @Volatile var mlFaceCount = 0
+    @Volatile var mlFaceCountAtMs = 0L
+    /** True while the phone points (nearly) straight up or down; Face AF and Eye AF are off then. */
+    @Volatile var pointingVertical = false
+    private fun mlKitRunning(): Boolean =
+        mlKitActive || cfg.portraitPhotoModeEnabled || cfg.backgroundColorShiftEnabled || cfg.bokehEnhancementEnabled
     val captureCooldownActive: Boolean
-        get() = SystemClock.elapsedRealtime() - lastCaptureStartedAt < 2_000L
+        get() = mlKitRunning() && SystemClock.elapsedRealtime() - lastCaptureStartedAt < 2_000L
 
     @Volatile
     private var autoPortraitConsentUntilMs = 0L
@@ -537,10 +549,13 @@ class CameraController(
 
     /** Zoom shortcut buttons that fit this camera's zoom range. */
     fun zoomPresets(): List<Float> =
-        listOf(0.5f, 1f, 2f, 3f, 5f, 7f).filter { it >= zoomRange.lower - 0.01f && it <= zoomRange.upper + 0.01f }
+        listOf(0.5f, 1f, 2f, 3f, 5f, 7f, 10f).filter { it <= zoomHi() + 0.01f && it >= zoomRange.lower - 0.01f && it <= zoomRange.upper + 0.01f }
 
-    /** Highest zoom offered in the app. */
-    fun zoomHi(): Float = max(zoomRange.lower, min(zoomRange.upper, 7f))
+    /** Highest zoom offered in the app: 10x on the all-lenses camera (ID 5), 7x elsewhere. */
+    fun zoomHi(): Float = max(zoomRange.lower, min(zoomRange.upper, if (cfg.cameraId == "5") 10f else 7f))
+
+    /** Lowest zoom the app offers on the slider (ID 5 can start at 0.5x when the camera reports it). */
+    fun zoomLo(): Float = if (cfg.cameraId == "5") zoomRange.lower.coerceIn(0.5f, 1f) else 1f
 
     /** Cinematic shape actually being recorded (0 = the camera's own 16:9). Landscape, normal-speed video only. */
     fun effRatio(): Int {
@@ -759,12 +774,17 @@ class CameraController(
         val sensorOut = cfg.sensorOutput
         // Portrait video records without a look.
         val pvEligible = portraitVideoActive()
-        val fId = if (sensorOut || pvEligible) 0 else cfg.filterId
+        // Looks work together with Portrait video only at 1080p 30 fps (the heaviest load that still keeps up).
+        val fId = if (sensorOut || (pvEligible && !portraitLooksAllowed())) 0 else cfg.filterId
+        recFId = fId
         val rgbActive = !sensorOut && (gradeRed != 100 || gradeGreen != 100 || gradeBlue != 100)
             val videoContrast = if (sensorOut) 0 else (cfg.videoContrastByLens[gradeLensId] ?: cfg.videoContrast).coerceIn(0, 100)
             val renderedOut = cfg.outH in 1 until cfg.height
             val videoSat = if (sensorOut) 1f else cfg.videoSaturation / 100f
             val satOn = Math.abs(videoSat - 1f) > 0.001f
+            if (pvEligible && !portraitLooksAllowed() && cfg.filterId > 0 && !sensorOut) {
+                ui.onMessage("Portrait video: Looks work at 1080p 30 fps; recording without the look")
+            }
             if (cfg.portraitVideo && !pvEligible) {
                 ui.onMessage("Portrait video works up to 4K at 30 fps, or 1080p at 60 fps; recording without it.")
             } else if (portraitLean()) {
@@ -783,6 +803,11 @@ class CameraController(
             rec.setVideoEncoder(
                 if (cfg.hevc) MediaRecorder.VideoEncoder.HEVC else MediaRecorder.VideoEncoder.H264
             )
+            // MediaRecorder otherwise leaves the profile to the vendor, which on many phones means H.264 Baseline
+            // (no CABAC, no 8x8 transform): visibly softer at the same bitrate. Ask for High (H.264) / Main (H.265).
+            if (!forceDefaultProfile) {
+                pickProfileLevel(cfg.hevc)?.let { (p, l) -> rec.setVideoEncodingProfileLevel(p, l) }
+            }
             if (audio) {
                 rec.setAudioEncodingBitRate(256_000)
                 rec.setAudioSamplingRate(48_000)
@@ -825,7 +850,9 @@ class CameraController(
                     },
                     lut = if (fId > 0) CineLut.get(fId, lutFlat()) else null,
                     lutStrength = cfg.filterIntensity / 100f,
-                    portraitBlur = if (pvEligible) cfg.portraitVideoBlur / 100f else 0f,
+                    // Blur radius is fixed at the 12% maximum; the live strength (0..1 of that) follows the focus
+                    // slider, lens and face count (see tickPortraitRamp).
+                    portraitBlur = if (pvEligible) 0.12f else 0f,
                     portraitSubject = false,
                     saturation = videoSat,
                     expectedFps = cfg.fps,
@@ -844,6 +871,30 @@ class CameraController(
             out = null
             throw e
         }
+    }
+
+    private var recFId = 0
+    private var forceDefaultProfile = false
+
+    /** Best profile/level pair the phone's hardware encoder offers: H.264 High or H.265 Main, highest level. */
+    private fun pickProfileLevel(hevc: Boolean): Pair<Int, Int>? = try {
+        val mime = if (hevc) "video/hevc" else "video/avc"
+        val want = if (hevc) MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
+        else MediaCodecInfo.CodecProfileLevel.AVCProfileHigh
+        var level = -1
+        for (info in MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos) {
+            if (!info.isEncoder || info.isSoftwareOnly || !info.supportedTypes.any { it.equals(mime, true) }) continue
+            for (pl in info.getCapabilitiesForType(mime).profileLevels) {
+                if (pl.profile != want) continue
+                // H.265: Main tier levels only (the High tier is a different, bigger bit-rate class)
+                if (hevc && (pl.level and 0xAAAAAAAA.toInt()) != 0) continue
+                if (pl.level > level) level = pl.level
+            }
+            if (level > 0) break
+        }
+        if (level > 0) Pair(want, level) else null
+    } catch (_: Throwable) {
+        null
     }
 
     private fun onRecorderInfo(mr: MediaRecorder, what: Int) {
@@ -878,7 +929,8 @@ class CameraController(
                 ?.contains(CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE) == true
 
     /** True when video frames really arrive flat, so a cinema LUT must start by undoing the flat curve. */
-    fun lutFlat(): Boolean = cfg.mode == 0 && useFlat() && flatCurveSupported()
+    // A LUT is always applied over the Flat output as it is (never "undoing" the flat curve first).
+    fun lutFlat(): Boolean = false
 
     /** Edge enhancement: 0 = Off, 1 = camera default (left alone), 2 = High quality. */
     private fun applyEdgeMode(b: CaptureRequest.Builder, level: Int) {
@@ -920,6 +972,12 @@ class CameraController(
         // 4K / 3K / 1440p / 1080p at 30 fps, or 1080p at 60 fps
         return cfg.portraitVideo && cfg.mode == 0 && !highSpeed && outH <= 2160 &&
             (cfg.fps <= 30 || (cfg.fps <= 60 && outH <= 1080))
+    }
+
+    /** Looks stay available with Portrait video only at 1080p, 30 fps or less. */
+    fun portraitLooksAllowed(): Boolean {
+        val outH = if (cfg.outH in 1 until cfg.height) cfg.outH else cfg.height
+        return outH <= 1080 && cfg.fps <= 30
     }
 
     /** Above 1440p, or at 60 fps, portrait video runs with stabilization and noise reduction fully off to keep up. */
@@ -1072,6 +1130,7 @@ class CameraController(
         }
         closeSession()
         releaseRecorder()
+        resetRamps()
         aeLock = false
         awbLock = false
         afLocked = false
@@ -1093,11 +1152,19 @@ class CameraController(
             return
         }
 
+        forceDefaultProfile = false
         try {
             prepareRecorder()
         } catch (e: Exception) {
             var ok = false
-            if (cfg.hevc) {
+            // The explicit profile/level can be refused by some encoders: retry once with the phone's own default.
+            forceDefaultProfile = true
+            try {
+                prepareRecorder()
+                ok = true
+            } catch (_: Exception) {
+            }
+            if (!ok && cfg.hevc) {
                 cfg.hevc = false
                 ui.onMessage("H.265 isn't available with these settings, using H.264")
                 try {
@@ -1244,7 +1311,9 @@ class CameraController(
         } else {
             val modes = when {
                 afLocked -> listOf(CameraMetadata.CONTROL_AF_MODE_AUTO)
-                cfg.afFast -> listOf(
+                // While recording, always use the video AF mode: it moves the lens gently instead of snapping
+                // (the "fast" picture mode hunts, which shows as focus pulses when a subject turns).
+                cfg.afFast && !recording -> listOf(
                     CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
                     CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
                 )
@@ -1252,7 +1321,7 @@ class CameraController(
             }
             pick(b, CaptureRequest.CONTROL_AF_MODE, CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES, modes)
             if (!highSpeed && (chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) > 0) {
-                (afRegion ?: if (cfg.faceAf) faceRegion else null)?.let {
+                (afRegion ?: if (cfg.faceAf && !pointingVertical) faceRegion else null)?.let {
                     b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it))
                 }
             }
@@ -1279,11 +1348,22 @@ class CameraController(
             chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.let {
                 ns = ns.coerceIn(it.lower, it.upper)
             }
+            var isoNow = cfg.iso.coerceIn(isoRange.lower, isoRange.upper)
+            if (cfg.gentleExposure) {
+                // Gentle Exposure Shift: shutter and ISO glide (in log space, like stops) to their new values over 3 s.
+                ns = Math.exp(ramp(rampNs, Math.log(ns.toDouble()))).toLong()
+                isoNow = Math.exp(ramp(rampIso, Math.log(isoNow.toDouble()))).roundToInt()
+                chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.let { ns = ns.coerceIn(it.lower, it.upper) }
+                isoNow = isoNow.coerceIn(isoRange.lower, isoRange.upper)
+            }
             b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, ns)
-            b.set(CaptureRequest.SENSOR_SENSITIVITY, cfg.iso.coerceIn(isoRange.lower, isoRange.upper))
+            b.set(CaptureRequest.SENSOR_SENSITIVITY, isoNow)
         } else {
-            b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, effectiveEv())
-            if (aeLock && aeLockAvail) b.set(CaptureRequest.CONTROL_AE_LOCK, true)
+            val evTarget = effectiveEv()
+            val evNow = if (cfg.gentleExposure) ramp(rampEv, evTarget.toDouble()).roundToInt().coerceIn(evRange.lower, evRange.upper) else evTarget
+            b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, evNow)
+            // Once recording starts, exposure is held; it only moves when the exposure slider (EV) is moved.
+            if ((aeLock && aeLockAvail) || recordingAeLock(evTarget)) b.set(CaptureRequest.CONTROL_AE_LOCK, true)
         }
         if (awbLock && awbLockAvail) b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
         if (torch && flashAvail) b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_TORCH)
@@ -1343,6 +1423,84 @@ class CameraController(
         return b
     }
 
+    // ---- recording exposure hold + gentle exposure shift ----
+    private class Ramp {
+        var started = false
+        var from = 0.0
+        var to = 0.0
+        var t0 = 0L
+    }
+
+    private val rampEv = Ramp()
+    private val rampNs = Ramp()
+    private val rampIso = Ramp()
+    private var rampTickPosted = false
+    private var evUnlockUntil = 0L
+    private var lastLockedEv = Int.MIN_VALUE
+
+    private fun resetRamps() {
+        rampEv.started = false
+        rampNs.started = false
+        rampIso.started = false
+        lastLockedEv = Int.MIN_VALUE
+        evUnlockUntil = 0L
+    }
+
+    private fun rampValue(r: Ramp, now: Long): Double {
+        val t = ((now - r.t0) / 3000.0).coerceIn(0.0, 1.0)
+        if (t >= 1.0) return r.to
+        val s = t * t * (3.0 - 2.0 * t) // smoothstep: eases in and out
+        return r.from + (r.to - r.from) * s
+    }
+
+    /** Value to send now for [target]: jumps become 3-second glides while Gentle Exposure Shift is on. */
+    private fun ramp(r: Ramp, target: Double): Double {
+        if (!cfg.gentleExposure || cfg.mode != 0 || highSpeed) {
+            r.started = false
+            return target
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (!r.started) {
+            r.started = true
+            r.from = target
+            r.to = target
+            r.t0 = now
+            return target
+        }
+        if (target != r.to) {
+            r.from = rampValue(r, now)
+            r.to = target
+            r.t0 = now
+        }
+        val v = rampValue(r, now)
+        if (v != target && !rampTickPosted) {
+            rampTickPosted = true
+            handler.postDelayed({
+                rampTickPosted = false
+                if (!released && session != null) updateRepeating()
+            }, 100L)
+        }
+        return v
+    }
+
+    /**
+     * Auto exposure is locked while recording so the picture does not pump. When the exposure slider is moved,
+     * the lock is lifted for a moment (3 s with Gentle Exposure Shift) so the new exposure is reached, then held again.
+     */
+    private fun recordingAeLock(evTarget: Int): Boolean {
+        if (!recording || cfg.manualExposure || !aeLockAvail || highSpeed) return false
+        val now = SystemClock.elapsedRealtime()
+        if (lastLockedEv == Int.MIN_VALUE) {
+            lastLockedEv = evTarget
+        } else if (evTarget != lastLockedEv) {
+            lastLockedEv = evTarget
+            val hold = if (cfg.gentleExposure) 3300L else 1000L
+            evUnlockUntil = now + hold
+            handler.postDelayed({ if (recording && !released) updateRepeating() }, hold + 60L)
+        }
+        return now >= evUnlockUntil
+    }
+
     private val resultCb = object : CameraCaptureSession.CaptureCallback() {
         private var last = 0L
 
@@ -1352,8 +1510,9 @@ class CameraController(
             res: TotalCaptureResult
         ) {
             res.get(CaptureResult.SENSOR_TIMESTAMP)?.let { trackSensorDrops(it) }
-            if (cfg.highlightMeter) adjustHighlights()
-            else if (highlightOffset != 0) {
+            if (cfg.highlightMeter) {
+                if (!recording) adjustHighlights() // exposure is held while recording
+            } else if (highlightOffset != 0) {
                 highlightOffset = 0
                 handler.post { updateRepeating() }
             }
@@ -1378,8 +1537,10 @@ class CameraController(
                     val blue = rgb?.getOrNull(2)?.coerceIn(0, 200) ?: 100
                     val contrast = (if (cfg.mode == 1) cfg.photoContrastByLens[physicalId] else cfg.videoContrastByLens[physicalId])
                         ?: if (cfg.mode == 1) cfg.photoContrast else cfg.videoContrast
-                    crop?.updateColorGrade(
-                        Look.videoFilterMatrix(cfg.filterId, cfg.filterIntensity, red, green, blue),
+                    // Use the look the recorder was built with (none for Sensor output, or Portrait video above
+                    // 1080p30), so switching lenses never adds a second look on top of the frame.
+                    if (!cfg.sensorOutput) crop?.updateColorGrade(
+                        Look.videoFilterMatrix(recFId, cfg.filterIntensity, red, green, blue),
                         contrast.coerceIn(0, 100) / 100f
                     )
                     handler.post { ui.onActivePhysicalLensChanged(physicalId) }
@@ -1390,7 +1551,46 @@ class CameraController(
         }
     }
 
-    // ---- portrait video: starts only when a face is present, eased in over 3 seconds ----
+    private fun faceCountNow(): Int {
+        val ml = if (SystemClock.elapsedRealtime() - mlFaceCountAtMs < 1_500L) mlFaceCount else 0
+        return max(liveFaceCount, ml)
+    }
+
+    /** Where the focus slider sits (0 = far, 1 = nearest), also while autofocus is moving it. Null = fixed focus. */
+    private fun focusSliderFraction(): Float? = when {
+        manualFocus -> focusFraction
+        minFocusDiopters > 0f && liveFocus >= 0f -> (liveFocus / minFocusDiopters).coerceIn(0f, 1f)
+        else -> null
+    }
+
+    /**
+     * Portrait-video blur in percent (0..12) for what the camera sees right now:
+     * 0% below 50% and above 85% on the focus slider, rising to 12% across 50-85%; 0% on the ultrawide and with
+     * more than 2 faces; capped at 12% (main) / 8% (telephoto); a fixed 7% on the selfie camera.
+     */
+    private fun portraitTargetPct(): Float {
+        if (faceCountNow() > 2) return 0f
+        if (isFrontCamera(cfg.cameraId)) return 7f
+        if (isUltrawideActive() && cfg.cameraId != "5") return 0f
+        val f = focusSliderFraction() ?: return 0f
+        if (f < 0.50f || f > 0.85f) return 0f
+        var pct = 12f * ((f - 0.50f) / 0.35f)
+        pct = min(pct, if (isTeleActive()) 8f else 12f)
+        // ID 5: 0% at 0.5x, easing into the normal behaviour by 1x
+        if (cfg.cameraId == "5") pct *= ((zoom - 0.5f) / 0.5f).coerceIn(0f, 1f)
+        return pct
+    }
+
+    /**
+     * Portrait photo blur in percent for the shot being taken: the same focus-slider / lens / face-count rules as video,
+     * but scaled to 30..100% instead of 0..12% (the video value 0 stays 0 = no blur outside the 50-85% range).
+     */
+    private fun photoPortraitBlurPercent(): Int {
+        val v = portraitTargetPct()
+        return if (v <= 0f) 0 else (30f + 70f * (v / 12f).coerceIn(0f, 1f)).roundToInt()
+    }
+
+    // ---- portrait video: starts only when a face is present, rolls in and out over 2 seconds ----
     private var pvStrength = 0f
     private var pvTarget = 0f
     private var pvLastMs = 0L
@@ -1407,7 +1607,8 @@ class CameraController(
             pvTarget = 0f
             c.portraitStrength = 0f
             c.portraitFace = false
-            c.forcePeakMask = false
+            c.segAllowed = false
+            c.forcePeakMask = grade.portraitPeak && grade.peak > 0
             return
         }
         // without face detection on this camera the portrait effect simply stays on
@@ -1419,13 +1620,20 @@ class CameraController(
             faceSeenMs = 0L
             if (faceLostMs == 0L) faceLostMs = now
         }
-        // a face must be there for a moment before it starts, and gone for a second before it fades out
-        if (face && now - faceSeenMs >= 250) pvTarget = 1f
+        // a face must be there for a moment before it starts, and gone for a second before it fades out.
+        // pvTarget is the wanted blur as a fraction of the 12% maximum.
+        val wantPct = portraitTargetPct()
+        // segmentation runs at 8 fps when the wanted blur is under 3%, otherwise at the usual ~6 fps
+        c.segIntervalNs = if (wantPct < 3f) 125_000_000L else 166_000_000L
+        if (face && now - faceSeenMs >= 250) pvTarget = (wantPct / 12f).coerceIn(0f, 1f)
         else if (!face && now - faceLostMs >= 1000) pvTarget = 0f
-        pvStrength = if (pvTarget > pvStrength) minOf(pvTarget, pvStrength + dt / 3f) // 0 -> full in 3 s
-        else maxOf(pvTarget, pvStrength - dt / 1.5f)
+        // 2-second roll-in / roll-off (full range in 2 s), both directions
+        pvStrength = if (pvTarget > pvStrength) minOf(pvTarget, pvStrength + dt / 2f)
+        else maxOf(pvTarget, pvStrength - dt / 2f)
         c.portraitStrength = pvStrength
         c.portraitFace = pvTarget > 0f
+        // No cut-out analysis at all while the wanted blur is 0%
+        c.segAllowed = pvTarget > 0.001f
         c.forcePeakMask = grade.portraitPeak && grade.peak > 0
     }
 
@@ -1492,9 +1700,33 @@ class CameraController(
     }
 
     /** Eye autofocus: point AF at an eye given in view coordinates (0..1). Ignored while focus is manual or tapped. */
-    fun setEyeFocus(nx: Float, ny: Float, sizeFrac: Float = 0.05f) {
+    private var smX = 0f
+    private var smY = 0f
+    private var smValid = false
+    private var lastRegionMs = 0L
+    private var clearPending = false
+
+    fun setEyeFocus(nx0: Float, ny0: Float, sizeFrac: Float = 0.05f) {
         if (highSpeed || session == null || manualFocus || afRegion != null) return
+        if (pointingVertical) return
         if ((chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) <= 0) return
+        var nx = nx0
+        var ny = ny0
+        val nowMs = SystemClock.elapsedRealtime()
+        if (recording) {
+            // Smooth focus transitions: while recording the target is low-pass filtered and re-aimed at most once
+            // every 0.8 s, so a subject turning toward the camera never makes the lens snap or hunt.
+            if (nowMs - lastRegionMs < 800L) return
+            if (smValid) {
+                nx = smX + (nx0 - smX) * 0.3f
+                ny = smY + (ny0 - smY) * 0.3f
+            }
+            smX = nx
+            smY = ny
+            smValid = true
+        } else {
+            smValid = false
+        }
         val a = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
         val sensor = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
         val x: Float
@@ -1534,23 +1766,53 @@ class CameraController(
         if (r.width() <= 0 || r.height() <= 0) return
         val old = faceRegion
         // only re-aim when the target has really moved (half a box), so autofocus doesn't hunt
-        val thr = maxOf(a.width() * 0.012f, half * 0.5f)
+        val thr = maxOf(a.width() * 0.012f, half * 0.5f) * (if (recording) 2f else 1f)
         val moved = old == null ||
             abs(old.rect.centerX() - r.centerX()) > thr ||
             abs(old.rect.centerY() - r.centerY()) > thr ||
             abs(old.rect.width() - r.width()) > half * 0.6f
         if (moved) {
             faceRegion = MeteringRectangle(r, 1000)
+            lastRegionMs = nowMs
             handler.post { updateRepeating() }
         }
     }
 
     fun clearEyeFocus() {
-        if (faceRegion != null) {
-            faceRegion = null
-            handler.post { updateRepeating() }
+        smValid = false
+        if (faceRegion == null) return
+        if (recording) {
+            // Don't drop the AF region the instant a face blinks out of detection; wait 1.5 s.
+            if (clearPending) return
+            clearPending = true
+            handler.postDelayed({
+                clearPending = false
+                if (SystemClock.elapsedRealtime() - lastRegionMs >= 1_400L && faceRegion != null) {
+                    faceRegion = null
+                    updateRepeating()
+                }
+            }, 1_500L)
+            return
         }
+        faceRegion = null
+        handler.post { updateRepeating() }
     }
+
+    /** The 0.5x ultrawide is in use (ID 2, or the all-lenses camera when its ultrawide is the active lens). */
+    fun isUltrawideActive(): Boolean = when (cfg.cameraId) {
+        "2" -> true
+        "5" -> activePhysicalLensId == "2" || (activePhysicalLensId == null && zoom < 0.95f)
+        else -> false
+    }
+
+    private fun isTeleActive(): Boolean = when (cfg.cameraId) {
+        "3" -> true
+        "5" -> activePhysicalLensId == "3"
+        else -> false
+    }
+
+    /** Eye AF is off on the 0.5x ultrawide; Face AF stays on there. */
+    fun eyeAfAllowedOnLens(): Boolean = !isUltrawideActive()
 
     private fun currentBuilder(): CaptureRequest.Builder? =
         if (cfg.mode == 1) buildPhotoPreview() else buildRequest()
@@ -1724,7 +1986,7 @@ class CameraController(
                 )
             )
             if ((chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) > 0) {
-                (afRegion ?: if (cfg.faceAf) faceRegion else null)?.let {
+                (afRegion ?: if (cfg.faceAf && !pointingVertical) faceRegion else null)?.let {
                     b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it))
                 }
             }
@@ -1881,14 +2143,14 @@ class CameraController(
         if (reader == null) return
         val now = SystemClock.elapsedRealtime()
         val sinceLastShot = now - lastCaptureStartedAt
-        if (lastCaptureStartedAt != 0L && sinceLastShot < 2_000L) {
+        if (lastCaptureStartedAt != 0L && mlKitRunning() && sinceLastShot < 2_000L) {
             ui.onMessage("Please wait ${(2_000L - sinceLastShot + 999L) / 1_000L} second before the next photo.")
             return
         }
         lastCaptureStartedAt = now
         busy = true
         ui.onBusy(true)
-        handler.postDelayed({ if (!busy) ui.onBusy(false) }, 2_000L)
+        handler.postDelayed({ if (!busy) ui.onBusy(false) }, if (mlKitRunning()) 2_000L else 250L)
         val useFlash = flashAvail && cfg.flashMode != 0 && cfg.photoExposureMode == 0 && cfg.scene == 0 && effMode() != 2
         if (useFlash) {
             try {
@@ -2038,8 +2300,8 @@ class CameraController(
         val currentIso = (liveIso.takeIf { it > 0 } ?: 100).coerceIn(isoRange.lower, isoRange.upper)
         val currentExposure = liveExpNs.takeIf { it > 0L } ?: 8_000_000L
         val maxFrame = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) ?: er.upper
-        // 1/125 s is the slowest allowed; AE metering drives the exposure faster down to the sensor minimum.
-        val targetExposure = min(currentExposure, 8_000_000L).coerceIn(er.lower, min(er.upper, maxFrame))
+        // 1/250 s is the slowest allowed; AE metering drives the exposure faster down to the sensor minimum.
+        val targetExposure = min(currentExposure, 4_000_000L).coerceIn(er.lower, min(er.upper, maxFrame))
         val targetIso = (currentIso.toDouble() * currentExposure / targetExposure).roundToInt().coerceIn(isoRange.lower, isoRange.upper)
         b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
         b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, targetExposure)
@@ -2124,7 +2386,7 @@ class CameraController(
                 if (cfg.sensorOutput) 0 else (cfg.photoContrastByLens[shotCalibrationLens] ?: cfg.photoContrast).coerceIn(0, 100),
                 if (cfg.sensorOutput) 100 else shotRed, if (cfg.sensorOutput) 100 else shotGreen, if (cfg.sensorOutput) 100 else shotBlue,
                 cfg.backgroundColorShiftEnabled && !cfg.sensorOutput, cfg.backgroundHueShift, cfg.backgroundSaturation, cfg.backgroundTemperature,
-                cfg.portraitPhotoModeEnabled, cfg.portraitBlurPercent,
+                cfg.portraitPhotoModeEnabled, photoPortraitBlurPercent(),
                 cfg.bokehEnhancementEnabled, cfg.bokehStrength, cfg.bokehGlow, cfg.bokehShape,
                 hasValidAutoPortraitConfirmation(),
                 if (bracket != null) 8f else 1f
@@ -2266,8 +2528,9 @@ class CameraController(
             out = contrasted
         }
         // Portrait processing requires the user's five-minute confirmation and exactly one or two faces.
-        if (autoPortraitSubject(sh)) {
-            val blurPercent = if (sh.portraitBlurPercent == 40) 50 else sh.portraitBlurPercent
+        // Blur follows the focus slider (30-100% across 50-85%); 0 = outside that range, so no blur is applied.
+        if (autoPortraitSubject(sh) && sh.portraitBlurPercent > 0) {
+            val blurPercent = sh.portraitBlurPercent
             val blurred = runCatching { PhotoPortraitBlur.apply(out, blurPercent, sh.detectedFaceCount) }.getOrNull()
             if (blurred != null) { out.recycle(); out = blurred }
             else handler.post { ui.onMessage("Portrait Photo Mode could not detect a clear subject; saved without blur.") }
@@ -2780,6 +3043,9 @@ class CameraController(
             recording = true
             dropsInClip = 0
             lastSensorTs = 0L
+            lastLockedEv = Int.MIN_VALUE
+            evUnlockUntil = 0L
+            updateRepeating() // switches on the recording exposure lock for the current exposure
             ui.onRecording(true)
         } catch (e: Exception) {
             recording = false

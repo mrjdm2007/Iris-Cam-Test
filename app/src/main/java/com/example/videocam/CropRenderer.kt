@@ -118,6 +118,14 @@ class CropRenderer(
     /** Portrait peaking in the preview wants a mask even without a face. */
     @Volatile
     var forcePeakMask = false
+
+    /** False while the wanted blur is 0%: no segmentation is run (saves GPU/CPU). */
+    @Volatile
+    var segAllowed = true
+
+    /** Minimum time between segmentation passes: 166 ms (about 6/s) normally, 125 ms (8/s) when the blur is under 3%. */
+    @Volatile
+    var segIntervalNs = 166_000_000L
     private var uPStrength = 0
     private var uSat = 0
     private var lastFrameTs = 0L
@@ -632,10 +640,11 @@ class CropRenderer(
         }
         val now = System.nanoTime()
         // 6 masks per second (the analysis runs on its own workers, so the recorder never waits for it)
-        if (seg.isBusy || now - lastSegNs < 166_000_000L) return
+        if (seg.isBusy || now - lastSegNs < segIntervalNs) return
         // Cut-outs are only taken while recording (or while peaking needs them in the preview), not in standby,
         // and only while a face is present (or the blur is still easing out).
         if (!segmentWhen()) return
+        if (!segAllowed && !forcePeakMask) return
         if (!portraitFace && portraitStrength <= 0.01f && !forcePeakMask) return
         lastSegNs = now
         // every third pass sees the whole frame (new people, recovery); the others zoom in on the subject
