@@ -180,3 +180,9 @@ The GitHub Actions workflow builds `:app:assembleDebug` using JDK 17 and Gradle 
 - Perf.kt: central scheduler (recording first), Performance slider, adaptive eye detection, diagnostics text, RGB waveform,
   focus distance, scene tags, metadata JSON beside every clip (Documents/Iris Cam).
 - Colour grading master switch in LOOKS; LUT preview button; dolly zoom box; Fibonacci grid fills any landscape ratio.
+
+## Change set v21
+- Fixed compile error (pvStrength / pvTarget declarations had been removed). HDR lives in FORMAT > Capture mode again.
+- HDR: reduced-size NAFNet (~20 tiles), time-boxed (14 s), chroma-only fallback, Zero-DCE shadow lift, highlight shoulder,
+  saved as Ultra HDR. Night = 8-frame aligned ghost-free merge; Astro = 12 x 10 s aligned stack + sky flattening.
+- One shutter blink per exposed frame; EXIF written into processed photos; video edge enhancement off by default.

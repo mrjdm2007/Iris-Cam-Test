@@ -70,56 +70,75 @@ object HdrAi {
         return n
     }
 
-    private fun load(ctx: Context, name: String): Interpreter? = try {
+    private fun load(ctx: Context, name: String, threads: Int): Interpreter? = try {
         val f = File(dir(ctx), name)
         val bytes: ByteArray = if (f.isFile) f.readBytes() else ctx.assets.open(name).use { it.readBytes() }
         val bb = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
         bb.put(bytes)
         bb.rewind()
-        Interpreter(bb, Interpreter.Options().setNumThreads(Perf.analysisThreads()))
+        Interpreter(bb, Interpreter.Options().setNumThreads(threads))
     } catch (_: Throwable) {
         null
     }
 
-    /** Result of the whole AI chain. [note] explains skipped stages (missing model, etc.). */
+    /** Result of the whole chain. [note] explains skipped stages (missing model, too hot, out of time). */
     class Result(val bitmap: Bitmap, val note: String?)
 
     /**
-     * [src] is the merged, upright frame. It is consumed (recycled) and a new bitmap is returned.
-     * [iso] is the sensor ISO of the base frame. [progress] gets a 0..1 value (called off the main thread).
+     * Light, time-boxed enhancement of the merged frame [src] (consumed). Order:
+     *  1. denoise on a reduced copy (about 1000 px long side, so NAFNet only needs ~20 tiles instead of ~250) and add
+     *     the difference back at full size (removes colour blotches and low-frequency noise without touching detail);
+     *     without the model, or when the phone is hot, a cheap chroma-only blur is used instead;
+     *  2. Zero-DCE 512x512 gain map, upsampled to full size, for shadow recovery (never lifts highlights);
+     *  3. a soft shoulder on the brightest tones, for cleaner highlights.
+     * [budgetMs] is the total time the AI stages may use; stages that would not fit are skipped.
      */
-    fun run(ctx: Context, src: Bitmap, iso: Int, progress: (stage: String, frac: Float) -> Unit): Result {
+    fun run(ctx: Context, src: Bitmap, iso: Int, hot: Boolean, budgetMs: Long, progress: (stage: String, frac: Float) -> Unit): Result {
         val notes = ArrayList<String>()
+        val t0 = System.nanoTime()
+        val deadline = t0 + budgetMs * 1_000_000L
         val w = src.width
         val h = src.height
-        var px = IntArray(w * h)
+        val px = IntArray(w * h)
         src.getPixels(px, 0, w, 0, 0, w, h)
         src.recycle()
-
-        // ---- stage 1: NAFNet denoise (ISO >= 200) ----
-        if (iso >= NAF_MIN_ISO) {
-            val naf = load(ctx, NAFNET_FILE)
-            if (naf == null) notes.add("NAFNet model not found: denoise skipped") else {
-                try {
-                    px = nafnetTiles(naf, px, w, h) { progress("Denoise", it) }
-                } catch (t: Throwable) {
-                    notes.add("NAFNet failed (${t.message}): denoise skipped")
-                } finally {
-                    naf.close()
-                }
+        val oldPrio = android.os.Process.getThreadPriority(android.os.Process.myTid())
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) // keep the UI and camera smooth
+        val threads = minOf(3, Perf.analysisThreads())
+        try {
+            // ---- 1. denoise ----
+            var naf: Interpreter? = null
+            if (iso >= NAF_MIN_ISO && !hot) {
+                naf = load(ctx, NAFNET_FILE, threads)
+                if (naf == null) notes.add("NAFNet model missing: light denoise only")
+            } else if (iso >= NAF_MIN_ISO && hot) {
+                notes.add("phone is warm: light denoise only")
             }
-        }
-
-        // ---- stage 2: Zero-DCE gain map ----
-        val dce = load(ctx, ZERODCE_FILE)
-        if (dce == null) notes.add("Zero-DCE model not found: tone lift skipped") else {
             try {
-                zeroDceGain(dce, px, w, h) { progress("Tone", it) }
+                val ok = denoiseReduced(px, w, h, naf, deadline) { progress("Denoise", it) }
+                if (!ok) notes.add("denoise ran out of time: light denoise used")
             } catch (t: Throwable) {
-                notes.add("Zero-DCE failed (${t.message}): tone lift skipped")
+                notes.add("denoise failed (${t.message})")
             } finally {
-                dce.close()
+                naf?.close()
             }
+            // ---- 2. shadow recovery ----
+            if (System.nanoTime() < deadline) {
+                val dce = load(ctx, ZERODCE_FILE, threads)
+                if (dce == null) notes.add("Zero-DCE model missing: no extra shadow lift") else {
+                    try {
+                        zeroDceGain(dce, px, w, h) { progress("Shadows", it) }
+                    } catch (t: Throwable) {
+                        notes.add("Zero-DCE failed (${t.message})")
+                    } finally {
+                        dce.close()
+                    }
+                }
+            } else notes.add("out of time: shadow lift skipped")
+            // ---- 3. cleaner highlights ----
+            shoulder(px)
+        } finally {
+            android.os.Process.setThreadPriority(oldPrio)
         }
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         out.setPixels(px, 0, w, 0, 0, w, h)
@@ -144,39 +163,145 @@ object HdrAi {
         return Io(nchw, size, oc, outNchw, oh, ow)
     }
 
-    /** Denoises [px] in overlapping square tiles; seams are blended over the overlap. Returns the new pixel array. */
-    private fun nafnetTiles(interp: Interpreter, px: IntArray, w: Int, h: Int, progress: (Float) -> Unit): IntArray {
+    /**
+     * Denoises [px] (full size, edited in place) through a reduced copy. Returns false when NAFNet could not finish in
+     * time (the chroma-only fallback was used instead).
+     */
+    private fun denoiseReduced(px: IntArray, w: Int, h: Int, naf: Interpreter?, deadline: Long, progress: (Float) -> Unit): Boolean {
+        val f = maxOf(2, Math.ceil(maxOf(w, h) / 1100.0).toInt())
+        val sw = w / f
+        val sh = h / f
+        if (sw < 8 || sh < 8) return true
+        // area-averaged reduced copy
+        val small = IntArray(sw * sh)
+        for (y in 0 until sh) {
+            for (x in 0 until sw) {
+                var r = 0; var g = 0; var b = 0
+                val x0 = x * f; val y0 = y * f
+                for (dy in 0 until f) {
+                    val row = (y0 + dy) * w + x0
+                    for (dx in 0 until f) {
+                        val p = px[row + dx]
+                        r += (p shr 16) and 255; g += (p shr 8) and 255; b += p and 255
+                    }
+                }
+                val n = f * f
+                small[y * sw + x] = (0xFF shl 24) or ((r / n) shl 16) or ((g / n) shl 8) or (b / n)
+            }
+        }
+        progress(0.1f)
+        var den: IntArray? = null
+        var ok = true
+        if (naf != null) {
+            den = nafnetTiles(naf, small, sw, sh, deadline) { progress(0.1f + 0.7f * it) }
+            if (den == null) ok = false
+        }
+        if (den == null) den = chromaBlur(small, sw, sh)
+        progress(0.85f)
+        // add the difference (denoised - original) back at full size with bilinear upsampling
+        val xa = IntArray(w); val xb = IntArray(w); val wx = FloatArray(w)
+        for (x in 0 until w) {
+            val fx = ((x + 0.5f) / f - 0.5f).coerceIn(0f, sw - 1f)
+            xa[x] = fx.toInt(); xb[x] = min(sw - 1, xa[x] + 1); wx[x] = fx - xa[x]
+        }
+        for (y in 0 until h) {
+            val fy = ((y + 0.5f) / f - 0.5f).coerceIn(0f, sh - 1f)
+            val ya = fy.toInt(); val yb = min(sh - 1, ya + 1); val wy = fy - ya
+            val ra = ya * sw; val rb = yb * sw
+            val row = y * w
+            for (x in 0 until w) {
+                val a = xa[x]; val b = xb[x]; val ww = wx[x]
+                var outP = 0xFF shl 24
+                for (c in 0..2) {
+                    val sh8 = 16 - 8 * c
+                    val d00 = ((den[ra + a] shr sh8) and 255) - ((small[ra + a] shr sh8) and 255)
+                    val d01 = ((den[ra + b] shr sh8) and 255) - ((small[ra + b] shr sh8) and 255)
+                    val d10 = ((den[rb + a] shr sh8) and 255) - ((small[rb + a] shr sh8) and 255)
+                    val d11 = ((den[rb + b] shr sh8) and 255) - ((small[rb + b] shr sh8) and 255)
+                    val top = d00 + (d01 - d00) * ww
+                    val bot = d10 + (d11 - d10) * ww
+                    val d = top + (bot - top) * wy
+                    val v = (((px[row + x] shr sh8) and 255) + d + 0.5f).toInt().coerceIn(0, 255)
+                    outP = outP or (v shl sh8)
+                }
+                px[row + x] = outP
+            }
+        }
+        progress(1f)
+        return ok
+    }
+
+    /** Cheap fallback: blur only the colour (Cb/Cr) of the reduced copy, keep its brightness detail. */
+    private fun chromaBlur(src: IntArray, w: Int, h: Int): IntArray {
+        val n = w * h
+        val yP = IntArray(n); val cb = IntArray(n); val cr = IntArray(n)
+        for (i in 0 until n) {
+            val p = src[i]
+            val r = (p shr 16) and 255; val g = (p shr 8) and 255; val b = p and 255
+            yP[i] = (77 * r + 150 * g + 29 * b) shr 8
+            cb[i] = b - yP[i]
+            cr[i] = r - yP[i]
+        }
+        val rad = 2
+        val tmp = IntArray(n)
+        for (plane in arrayOf(cb, cr)) {
+            for (y in 0 until h) {
+                var s = 0
+                for (i in -rad..rad) s += plane[y * w + i.coerceIn(0, w - 1)]
+                for (x in 0 until w) {
+                    tmp[y * w + x] = s
+                    s += plane[y * w + (x + rad + 1).coerceIn(0, w - 1)] - plane[y * w + (x - rad).coerceIn(0, w - 1)]
+                }
+            }
+            for (x in 0 until w) {
+                var s = 0
+                for (j in -rad..rad) s += tmp[j.coerceIn(0, h - 1) * w + x]
+                for (y in 0 until h) {
+                    plane[y * w + x] = s / 25
+                    s += tmp[(y + rad + 1).coerceIn(0, h - 1) * w + x] - tmp[(y - rad).coerceIn(0, h - 1) * w + x]
+                }
+            }
+        }
+        val out = IntArray(n)
+        for (i in 0 until n) {
+            val r = (yP[i] + cr[i]).coerceIn(0, 255)
+            val b = (yP[i] + cb[i]).coerceIn(0, 255)
+            // g from y = 0.30 r + 0.59 g + 0.11 b
+            val g = ((yP[i] * 256 - 77 * r - 29 * b) / 150).coerceIn(0, 255)
+            out[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        return out
+    }
+
+    /** NAFNet over overlapping square tiles of [px] (w x h). Returns null when [deadline] (nanoTime) passes. */
+    private fun nafnetTiles(interp: Interpreter, px: IntArray, w: Int, h: Int, deadline: Long, progress: (Float) -> Unit): IntArray? {
         val io = ioOf(interp)
         val t = io.size
-        if (w < t || h < t) return px
+        if (w < t || h < t) return null
         val out = px.copyOf()
         val stride = t - OVERLAP
         val xs = ArrayList<Int>()
         var x = 0
-        while (true) {
-            xs.add(min(x, w - t)); if (x + t >= w) break; x += stride
-        }
+        while (true) { xs.add(min(x, w - t)); if (x + t >= w) break; x += stride }
         val ys = ArrayList<Int>()
         var y = 0
-        while (true) {
-            ys.add(min(y, h - t)); if (y + t >= h) break; y += stride
-        }
+        while (true) { ys.add(min(y, h - t)); if (y + t >= h) break; y += stride }
         val inBuf = ByteBuffer.allocateDirect(4 * 3 * t * t).order(ByteOrder.nativeOrder())
         val outBuf = ByteBuffer.allocateDirect(4 * 3 * t * t).order(ByteOrder.nativeOrder())
         val plane = t * t
         val total = xs.size * ys.size
         var done = 0
-        for ((yi, y0) in ys.withIndex()) {
-            for ((xi, x0) in xs.withIndex()) {
+        for (yi in ys.indices) {
+            val y0 = ys[yi]
+            for (xi in xs.indices) {
+                if (System.nanoTime() > deadline) return null
+                val x0 = xs[xi]
                 inBuf.rewind()
                 if (io.nchw) {
                     val fb = inBuf.asFloatBuffer()
                     for (c in 0 until 3) for (yy in 0 until t) {
                         val row = (y0 + yy) * w + x0
-                        for (xx in 0 until t) {
-                            val p = px[row + xx]
-                            fb.put(plane * c + yy * t + xx, ((p shr (16 - 8 * c)) and 255) / 255f)
-                        }
+                        for (xx in 0 until t) fb.put(plane * c + yy * t + xx, ((px[row + xx] shr (16 - 8 * c)) and 255) / 255f)
                     }
                 } else {
                     for (yy in 0 until t) {
@@ -193,7 +318,6 @@ object HdrAi {
                 interp.run(inBuf, outBuf)
                 outBuf.rewind()
                 val of = outBuf.asFloatBuffer()
-                // feathering: ramp up over the overlap on the sides that have an earlier neighbour
                 val hasL = xi > 0
                 val hasT = yi > 0
                 for (yy in 0 until t) {
@@ -225,7 +349,7 @@ object HdrAi {
                     }
                 }
                 done++
-                if (done % 6 == 0 || done == total) progress(done.toFloat() / total)
+                if (done % 4 == 0 || done == total) progress(done.toFloat() / total)
             }
         }
         return out
@@ -242,10 +366,30 @@ object HdrAi {
         (c * 255f + 0.5f).toInt().coerceIn(0, 255)
     }
 
+    /** Soft shoulder: tones above ~80% are compressed smoothly so highlights roll off instead of clipping harshly. */
+    private fun shoulder(px: IntArray) {
+        val scale = FloatArray(256) { y ->
+            if (y <= 204 || y == 0) 1f else {
+                val yn = y / 255f
+                val knee = 0.8f
+                val mapped = knee + (1f - knee) * (1f - Math.exp((-(yn - knee) / (1f - knee)).toDouble()).toFloat())
+                (mapped / yn).coerceIn(0.5f, 1f)
+            }
+        }
+        for (i in px.indices) {
+            val p = px[i]
+            val r = (p shr 16) and 255; val g = (p shr 8) and 255; val b = p and 255
+            val y = (77 * r + 150 * g + 29 * b) shr 8
+            if (y <= 204) continue
+            val s = scale[y]
+            px[i] = (0xFF shl 24) or ((r * s).toInt().coerceIn(0, 255) shl 16) or ((g * s).toInt().coerceIn(0, 255) shl 8) or (b * s).toInt().coerceIn(0, 255)
+        }
+    }
+
     /**
      * Runs Zero-DCE on a 512x512 copy, turns its result into a smooth per-pixel gain (enhanced / original luma),
      * upsamples that gain bilinearly to full resolution and multiplies it into [px] in linear light.
-     * Highlights are protected: the gain fades to 1 above ~60-95% luma.
+     * Highlights are protected: the gain fades to 1 above ~60-95% luma, and it never exceeds 3x.
      */
     private fun zeroDceGain(interp: Interpreter, px: IntArray, w: Int, h: Int, progress: (Float) -> Unit) {
         val io = ioOf(interp)
@@ -321,7 +465,7 @@ object HdrAi {
             val le = 0.2126f * toLin[(enhanced[i * 3] * 255f + 0.5f).toInt()] +
                 0.7152f * toLin[(enhanced[i * 3 + 1] * 255f + 0.5f).toInt()] +
                 0.0722f * toLin[(enhanced[i * 3 + 2] * 255f + 0.5f).toInt()]
-            gain[i] = ((le + 0.002f) / (li + 0.002f)).coerceIn(1f, 4f) // lift only: never darken the HDR base
+            gain[i] = ((le + 0.002f) / (li + 0.002f)).coerceIn(1f, 3f) // lift only: never darken the HDR base
         }
         // light smoothing of the gain map (3x3 box, twice) so it cannot create halos after upsampling
         var g = gain

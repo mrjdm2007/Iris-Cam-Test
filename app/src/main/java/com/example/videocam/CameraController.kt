@@ -98,6 +98,9 @@ class CameraController(
         fun onZoomChanged(z: Float)
         fun onBusy(busy: Boolean)
         fun onPhotoCaptured()
+
+        /** The shutter fired for one frame (called for every frame of a burst / bracket / stack): blink once. */
+        fun onShutter() {}
         fun onPhotoSaved(uri: Uri?)
         fun onLongExposure(sec: Int)
         fun onActivePhysicalLensChanged(id: String)
@@ -142,6 +145,14 @@ class CameraController(
         var cutout: Cutout? = null // standby portrait cut-out taken just before the shutter
         var aiHdr = false // dedicated HDR mode: merge, NAFNet, Zero-DCE
         var fsFrame = false // one frame of a focus stack
+        var aiFactor = 1f // HDR mode: how much darker the highlight-safe frame is (for the gain map)
+        var sceneKind = 0 // 0 normal, 1 night burst, 2 astro stack
+        var metaLens = ""
+        var metaFocal = 0f
+        var metaAperture = 0f
+        var metaIso = 0
+        var metaExpNs = 0L
+        var metaLook = ""
         var aiIso = 0
         var result: TotalCaptureResult? = null
         val jpegs = ArrayList<ByteArray>()
@@ -1740,8 +1751,8 @@ class CameraController(
         return if (t <= 0.001f) 0 else (30f + 70f * t).roundToInt()
     }
 
-    private var pvStrength = 0f
-    private var pvTarget = 0f
+    private var pvStrength = 0f // blur strength being applied now (0..1 of the 12% maximum)
+    private var pvTarget = 0f // blur strength wanted
     private var pvLastMs = 0L
     private var faceSeenMs = 0L
     private var faceLostMs = 0L
@@ -2349,11 +2360,23 @@ class CameraController(
         val er = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return null
         val maxFrame = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) ?: er.upper
         val cap = min(er.upper, maxFrame)
-        val wantNs = if (cfg.scene == 1) 1_000_000_000L else 300_000_000_000L
-        val iso = (if (cfg.scene == 1) 1000 else 100).coerceIn(isoRange.lower, isoRange.upper)
-        val per = min(wantNs, cap).coerceAtLeast(er.lower)
-        val n = ((wantNs + per - 1) / per).toInt().coerceIn(1, 60)
-        return ScenePlan(per, iso, n)
+        if (cfg.scene == 1) {
+            // NIGHT: a hand-held burst of 8 correctly exposed short frames. Each frame uses at most 1/8 s (the ISO makes up
+            // the rest, +0.5 EV for a brighter result); merging 8 frames cuts the noise by about 3x.
+            var em = liveExpNs
+            var im = liveIso
+            if (em <= 0L || im <= 0) {
+                em = 100_000_000L
+                im = 1600
+            }
+            val e = min(min(em, 125_000_000L), cap).coerceAtLeast(er.lower)
+            val iso = (em.toDouble() * im * 1.4 / e).roundToInt().coerceIn(isoRange.lower, isoRange.upper)
+            return ScenePlan(e, iso, 8)
+        }
+        // ASTRO: 12 frames of 10 s at ISO 1600 on a tripod, focus at infinity; stars are aligned before stacking.
+        val per = min(10_000_000_000L, cap).coerceAtLeast(er.lower)
+        val iso = 1600.coerceIn(isoRange.lower, isoRange.upper)
+        return ScenePlan(per, iso, 12)
     }
 
     /** Four-frame Ultra HDR bracket: -3 EV, 0 EV, +1 EV and +3 EV. */
@@ -2762,6 +2785,12 @@ class CameraController(
                     b.set(CaptureRequest.SENSOR_SENSITIVITY, plan.iso)
                     b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF)
                     if (awbLockAvail) b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
+                    if (cfg.scene == 2) {
+                        // astro: focus fixed at infinity, no stabilisation moving the sensor between frames
+                        b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
+                        b.set(CaptureRequest.LENS_FOCUS_DISTANCE, 0f)
+                        b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)
+                    }
                 }
                 reqs.add(b.build())
             }
@@ -2786,9 +2815,17 @@ class CameraController(
                 if (bracket != null) 8f else 1f
             )
             if (cfg.portraitPhotoModeEnabled && cutoutFresh(500L)) sh.cutout = cutout
+            sh.sceneKind = if (plan != null) cfg.scene else 0
+            sh.metaLens = runCatching { cameraLabel(cfg.cameraId) }.getOrDefault(cfg.cameraId)
+            sh.metaFocal = lastFocal
+            sh.metaAperture = lastAperture
+            sh.metaIso = bracket?.iso?.get(0) ?: plan?.iso ?: liveIso
+            sh.metaExpNs = bracket?.exp?.get(0) ?: plan?.expNs ?: liveExpNs
+            sh.metaLook = Look.FILTER_NAMES.getOrElse(cfg.filterId) { "" }
             if (aiPlan != null) {
                 sh.aiHdr = true
                 sh.aiIso = aiPlan.iso[0]
+                sh.aiFactor = ((aiPlan.exp[0].toDouble() * aiPlan.iso[0]) / (aiPlan.exp[1].toDouble() * aiPlan.iso[1])).toFloat()
                 aiHdrBusy.set(true)
             }
             synchronized(lock) { shot = sh }
@@ -2807,6 +2844,10 @@ class CameraController(
     }
 
     private val captureCb = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureStarted(s: CameraCaptureSession, r: CaptureRequest, timestamp: Long, frameNumber: Long) {
+            handler.post { ui.onShutter() }
+        }
+
         override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, res: TotalCaptureResult) {
             synchronized(lock) {
                 shot?.let {
@@ -2973,6 +3014,7 @@ class CameraController(
     }
 
     private fun processShot(sh: Shot) {
+        currentMeta = metaFor(sh)
         var saved: Uri? = null
         try {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -3032,10 +3074,24 @@ class CameraController(
                 out.recycle()
             } else if (sh.jpegs.size > 1) {
                 // astro: several long frames added together (linear light) to make up the full exposure
-                // aligned stack with outlier rejection first; the plain sum only if that fails (e.g. low memory)
-                val sum = runCatching { AstroStack.stack(sh.jpegs) }.getOrNull()
-                    ?: FrameStack.sum(sh.jpegs) ?: throw IllegalStateException("Couldn't combine the frames")
-                val out = finishLook(rotateBy(sum, sh.rotDeg), sh)
+                val out: Bitmap
+                if (sh.sceneKind == 1) {
+                    // NIGHT: align + ghost-free merge, then the light denoise / shadow recovery / highlight roll-off
+                    handler.post { ui.onMessage("Night: merging ${sh.jpegs.size} frames…") }
+                    val merged = runCatching { NightStack.merge(sh.jpegs) }.getOrNull()
+                        ?: FrameStack.sum(sh.jpegs) ?: throw IllegalStateException("Couldn't combine the frames")
+                    val res = HdrAi.run(ctx, rotateBy(merged, sh.rotDeg), sh.metaIso, thermalHot(), 10_000L) { _, _ -> }
+                    res.note?.let { n -> handler.post { ui.onMessage("Night: $n") } }
+                    out = finishLook(res.bitmap, sh)
+                } else {
+                    // ASTRO: stars aligned, hot pixels / satellites rejected, sky gradient flattened
+                    handler.post { ui.onMessage("Astro: aligning and stacking ${sh.jpegs.size} frames…") }
+                    val stacked = runCatching { AstroStack.stack(sh.jpegs) }.getOrNull()
+                        ?: FrameStack.sum(sh.jpegs) ?: throw IllegalStateException("Couldn't combine the frames")
+                    val upright = rotateBy(stacked, sh.rotDeg)
+                    runCatching { AstroStack.flatten(upright) }
+                    out = finishLook(upright, sh)
+                }
                 saved = saveBitmap(out, "$base.jpg", sh.quality)
                 out.recycle()
             } else {
@@ -3075,15 +3131,14 @@ class CameraController(
     }
 
     /**
-     * Dedicated HDR mode, one frame after the other so memory stays bounded:
-     * 1. align + fuse the 0 EV frame with the -2 EV highlight-safe frame (existing HdrFusion two-frame fusion);
-     * 2. NAFNet denoise in overlapping 256x256 tiles when the base ISO is 200 or more;
-     * 3. Zero-DCE 512x512 gain map, upsampled to full resolution, for the SDR result.
-     * Frame order from the burst: [0] = 0 EV, [1] = -2 EV. HdrFusion wants (dark, bright).
+     * HDR: align + fuse the frames (highlights from the dark frame, shadows from the normal / bright one), light denoise,
+     * Zero-DCE shadow recovery, soft highlight roll-off, then the picture is written as an Ultra HDR JPEG (SDR base +
+     * gain map made against the highlight-safe frame). Frame order from the burst: [0] = 0 EV, [1] = highlight-safe,
+     * [2] = optional shadow frame; the fusion wants (dark, normal, bright).
      */
     private fun processAiHdr(sh: Shot, base: String): Uri {
-        handler.post { ui.onMessage("HDR: merging frames…") }
-        // order for the fusion: dark, normal, (bright)
+        val t0 = SystemClock.elapsedRealtime()
+        handler.post { ui.onMessage("HDR: merging ${sh.jpegs.size} frames…") }
         val merged = HdrFusion.merge(
             if (sh.jpegs.size >= 3) listOf(sh.jpegs[1], sh.jpegs[0], sh.jpegs[2]) else listOf(sh.jpegs[1], sh.jpegs[0])
         )
@@ -3093,17 +3148,24 @@ class CameraController(
         }
         val upright = rotateBy(merged, sh.rotDeg)
         var lastReported = -1
-        val res = HdrAi.run(ctx, upright, sh.aiIso) { stage, frac ->
-            val step = (frac * 100f).toInt() / 25 * 25
+        val res = HdrAi.run(ctx, upright, sh.aiIso, thermalHot(), 14_000L) { stage, frac ->
+            val step = (frac * 100f).toInt() / 50 * 50
             if (step != lastReported) {
                 lastReported = step
                 handler.post { ui.onMessage("HDR: ${stage.lowercase()} $step%") }
             }
         }
-        res.note?.let { n -> handler.post { ui.onMessage("HDR: $n. Tools > HDR AI models to import them.") } }
-        val uri = saveBitmap(res.bitmap, "${base}_HDR.jpg", sh.quality)
+        res.note?.let { n -> handler.post { ui.onMessage("HDR: $n") } }
+        val baseJpeg = ByteArrayOutputStream().also { res.bitmap.compress(Bitmap.CompressFormat.JPEG, sh.quality, it) }.toByteArray()
         res.bitmap.recycle()
-        handler.post { ui.onMessage("HDR photo saved") }
+        val withMeta = withExif(baseJpeg, metaFor(sh))
+        // Ultra HDR: the highlight-safe frame (upright, same size as the merged picture) gives the gain map
+        val blob = if (sh.aiFactor >= 1.5f) {
+            runCatching { UltraHdr.build(withMeta, uprightJpeg(sh.jpegs[1], sh.rotDeg), sh.aiFactor) }.getOrNull()
+        } else null
+        val uri = saveBytes(blob ?: withMeta, "$base.jpg")
+        val secs = (SystemClock.elapsedRealtime() - t0) / 1000
+        handler.post { ui.onMessage(if (blob != null) "HDR saved as Ultra HDR (${secs} s)" else "HDR saved (${secs} s)") }
         return uri
     }
 
@@ -3156,10 +3218,74 @@ class CameraController(
     }
 
     private fun saveBitmap(bmp: Bitmap, name: String, q: Int): Uri {
+        val meta = currentMeta
+        if (meta != null) {
+            // keep the camera data inside the file: lens, focal length, exposure, ISO, aperture, mode
+            val bytes = ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, q, it) }.toByteArray()
+            return saveBytes(withExif(bytes, meta), name)
+        }
         val uri = newImageUri(name, "image/jpeg")
         ctx.contentResolver.openOutputStream(uri)!!.use { bmp.compress(Bitmap.CompressFormat.JPEG, q, it) }
         finishImageUri(uri)
         return uri
+    }
+
+    /** Camera data written into photos (EXIF). */
+    private class PhotoMeta(
+        val lens: String, val focalMm: Float, val aperture: Float, val iso: Int, val expNs: Long,
+        val mode: String, val frames: Int, val look: String
+    )
+
+    @Volatile private var currentMeta: PhotoMeta? = null
+
+    private fun metaFor(sh: Shot): PhotoMeta {
+        val mode = when {
+            sh.aiHdr -> "HDR (AI merge, Ultra HDR)"
+            sh.fsFrame -> "Focus stack"
+            sh.hdr -> "Ultra HDR 4-frame"
+            sh.jpegs.size > 1 && sh.sceneKind == 2 -> "Astro stack"
+            sh.jpegs.size > 1 -> "Night burst"
+            sh.format == ImageFormat.RAW_SENSOR -> "RAW develop"
+            else -> "Phone JPEG"
+        }
+        return PhotoMeta(sh.metaLens, sh.metaFocal, sh.metaAperture, sh.metaIso, sh.metaExpNs, mode, sh.jpegs.size, sh.metaLook)
+    }
+
+    private fun withExif(jpeg: ByteArray, m: PhotoMeta): ByteArray {
+        var tmp: java.io.File? = null
+        return try {
+            tmp = java.io.File.createTempFile("iris", ".jpg", ctx.cacheDir)
+            tmp.writeBytes(jpeg)
+            val ex = android.media.ExifInterface(tmp.absolutePath)
+            ex.setAttribute(android.media.ExifInterface.TAG_MAKE, Build.MANUFACTURER)
+            ex.setAttribute(android.media.ExifInterface.TAG_MODEL, Build.MODEL)
+            ex.setAttribute(android.media.ExifInterface.TAG_SOFTWARE, "Iris Cam")
+            if (m.lens.isNotEmpty()) ex.setAttribute(android.media.ExifInterface.TAG_LENS_MODEL, m.lens)
+            if (m.expNs > 0L) ex.setAttribute(android.media.ExifInterface.TAG_EXPOSURE_TIME, (m.expNs / 1e9).toString())
+            if (m.iso > 0) ex.setAttribute(android.media.ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, m.iso.toString())
+            if (m.aperture > 0f) ex.setAttribute(android.media.ExifInterface.TAG_F_NUMBER, m.aperture.toString())
+            if (m.focalMm > 0f) ex.setAttribute(android.media.ExifInterface.TAG_FOCAL_LENGTH, "${(m.focalMm * 1000).toInt()}/1000")
+            ex.setAttribute(android.media.ExifInterface.TAG_DATETIME_ORIGINAL, SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date()))
+            ex.setAttribute(android.media.ExifInterface.TAG_ORIENTATION, "1")
+            ex.setAttribute(
+                android.media.ExifInterface.TAG_USER_COMMENT,
+                "Iris Cam | mode=${m.mode} | frames=${m.frames} | zoom=${"%.1f".format(zoom)}x | look=${m.look.ifEmpty { "none" }} | grading=${if (cfg.gradingOn) "on" else "off"}"
+            )
+            ex.saveAttributes()
+            tmp.readBytes()
+        } catch (_: Throwable) {
+            jpeg
+        } finally {
+            tmp?.delete()
+        }
+    }
+
+    private fun thermalHot(): Boolean = try {
+        Build.VERSION.SDK_INT >= 29 &&
+            (ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus >=
+            android.os.PowerManager.THERMAL_STATUS_MODERATE
+    } catch (_: Throwable) {
+        false
     }
 
     /** Sensor details per lens, shown in Phone capabilities while in photo mode. */

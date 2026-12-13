@@ -351,6 +351,93 @@ object AstroStack {
         return out
     }
 
+    /**
+     * Removes light-pollution gradients: the sky background is estimated on a coarse grid (the dark 20% of every cell, so
+     * stars and the Milky Way do not count), smoothed, and the part above the darkest cell is subtracted. Edited in place.
+     */
+    fun flatten(bmp: Bitmap) {
+        val w = bmp.width
+        val h = bmp.height
+        val gx = 24
+        val gy = 18
+        val bg = Array(3) { FloatArray(gx * gy) }
+        val row = IntArray(w)
+        // sample every 6th pixel of every 6th row
+        val cellW = w / gx.toFloat()
+        val cellH = h / gy.toFloat()
+        val cap = ((cellW / 6f).toInt() + 1) * ((cellH / 6f).toInt() + 1) + 4
+        val buf = Array(3) { Array(gx * gy) { IntArray(cap) } }
+        val cnt = IntArray(gx * gy)
+        var y = 0
+        while (y < h) {
+            bmp.getPixels(row, 0, w, 0, y, w, 1)
+            val cy = min(gy - 1, (y / cellH).toInt())
+            var x = 0
+            while (x < w) {
+                val cx = min(gx - 1, (x / cellW).toInt())
+                val ci = cy * gx + cx
+                val n = cnt[ci]
+                if (n < cap) {
+                    val p = row[x]
+                    buf[0][ci][n] = (p shr 16) and 255
+                    buf[1][ci][n] = (p shr 8) and 255
+                    buf[2][ci][n] = p and 255
+                    cnt[ci] = n + 1
+                }
+                x += 6
+            }
+            y += 6
+        }
+        for (ci in 0 until gx * gy) {
+            val n = cnt[ci]
+            for (c in 0 until 3) {
+                if (n == 0) { bg[c][ci] = 0f; continue }
+                java.util.Arrays.sort(buf[c][ci], 0, n)
+                bg[c][ci] = buf[c][ci][(n * 0.2f).toInt().coerceIn(0, n - 1)].toFloat()
+            }
+        }
+        // smooth the grid, then keep the darkest value as the black level
+        val sm = Array(3) { FloatArray(gx * gy) }
+        var floor = 255f
+        for (c in 0 until 3) {
+            for (j in 0 until gy) for (i in 0 until gx) {
+                var s = 0f
+                var k = 0
+                for (dj in -1..1) for (di in -1..1) {
+                    val jj = j + dj
+                    val ii = i + di
+                    if (jj in 0 until gy && ii in 0 until gx) { s += bg[c][jj * gx + ii]; k++ }
+                }
+                sm[c][j * gx + i] = s / k
+            }
+            for (v in sm[c]) if (v < floor) floor = v
+        }
+        for (yy in 0 until h) {
+            bmp.getPixels(row, 0, w, 0, yy, w, 1)
+            val fy = ((yy + 0.5f) / cellH - 0.5f).coerceIn(0f, gy - 1f)
+            val ja = fy.toInt()
+            val jb = min(gy - 1, ja + 1)
+            val wy = fy - ja
+            for (xx in 0 until w) {
+                val fx = ((xx + 0.5f) / cellW - 0.5f).coerceIn(0f, gx - 1f)
+                val ia = fx.toInt()
+                val ib = min(gx - 1, ia + 1)
+                val wx = fx - ia
+                val p = row[xx]
+                var out = 0xFF shl 24
+                for (c in 0 until 3) {
+                    val t = sm[c][ja * gx + ia] + (sm[c][ja * gx + ib] - sm[c][ja * gx + ia]) * wx
+                    val b = sm[c][jb * gx + ia] + (sm[c][jb * gx + ib] - sm[c][jb * gx + ia]) * wx
+                    val local = t + (b - t) * wy
+                    val v = (((p shr (16 - 8 * c)) and 255) - (local - floor) * 0.9f + 0.5f).toInt().coerceIn(0, 255)
+                    out = out or (v shl (16 - 8 * c))
+                }
+                row[xx] = out
+            }
+            bmp.setPixels(row, 0, w, 0, yy, w, 1)
+        }
+    }
+
     /** Star-ish pixels: brightness above a local background, others zero. */
     private fun starMap(y: IntArray, w: Int, h: Int): IntArray {
         val o = IntArray(w * h)
@@ -414,5 +501,94 @@ object AstroStack {
             y += step
         }
         return s
+    }
+}
+
+/**
+ * Night mode merge for hand-held bursts: the frames are aligned to the middle one, then averaged with ghost rejection:
+ * a pixel that differs a lot from the reference (something moved) gets little or no weight, so people and leaves do not
+ * leave ghosts while the noise still drops by about the square root of the frame count.
+ */
+object NightStack {
+    private const val STRIP_ROWS = 128
+
+    fun merge(frames: List<ByteArray>): Bitmap? {
+        val n = frames.size
+        if (n < 2) return null
+        val (fw, fh) = boundsOf(frames[0]).let { it[0] to it[1] }
+        if (fw <= 0 || fh <= 0) return null
+        val sample = sampleFor(fw, fh, 800)
+        var sw = 0
+        var sh = 0
+        val grads = ArrayList<IntArray>(n)
+        for (f in frames) {
+            val t = smallLuma(f, sample) ?: return null
+            if (sw == 0) { sw = t.second; sh = t.third }
+            if (t.second != sw || t.third != sh) return null
+            grads.add(HdrFusion.grad(t.first, sw, sh))
+        }
+        val ref = n / 2
+        val shifts = IntArray(n * 2)
+        for (i in 0 until n) {
+            if (i == ref) continue
+            val s = HdrFusion.align(grads[ref], grads[i], sw, sh)
+            shifts[i * 2] = s[0] * sample
+            shifts[i * 2 + 1] = s[1] * sample
+        }
+        grads.clear()
+        val readers = Array(n) { ShiftedReader(frames[it], fw, fh, shifts[it * 2], shifts[it * 2 + 1]) }
+        val out = Bitmap.createBitmap(fw, fh, Bitmap.Config.ARGB_8888)
+        try {
+            val refPx = IntArray(STRIP_ROWS * fw)
+            val cur = IntArray(STRIP_ROWS * fw)
+            val acc = FloatArray(STRIP_ROWS * fw * 3)
+            val wsum = FloatArray(STRIP_ROWS * fw)
+            val line = IntArray(STRIP_ROWS * fw)
+            var y0 = 0
+            while (y0 < fh) {
+                val rows = min(STRIP_ROWS, fh - y0)
+                val m = rows * fw
+                if (!readers[ref].read(y0, rows, refPx)) return null
+                for (k in 0 until m) {
+                    val p = refPx[k]
+                    acc[k * 3] = ((p shr 16) and 255).toFloat()
+                    acc[k * 3 + 1] = ((p shr 8) and 255).toFloat()
+                    acc[k * 3 + 2] = (p and 255).toFloat()
+                    wsum[k] = 1f
+                }
+                for (i in 0 until n) {
+                    if (i == ref) continue
+                    if (!readers[i].read(y0, rows, cur)) continue
+                    for (k in 0 until m) {
+                        val p = cur[k]
+                        val r = (p shr 16) and 255
+                        val g = (p shr 8) and 255
+                        val b = p and 255
+                        val q = refPx[k]
+                        val d = (Math.abs(r - ((q shr 16) and 255)) + Math.abs(g - ((q shr 8) and 255)) + Math.abs(b - (q and 255))) / 3
+                        // full weight for noise-sized differences, fading to none for real changes (movement)
+                        val wgt = if (d <= 14) 1f else if (d >= 48) 0f else (48 - d) / 34f
+                        if (wgt > 0f) {
+                            acc[k * 3] += r * wgt
+                            acc[k * 3 + 1] += g * wgt
+                            acc[k * 3 + 2] += b * wgt
+                            wsum[k] += wgt
+                        }
+                    }
+                }
+                for (k in 0 until m) {
+                    val inv = 1f / wsum[k]
+                    line[k] = (0xFF shl 24) or
+                        ((acc[k * 3] * inv + 0.5f).toInt().coerceIn(0, 255) shl 16) or
+                        ((acc[k * 3 + 1] * inv + 0.5f).toInt().coerceIn(0, 255) shl 8) or
+                        (acc[k * 3 + 2] * inv + 0.5f).toInt().coerceIn(0, 255)
+                }
+                out.setPixels(line, 0, fw, 0, y0, fw, rows)
+                y0 += rows
+            }
+        } finally {
+            readers.forEach { it.close() }
+        }
+        return out
     }
 }

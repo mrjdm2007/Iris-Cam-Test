@@ -340,7 +340,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
         cfg = store.load("last") ?: Config()
         // Iris Cam always opens in photo mode (unless another app asked for the video camera)
         cfg.mode = if (intent?.action == "android.media.action.VIDEO_CAMERA") 0 else 1
-        cfg.hdrMode = false
         Perf.auto = cfg.perfAuto
         Perf.manualLevel = cfg.perfLevel
         if (pendingQ14Exit) {
@@ -1338,11 +1337,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
             isClickable = false
             isFocusable = false
         }
-        diagView = overlayText(10f).apply { visibility = View.GONE }
+        diagView = overlayText(8f).apply { visibility = View.GONE }
         drag("diag", diagView, dp(330), WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, dp(70), 0, 0)
         focusDistView = overlayText(13f).apply { visibility = View.GONE; gravity = Gravity.CENTER }
         drag("focusDist", focusDistView, dp(80), WRAP, Gravity.TOP or Gravity.END, 0, dp(110), dp(90), 0)
-        sceneView = overlayText(11f)
+        sceneView = overlayText(9f)
         drag("sceneTags", sceneView, dp(300), WRAP, Gravity.TOP or Gravity.START, dp(150), dp(150), 0, 0)
         dropView = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -2102,16 +2101,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
      * own natural size and is centred on that rectangle. Layouts you move yourself are saved and win.
      */
     private fun defaultTargets(portrait: Boolean): Map<String, IntArray> = if (portrait) mapOf(
-        "diag" to intArrayOf(300, 590, 985, 690),
-        "focusDist" to intArrayOf(737, 575, 948, 640),
-        "waveform" to intArrayOf(40, 680, 340, 780),
-        "sceneTags" to intArrayOf(40, 790, 760, 850),
+        "diag" to intArrayOf(35, 930, 985, 990),
+        "focusDist" to intArrayOf(737, 575, 948, 635),
+        "waveform" to intArrayOf(340, 735, 600, 805),
+        "sceneTags" to intArrayOf(35, 870, 760, 920),
         "toolPortrait" to intArrayOf(17, 1510, 203, 1604),
         "tool2x" to intArrayOf(17, 1618, 203, 1712),
         "toolLut" to intArrayOf(17, 1727, 203, 1821),
         "toolTorch" to intArrayOf(17, 1836, 203, 1934),
         "toolTimer" to intArrayOf(17, 1944, 203, 2038),
-        "histogram" to intArrayOf(40, 590, 270, 660),
+        "histogram" to intArrayOf(35, 735, 265, 805),
         "focusSlider" to intArrayOf(992, 509, 1142, 1900),
         "focusTools" to intArrayOf(737, 470, 948, 566),
         "readouts" to intArrayOf(30, 452, 655, 560),
@@ -2122,16 +2121,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
         "thumb" to intArrayOf(898, 2357, 1040, 2497),
         "mode" to intArrayOf(766, 2001, 895, 2130)
     ) else mapOf(
-        "diag" to intArrayOf(680, 150, 1560, 215),
+        "diag" to intArrayOf(700, 150, 1700, 210),
         "focusDist" to intArrayOf(2159, 270, 2370, 335),
-        "waveform" to intArrayOf(610, 168, 910, 258),
-        "sceneTags" to intArrayOf(360, 250, 1100, 305),
+        "waveform" to intArrayOf(700, 180, 900, 250),
+        "sceneTags" to intArrayOf(360, 300, 1100, 350),
         "toolPortrait" to intArrayOf(137, 157, 325, 254),
         "tool2x" to intArrayOf(137, 271, 325, 368),
         "toolLut" to intArrayOf(137, 385, 325, 482),
         "toolTorch" to intArrayOf(137, 499, 325, 597),
         "toolTimer" to intArrayOf(137, 613, 325, 710),
-        "histogram" to intArrayOf(360, 168, 590, 238),
+        "histogram" to intArrayOf(360, 180, 590, 250),
         "focusSlider" to intArrayOf(2398, 157, 2548, 1117),
         "focusTools" to intArrayOf(2159, 165, 2370, 262),
         "readouts" to intArrayOf(797, 1013, 1397, 1121),
@@ -2158,7 +2157,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val sy = dm.heightPixels / refH
         // The readouts panel is shrunk so it never reaches the AF button.
         f.setPanelSizePercent(if (f.key == "readouts") 34 else 50)
-        if (f.key == "readouts" || f.key == "zoomPanel" || f.key == "exposurePanel") {
+        if (f.key == "readouts" || f.key == "zoomPanel" || f.key == "exposurePanel" || f.key == "sceneTags" || f.key == "diag") {
             // These panels change width with the mode (photo readouts are wider): keep their left/top edge
             // where the reference puts it so they only grow to the right. In photo mode the readouts sit
             // below the AF button instead of on top of it.
@@ -2600,8 +2599,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun showHdrModelsDialog() {
         val naf = HdrAi.hasNafnet(this)
         val dce = HdrAi.hasZeroDce(this)
-        val msg = "HDR mode (third mode on the camera button) takes 0 EV + -2 EV frames, fuses them, denoises with NAFNet " +
-            "(ISO 200 and above, 256x256 tiles) and lifts shadows with Zero-DCE (512x512 gain map).\n\n" +
+        val msg = "HDR (FORMAT > Capture mode > HDR) takes 2-3 frames, fuses them, denoises on a reduced copy with NAFNet " +
+            "(ISO 200 and above, ~20 tiles) and lifts shadows with Zero-DCE (512x512 gain map). It saves an Ultra HDR JPEG.\n\n" +
             "${HdrAi.NAFNET_FILE}: ${if (naf) "installed" else "missing"}\n" +
             "${HdrAi.ZERODCE_FILE}: ${if (dce) "installed" else "missing"}\n\n" +
             "Import the downloaded .tflite files here (select both at once). Without a model that stage is skipped."
@@ -3092,13 +3091,15 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun photoItems(): List<Pair<String, () -> Unit>> {
         val sz = runCatching { cam.captureSize() }.getOrNull()
         val mp = if (sz != null) "%.1f MP".format(sz.width * sz.height / 1e6) else "?"
-        val mode = when (cam.effMode()) {
-            2 -> "Ultra HDR (4-frame bracket)"
-            1 -> "RAW develop"
-            else -> if (cfg.photoFormat == 3 && cam.ultraHdrAvailable && cfg.filterId == 0 && !cfg.flat) {
-                "Ultra HDR (native JPEG_R)"
-            } else {
-                "Phone JPEG"
+        val mode = when {
+            cfg.hdrMode -> "HDR (AI, Ultra HDR)"
+            cam.effMode() == 2 -> "Ultra HDR (4-frame bracket)"
+            cam.effMode() == 1 -> "RAW develop"
+            else -> "Phone JPEG"
+        }.let { base ->
+            if (base != "Phone JPEG") base else when {
+                cfg.photoFormat == 3 && cam.ultraHdrAvailable && cfg.filterId == 0 && !cfg.flat -> "Ultra HDR (native JPEG_R)"
+                else -> base
             }
         }
         val lens = runCatching { cam.cameraLabel(cfg.cameraId) }.getOrDefault("?")
@@ -3106,7 +3107,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             "Photo size: $mp" to { pickPhotoRes() },
             "Capture mode: $mode" to { pickCaptureMode() },
             "JPEG quality: ${cfg.photoQuality}" to { pickQuality() },
-            "Scene: ${arrayOf("Normal", "Night (1 s, ISO 1000)", "Astro (5 min, ISO 100)")[cfg.scene.coerceIn(0, 2)]}" to { pickScene() },
+            "Scene: ${arrayOf("Normal", "Night (hand-held burst)", "Astro (star-aligned stack)")[cfg.scene.coerceIn(0, 2)]}" to { pickScene() },
             "Lens: $lens" to { pickLens() }
         )
     }
@@ -3268,13 +3269,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
             if (photo) CameraModeIconDrawable(this, true) else CameraModeIconDrawable(this, false),
             null
         )
-        if (photo && cfg.hdrMode) {
-            // third mode: dedicated HDR
-            modeChip.text = "HDR"
-            modeChip.textSize = 15f
-            modeChip.contentDescription = "HDR mode. Tap for video mode"
-            modeChip.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, null, null)
-        }
         setActive(modeChip, false)
         val pullVis = if (photo || !dollyOn) View.GONE else View.VISIBLE
         if (::rackPanel.isInitialized) rackPanel.visibility = pullVis
@@ -3580,16 +3574,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun switchMode() {
         if (!idle()) return
         cancelCountdown()
-        // VIDEO -> PHOTO -> HDR -> VIDEO (HDR needs manual sensor control; lenses without it skip HDR)
-        if (cfg.mode == 0) {
-            cfg.mode = 1
-            cfg.hdrMode = false
-        } else if (!cfg.hdrMode && cam.hdrModeAvailable) {
-            cfg.hdrMode = true
-        } else {
-            cfg.mode = 0
-            cfg.hdrMode = false
-        }
+        cfg.mode = 1 - cfg.mode
         store.save("last", cfg)
         updateOrientationMode()
         updateAudioTap()
@@ -3659,11 +3644,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
             "Scene",
             listOf(
                 "Normal",
-                "Night \u2014 1 s, ISO 1000 (use a tripod)",
-                "Astro \u2014 5 min, ISO 100 (tripod, stars will trail slightly)"
+                "Night \u2014 hand-held burst: 8 aligned frames merged, shadows lifted",
+                "Astro \u2014 12 x 10 s frames, aligned on the stars, hot pixels and satellites removed (tripod)"
             )
         ) {
             cfg.scene = arrayOf(0, 1, 2)[it]
+            if (cfg.scene != 0) cfg.hdrMode = false
             streamChanged()
         }
     }
@@ -3674,11 +3660,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
             add("Phone JPEG (+ lens colour trim)" to 0)
             add("RAW develop — true colour (lenses with RAW)" to 1)
             add("Ultra HDR — 4-frame bracket (needs manual exposure on the lens)" to 2)
+            if (cam.hdrModeAvailable) add("HDR — AI merge, shadow recovery, cleaner highlights (saved as Ultra HDR)" to 4)
             if (cam.ultraHdrAvailable) add("Ultra HDR — native JPEG_R with HDR gain map" to 3)
         }
         choose("Capture mode", modes.map { it.first }) {
-            cfg.photoFormat = modes[it].second
-            if (cfg.photoFormat == 2 || cfg.photoFormat == 3) cfg.scene = 0
+            val pick = modes[it].second
+            cfg.hdrMode = pick == 4
+            cfg.photoFormat = if (pick == 4) 0 else pick
+            if (cfg.photoFormat == 2 || cfg.photoFormat == 3 || cfg.hdrMode) cfg.scene = 0
             cfg.photoW = 0
             cfg.photoH = 0
             streamChanged()
@@ -5256,7 +5245,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         refreshUi()
     }
 
-    override fun onPhotoCaptured() {
+    /** The blink happens once per frame the camera exposes: an HDR bracket of 3 shows 3 blinks, a 5-frame stack 5. */
+    override fun onShutter() {
         if (!::previewBlink.isInitialized || cfg.mode != 1) return
         previewBlink.animate().cancel()
         previewBlink.visibility = View.VISIBLE
@@ -5267,6 +5257,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             .withEndAction { previewBlink.visibility = View.GONE }
             .start()
     }
+
+    override fun onPhotoCaptured() {}
 
     override fun onPhotoSaved(uri: Uri?) {
         loadLatestClip()

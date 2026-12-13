@@ -108,7 +108,7 @@ data class Config(
     var fastMovingObjects: Boolean = false, // short-exposure photo mode; main lens only
     var photoLook: Int = 0,          // 0 natural, 1 golden hour, 2 dream glow
     var photoNr: Int = 1,            // photo noise reduction: 0 minimal, 1 standard, 2 high
-    var edgeLevel: Int = 1,          // video edge enhancement: 0 off, 1 standard (camera default), 2 high
+    var edgeLevel: Int = 0,          // video edge enhancement: 0 off, 1 standard (camera default), 2 high
     var photoEdgeLevel: Int = 1,     // photo edge enhancement: 0 off, 1 standard (camera default), 2 high
     var sensorOutput: Boolean = false, // image menu: no processing (sensor output); portrait and bokeh stay on
     var highlightMeter: Boolean = false, // highlight-weighted metering: exposure follows how much of the picture clips
@@ -134,7 +134,7 @@ data class Config(
     var perfLevel: Int = 60,         // manual performance level 0..100
     var waveformOn: Boolean = false, // small RGB waveform
     var hdrMode: Boolean = false,    // dedicated HDR mode (photo pipeline): 0 EV + -2 EV bracket, NAFNet denoise, Zero-DCE
-    var ver: Int = 19
+    var ver: Int = 20
 ) {
     fun copyFrom(o: Config) {
         cameraId = o.cameraId
@@ -457,7 +457,8 @@ data class Config(
                 photoNr = o.optInt("photoNr", if (o.optBoolean("photoNrOff", false)) 0 else d.photoNr),
                 // v19: video edge enhancement "Off" was the old default and made footage softer than the camera's
                 // own pipeline; move untouched "Off" to the camera default (Standard).
-                edgeLevel = o.optInt("edgeLevel", 1).coerceIn(0, 2).let { if (oldVersion < 19 && it == 0) 1 else it },
+                // v20: video edge enhancement stays off (the app does not sharpen the picture behind your back)
+                edgeLevel = o.optInt("edgeLevel", 0).coerceIn(0, 2).let { if (oldVersion < 20) 0 else it },
                 photoEdgeLevel = o.optInt("photoEdgeLevel", d.photoEdgeLevel).coerceIn(0, 2),
                 sensorOutput = o.optBoolean("sensorOutput", d.sensorOutput),
                 highlightMeter = o.optBoolean("highlightMeter", d.highlightMeter),
@@ -484,7 +485,7 @@ data class Config(
                 perfAuto = o.optBoolean("perfAuto", true),
                 perfLevel = o.optInt("perfLevel", 60).coerceIn(0, 100),
                 waveformOn = o.optBoolean("waveformOn", false),
-                ver = maxOf(19, o.optInt("ver", d.ver)) // stamp the current schema so one-time migrations do not repeat
+                ver = maxOf(20, o.optInt("ver", d.ver)) // stamp the current schema so one-time migrations do not repeat
             )
         }
     }
