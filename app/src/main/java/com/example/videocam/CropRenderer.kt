@@ -119,18 +119,6 @@ class CropRenderer(
     @Volatile
     var forcePeakMask = false
 
-    /** Lens-breathing compensation: sampling window scale about the centre (1 = off, below 1 magnifies a little). */
-    @Volatile
-    var breathScale = 1f
-    private val breathM = FloatArray(16)
-    private val breathT = FloatArray(16)
-
-    /** Frames handed to the encoder and a smoothed time per frame on the render thread (diagnostics). */
-    @Volatile
-    var framesOut = 0L
-    @Volatile
-    var drawMsEma = 0f
-
     /** False while the wanted blur is 0%: no segmentation is run (saves GPU/CPU). */
     @Volatile
     var segAllowed = true
@@ -177,9 +165,6 @@ class CropRenderer(
     /** Update per-physical-lens grading without rebuilding an active recording session. */
     fun updateColorGrade(matrix: FloatArray, contrast: Float) {
         if (released) return
-        // nothing changed: no copy and no post to the render thread
-        val cur = activeFilterMatrix
-        if (cur != null && cur.contentEquals(matrix) && activeContrastStrength == contrast.coerceIn(0f, 1f)) return
         val copy = matrix.copyOf()
         handler.post {
             if (!released) {
@@ -315,7 +300,7 @@ class CropRenderer(
             // Half-resolution blurred copy of the camera frame: the blur is computed once per frame here and the
             // main pass only does one lookup, instead of a 12-tap blur on every full-size background pixel.
             // half resolution up to 1440p, quarter resolution for bigger sources (keeps the pre-pass about 1 MP)
-            val blurDiv = if (srcH >= 1600) 4 else if (srcH >= 1300) 3 else 2
+            val blurDiv = if (srcH >= 1600) 4 else 2
             blurW = maxOf(2, (srcW / blurDiv) / 2 * 2)
             blurH = maxOf(2, (srcH / blurDiv) / 2 * 2)
             val bf = IntArray(1)
@@ -357,7 +342,7 @@ class CropRenderer(
             blurVerts = ByteBuffer.allocateDirect(bq.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
             blurVerts.put(bq).position(0)
             if (status == GLES20.GL_FRAMEBUFFER_COMPLETE && blurStatus == GLES20.GL_FRAMEBUFFER_COMPLETE) {
-                segmenter = PortraitVideoSegmenter(portraitSubject, Perf.segWorkers()) { vals, w, h, tag ->
+                segmenter = PortraitVideoSegmenter(portraitSubject, 3) { vals, w, h, tag ->
                     val rect = (tag as? FloatArray) ?: floatArrayOf(0f, 0f, 1f, 1f)
                     val out = composite(vals, w, h, rect)
                     maskSink?.invoke(out, gridN, gridN)
@@ -521,7 +506,6 @@ class CropRenderer(
             if (!EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)) {
                 throw IllegalStateException("EGL could not activate the encoder surface")
             }
-            val drawT0 = System.nanoTime()
             t.updateTexImage()
             // In standby the renderer only keeps running when the portrait cut-out is needed for the peaking preview.
             if (!active && !(segmenter != null && segmentWhen())) return
@@ -530,16 +514,6 @@ class CropRenderer(
             val rotated = Math.abs(tm[1]) > 0.5f
             upW = if (rotated) srcH else srcW
             upH = if (rotated) srcW else srcH
-            val bs = breathScale
-            if (bs < 0.9995f && bs > 0.5f) {
-                // shrink the sampled window about the picture centre (magnify) so a focus pull does not change the framing
-                android.opengl.Matrix.setIdentityM(breathM, 0)
-                android.opengl.Matrix.translateM(breathM, 0, 0.5f, 0.5f, 0f)
-                android.opengl.Matrix.scaleM(breathM, 0, bs, bs, 1f)
-                android.opengl.Matrix.translateM(breathM, 0, -0.5f, -0.5f, 0f)
-                android.opengl.Matrix.multiplyMM(breathT, 0, tm, 0, breathM, 0)
-                System.arraycopy(breathT, 0, tm, 0, 16)
-            }
             if (segmenter != null && portraitStrength > 0.01f) blurPass()
             GLES20.glViewport(0, 0, outW, outH)
             GLES20.glClearColor(0f, 0f, 0f, 1f)
@@ -618,8 +592,6 @@ class CropRenderer(
             if (!EGL14.eglSwapBuffers(display, eglSurface)) {
                 throw IllegalStateException("EGL could not submit a frame to the video encoder")
             }
-            framesOut++
-            drawMsEma = drawMsEma * 0.9f + ((System.nanoTime() - drawT0) / 1_000_000f) * 0.1f
         } catch (t: Throwable) {
             // Don't silently create a black/frozen clip if portrait rotation or EGL rendering fails.
             if (!renderErrorReported) {

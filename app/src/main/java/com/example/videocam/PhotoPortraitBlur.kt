@@ -18,34 +18,32 @@ object PhotoPortraitBlur {
         SubjectSegmentation.getClient(SubjectSegmenterOptions.Builder().enableForegroundConfidenceMask().build())
     }
 
-    /**
-     * [percent] is the exact blur amount (0..200; up to 100 is the established blur, 100-200 keeps adding blur);
-     * the caller already decided it (Smart distance-based or Manual). With [cachedMask] (a person mask of
-     * [mw] x [mh] taken from the preview in standby) no segmentation is run on the photo at all.
-     */
-    fun apply(
-        source: Bitmap, percent: Int, detectedFaceCount: Int = 0,
-        cachedMask: FloatArray? = null, mw: Int = 0, mh: Int = 0
-    ): Bitmap? {
+    fun apply(source: Bitmap, percent: Int, detectedFaceCount: Int = 0): Bitmap? {
+        val manual = percent.coerceIn(0, 200) != 40
         if (source.width < 2 || source.height < 2) return source.copy(Bitmap.Config.ARGB_8888, true)
-        val amount = percent.coerceIn(0, 200)
-        if (amount == 0) return source.copy(Bitmap.Config.ARGB_8888, true)
-        val useCache = cachedMask != null && mw > 1 && mh > 1 && cachedMask.size >= mw * mh
+        if (manual && percent.coerceIn(0, 200) == 0) return source.copy(Bitmap.Config.ARGB_8888, true)
+        if (!manual && detectedFaceCount <= 0) return source.copy(Bitmap.Config.ARGB_8888, true)
         val scale = min(1f, 1024f / max(source.width, source.height))
-        val sw = if (useCache) mw else max(1, (source.width * scale).roundToInt())
-        val sh = if (useCache) mh else max(1, (source.height * scale).roundToInt())
-        val small = if (useCache || (sw == source.width && sh == source.height)) source else Bitmap.createScaledBitmap(source, sw, sh, true)
+        val sw = max(1, (source.width * scale).roundToInt())
+        val sh = max(1, (source.height * scale).roundToInt())
+        val small = if (sw == source.width && sh == source.height) source else Bitmap.createScaledBitmap(source, sw, sh, true)
         try {
+            val result = Tasks.await(segmenter.process(InputImage.fromBitmap(small, 0)), 60, TimeUnit.SECONDS)
+            val buf = result.foregroundConfidenceMask?.duplicate() ?: return null
             val mask = FloatArray(sw * sh)
-            if (useCache) {
-                System.arraycopy(cachedMask!!, 0, mask, 0, mask.size)
-            } else {
-                val result = Tasks.await(segmenter.process(InputImage.fromBitmap(small, 0)), 60, TimeUnit.SECONDS)
-                val buf = result.foregroundConfidenceMask?.duplicate() ?: return null
-                if (buf.remaining() < mask.size) return null
-                buf.get(mask)
-            }
+            if (buf.remaining() < mask.size) return null
+            buf.get(mask)
             val foregroundRatio = mask.count { it >= 0.5f }.toFloat() / mask.size.coerceAtLeast(1)
+            // Slider position 40% means Auto. A single face with a small foreground
+            // footprint is treated as a person in a wide landscape composition.
+            // The slider runs to 200%: up to 100% is the established blur, 100-200% keeps adding blur.
+            val amount = if (manual) percent.coerceIn(0, 200) else when {
+                detectedFaceCount >= 2 -> 35
+                detectedFaceCount == 1 && foregroundRatio < 0.20f -> 40
+                detectedFaceCount == 1 -> 80
+                else -> 0
+            }
+            if (amount == 0) return source.copy(Bitmap.Config.ARGB_8888, true)
 
             // Prefer a full-resolution GPU blur; retain the original CPU resize fallback.
             val downsample = (100 - (amount * 0.72f)).roundToInt().coerceIn(6, 100)
