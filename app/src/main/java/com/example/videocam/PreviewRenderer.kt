@@ -48,6 +48,9 @@ class PreviewGrade {
     /** Share of the picture at (or very near) white, measured on the camera frame; -1 = not measured. */
     @Volatile var clipFraction: Float = -1f
 
+    /** Average brightness (0..1, display-referred) of the camera frame; -1 = not measured. Used by gentle auto exposure. */
+    @Volatile var meanLuma: Float = -1f
+
     /** Saturation multiplier for the preview (video saturation setting). */
     @Volatile var saturation: Float = 1f
 
@@ -473,8 +476,9 @@ class PreviewRenderer(
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             if (statsOk && grade.wantClipStats) {
                 if (++frameCount % 8 == 0) clipStats()
-            } else if (grade.clipFraction >= 0f) {
+            } else if (grade.clipFraction >= 0f || grade.meanLuma >= 0f) {
                 grade.clipFraction = -1f
+                grade.meanLuma = -1f
             }
             EGL14.eglSwapBuffers(display, eglSurface)
         } catch (_: Throwable) {
@@ -496,13 +500,16 @@ class PreviewRenderer(
             statsBuf.clear()
             GLES20.glReadPixels(0, 0, 64, 36, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, statsBuf)
             var clipped = 0
+            var lumaSum = 0
             for (i in 0 until 64 * 36) {
                 val r = statsBuf.get(i * 4).toInt() and 0xFF
                 val g = statsBuf.get(i * 4 + 1).toInt() and 0xFF
                 val b = statsBuf.get(i * 4 + 2).toInt() and 0xFF
                 if (maxOf(r, maxOf(g, b)) >= 250) clipped++
+                lumaSum += (r * 54 + g * 183 + b * 19) shr 8
             }
             grade.clipFraction = clipped / (64f * 36f)
+            grade.meanLuma = lumaSum / (64f * 36f * 255f)
         } catch (_: Throwable) {
         } finally {
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)

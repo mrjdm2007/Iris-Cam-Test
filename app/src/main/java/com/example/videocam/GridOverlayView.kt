@@ -134,43 +134,67 @@ class GridOverlayView(ctx: Context) : View(ctx) {
         }
     }
 
-    /** Fibonacci squares in a golden rectangle with the spiral running through them. */
+    /**
+     * Fibonacci grid: the visible frame is cut again and again at the golden ratio (0.618) and a quarter arc runs
+     * through each cut piece, so the spiral fits every aspect ratio (16:9, 2.39:1, 4:3 ...) instead of needing a
+     * golden rectangle. Only in horizontal (landscape) mode; vertical mode shows no Fibonacci grid.
+     */
     private fun drawFibonacci(c: Canvas, w: Float, h: Float) {
-        val phi = PHI.toFloat()
-        val gw = min(w, h * phi)
-        val gh = gw / phi
-        var l = (w - gw) / 2f
-        var t = (h - gh) / 2f
-        var r = l + gw
-        var b = t + gh
+        if (h > w) return
+        // visible frame: the full view, or the cinematic-ratio window inside it
+        var fl = 0f
+        var ft = 0f
+        var fr = w
+        var fb = h
+        val ar = Ratios.VALUES.getOrElse(ratio) { 0f }
+        if (ar > 0f) {
+            if (ar > w / h) {
+                val vh = w / ar
+                ft = (h - vh) / 2f; fb = ft + vh
+            } else {
+                val vw = h * ar
+                fl = (w - vw) / 2f; fr = fl + vw
+            }
+        }
+        val k = 0.618034f
+        var l = fl
+        var t = ft
+        var r = fr
+        var b = fb
         val path = Path()
         c.save()
-        c.scale(if ((flip and 1) != 0) -1f else 1f, if ((flip and 2) != 0) -1f else 1f, w / 2f, h / 2f)
+        c.scale(if ((flip and 1) != 0) -1f else 1f, if ((flip and 2) != 0) -1f else 1f, (fl + fr) / 2f, (ft + fb) / 2f)
+        c.drawRect(l, t, r, b, lineShadow)
+        c.drawRect(l, t, r, b, line)
         for (i in 0 until 9) {
             when (i % 4) {
                 0 -> {
-                    val s = b - t
-                    box(c, l, t, l + s, b)
-                    path.arcTo(RectF(l, b - s, l + 2 * s, b + s), 180f, 90f, i == 0)
-                    l += s
+                    val pw = (r - l) * k
+                    val ph = b - t
+                    seg(c, l + pw, t, l + pw, b)
+                    path.arcTo(RectF(l, b - ph, l + 2 * pw, b + ph), 180f, 90f, i == 0)
+                    l += pw
                 }
                 1 -> {
-                    val s = r - l
-                    box(c, l, t, r, t + s)
-                    path.arcTo(RectF(l - s, t, l + s, t + 2 * s), 270f, 90f, false)
-                    t += s
+                    val pw = r - l
+                    val ph = (b - t) * k
+                    seg(c, l, t + ph, r, t + ph)
+                    path.arcTo(RectF(l - pw, t, l + pw, t + 2 * ph), 270f, 90f, false)
+                    t += ph
                 }
                 2 -> {
-                    val s = b - t
-                    box(c, r - s, t, r, b)
-                    path.arcTo(RectF(r - 2 * s, t - s, r, t + s), 0f, 90f, false)
-                    r -= s
+                    val pw = (r - l) * k
+                    val ph = b - t
+                    seg(c, r - pw, t, r - pw, b)
+                    path.arcTo(RectF(r - 2 * pw, t - ph, r, t + ph), 0f, 90f, false)
+                    r -= pw
                 }
                 else -> {
-                    val s = r - l
-                    box(c, l, b - s, r, b)
-                    path.arcTo(RectF(r - s, b - 2 * s, r + s, b), 90f, 90f, false)
-                    b -= s
+                    val pw = r - l
+                    val ph = (b - t) * k
+                    seg(c, l, b - ph, r, b - ph)
+                    path.arcTo(RectF(r - pw, b - 2 * ph, r + pw, b), 90f, 90f, false)
+                    b -= ph
                 }
             }
         }

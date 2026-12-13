@@ -36,7 +36,7 @@ object SettingsGuide {
         Entry("Zoom", "Zoom presets", "Quickly selects common zoom ratios when those values are within the active camera's supported range."),
         Entry("Zoom", "Rack A/B", "Stores two zoom positions and smoothly moves between them over the selected duration. The shared rack selector determines whether A/B marks apply to Zoom or Exposure."),
         Entry("Zoom", "Shared rack indicator", "The small dot beside ZOOM or EXPOSURE identifies which slider currently owns the shared A/B rack controls. Select the corresponding slider to change the target."),
-        Entry("Zoom", "Dolly Zoom", "Links the zoom rack with the focus rack so zoom and focus move together. Set both A/B pairs before running the linked move. The result depends on the scene and lens."),
+        Entry("Zoom", "Dolly zoom box", "TOOLS > Dolly zoom box puts a small A / B / run box on the video screen. Set zoom A and B, then run the move. Focus stays on autofocus."),
         Entry("Image", "Image format", "Chooses among photo output formats supported by the active camera and processing path. Some multi-frame or filter combinations require standard JPEG instead of native Ultra HDR."),
         Entry("Image", "RAW / DNG", "When available, saves sensor data with less in-camera rendering for later development. RAW files are larger and may look flat until processed."),
         Entry("Image", "Native Ultra HDR", "Uses the camera's JPEG_R output when supported. It can preserve a camera-generated HDR gain map for compatible viewers and displays. Rendering depends on Android, the viewer and display settings."),

@@ -123,7 +123,8 @@ data class Config(
     var lensKeys: Boolean = false,   // show the 0.5x / 1x / 2.7x shortcut buttons
     var haptics: Boolean = true,     // subtle shutter and manual slider feedback
     var gentleExposure: Boolean = false, // video: exposure changes ramp over 3 seconds instead of jumping
-    var ver: Int = 19
+    var portraitSmart: Boolean = true,   // portrait blur: true = Smart blur (distance based algorithm), false = Manual (fixed amount)
+    var ver: Int = 20
 ) {
     fun copyFrom(o: Config) {
         cameraId = o.cameraId
@@ -207,6 +208,7 @@ data class Config(
         lensKeys = o.lensKeys
         haptics = o.haptics
         gentleExposure = o.gentleExposure
+        portraitSmart = o.portraitSmart
         ver = o.ver
     }
 
@@ -292,6 +294,7 @@ data class Config(
         .put("lensKeys", lensKeys)
         .put("haptics", haptics)
         .put("gentleExposure", gentleExposure)
+        .put("portraitSmart", portraitSmart)
         .put("ver", ver)
         .toString()
 
@@ -440,7 +443,8 @@ data class Config(
                 lensKeys = o.optBoolean("lensKeys", d.lensKeys),
                 haptics = o.optBoolean("haptics", d.haptics),
                 gentleExposure = o.optBoolean("gentleExposure", d.gentleExposure),
-                ver = maxOf(19, o.optInt("ver", d.ver)) // stamp the current schema so one-time migrations do not repeat
+                portraitSmart = o.optBoolean("portraitSmart", d.portraitSmart),
+                ver = maxOf(20, o.optInt("ver", d.ver)) // stamp the current schema so one-time migrations do not repeat
             )
         }
     }

@@ -107,6 +107,10 @@ class CropRenderer(
     private val compLock = Any()
     private var passIndex = 0
 
+    /** Blur radius amount 0..1 (0.12 = the Smart maximum). Manual portrait blur changes it live. */
+    @Volatile
+    var blurAmount = portraitBlur
+
     /** Portrait video strength 0..1 (the controller eases it in over 3 s when a face appears). */
     @Volatile
     var portraitStrength = 0f
@@ -608,9 +612,10 @@ class CropRenderer(
             GLES20.glViewport(0, 0, blurW, blurH)
             GLES20.glUseProgram(blurProgram)
             GLES20.glUniform2f(bTexel, 1f / srcW.coerceAtLeast(1), 1f / srcH.coerceAtLeast(1))
-            GLES20.glUniform1f(bRad, (1f + 12f * portraitBlur.coerceIn(0f, 1f)) * (srcH / 1080f))
+            val amt = blurAmount.coerceIn(0f, 1f)
+            GLES20.glUniform1f(bRad, (1f + 12f * amt) * (srcH / 1080f))
             // A light blur needs fewer taps: 6 up to 25%, 8 up to 50%, 12 above (less GPU work at low settings).
-            GLES20.glUniform1f(bTaps, if (portraitBlur <= 0.25f) 6f else if (portraitBlur <= 0.5f) 8f else 12f)
+            GLES20.glUniform1f(bTaps, if (amt <= 0.25f) 6f else if (amt <= 0.5f) 8f else 12f)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
             blurVerts.position(0)

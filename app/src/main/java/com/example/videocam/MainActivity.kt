@@ -68,6 +68,8 @@ import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.ArrayAdapter
 import android.widget.CheckBox
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -129,6 +131,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private var lastEyeErrorMs = -60_000L
     private var eyeFaceStreak = 0
     private lateinit var tPortrait: TextView
+    private lateinit var tLut: TextView
+    /** LUT preview button (video only): the preview shows the look only while this is on. Recording always has the look. */
+    private var lutPreviewOn = false
+    private val cutoutSeg by lazy { StandbyCutout() }
+    private var cutoutFaceMs = 0L
+    private var previewFrameNo = 0L
     private lateinit var histView: HistogramView
     private var histBmp: Bitmap? = null
     private val histPx = IntArray(64 * 36)
@@ -327,6 +335,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             if (ui14.contains("q14_w")) restoreQ14VideoConfig(ui14)
             ui14.edit().putBoolean("q14_active", false).apply()
         }
+        if (getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("master_active", false)) restoreMasterCfg() // zoom is not kept across launches
         // Retire looks that are no longer part of the deliberately limited Inspired/Cinematic menus.
         if (cfg.filterId !in setOf(0, 2, 3, 4, 5, 6, 7, 8, 9, 27, 28, 29, 31, 32, 33, 34, 35)) {
             cfg.filterId = 0
@@ -406,7 +415,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             refreshUi()
         }
         zoomSlider.onInteraction = { }
-        expSlider.onInteraction = { setRackTarget(1) }
+        expSlider.onInteraction = { }
         zoomSlider.onChange = { z ->
             cam.cancelZoomPull()
             cam.setZoom(z)
@@ -449,11 +458,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
             if (s != null) sm.registerListener(gravityListener, s, SensorManager.SENSOR_DELAY_NORMAL)
         }
         ui.post(ticker)
+        cam.onPreviewFrame = { if (++previewFrameNo % 15L == 0L) sampleCutout() } // every 15th preview frame
     }
 
     override fun onPause() {
         runCatching { (getSystemService(SENSOR_SERVICE) as SensorManager).unregisterListener(gravityListener) }
         ui.removeCallbacks(ticker)
+        cam.onPreviewFrame = null
+        CutoutCache.standby = null
         cancelCountdown()
         cancelExpPull()
         oriListener.disable()
@@ -618,7 +630,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    private fun strip(label: TextView, vararg views: View): LinearLayout {
+    private fun strip(label: TextView?, vararg views: View): LinearLayout {
         val s = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -626,7 +638,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             elevation = dp(3).toFloat()
             setPadding(dp(8), dp(5), dp(8), dp(5))
         }
-        s.addView(label, LinearLayout.LayoutParams(dp(74), WRAP))
+        if (label != null) s.addView(label, LinearLayout.LayoutParams(dp(74), WRAP))
         views.forEach { v ->
             val params = if (v is ZoomSlider) LinearLayout.LayoutParams(dp(if (isPortrait()) 210 else 280), dp(52))
             else LinearLayout.LayoutParams(WRAP, WRAP)
@@ -758,8 +770,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val size = runCatching { cam.captureSize() }.getOrNull()
             val sizeText = size?.let { "%.1f MP · %d × %d".format(it.width * it.height / 1e6, it.width, it.height) } ?: "Unavailable"
             add("PHOTO SIZE", sizeText) { pickPhotoRes() }
-            val effectivePortraitBlur = if (cfg.portraitBlurPercent == 40) 50 else cfg.portraitBlurPercent
-            val portraitDetail = if (cfg.portraitPhotoModeEnabled) "ON · Face-triggered blur ${effectivePortraitBlur}%" else "OFF · Auto activates at 50% when a face is detected"
+            val portraitDetail = if (cfg.portraitPhotoModeEnabled) {
+                if (cfg.portraitSmart) "ON · Smart blur (follows distance)" else "ON · Manual blur ${cfg.portraitBlurPercent}%"
+            } else "OFF · long-press PORTRAIT for Smart / Manual blur"
             add("PORTRAIT PHOTO MODE", portraitDetail) { showPortraitPhotoModeDialog() }
             add("CAPTURE FORMAT", when {
                 cam.effMode() == 2 -> "Ultra HDR · 4-frame bracket"
@@ -894,25 +907,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (cfg.mode != 1 || !idle()) return
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(8), dp(18), dp(8)) }
         val note = TextView(this).apply {
-            text = "Photo-only. When one or two faces are detected, tap the green prompt to enable Portrait Mode. Confirmation lasts five minutes; effects turn off when the face leaves and reactivate if they return during that period. Three or more faces never activate portrait mode. Blur follows the focus slider: 30% at 50% rising to 100% at 85%, none outside that range."
+            text = "Photo-only. When one or two faces are detected, tap the green prompt to enable Portrait Mode. Confirmation lasts five minutes; effects turn off when the face leaves and reactivate if they return during that period. Three or more faces never activate portrait mode. Smart blur follows the distance on the focus slider: none at 5 m or further, rising to full at 2 m and closer. Manual keeps the blur at the amount you set."
             setTextColor(0xFFBDB8C7.toInt()); textSize = 12f; setPadding(0, 0, 0, dp(10))
         }
         box.addView(note)
         val enabled = CheckBox(this).apply { text = "Default Portrait Photo Mode"; setTextColor(0xFFF3F0E8.toInt()); isChecked = cfg.portraitPhotoModeEnabled }
         box.addView(enabled)
-        val amountLabel = TextView(this).apply { text = if (cfg.portraitBlurPercent == 40) "BACKGROUND BLUR · AUTO" else "BACKGROUND BLUR · MANUAL ${cfg.portraitBlurPercent}%"; setTextColor(0xFFF3F0E8.toInt()); textSize = 12f; setPadding(0, dp(10), 0, 0) }
-        box.addView(amountLabel)
-        val amount = SeekBar(this).apply { max = 200; progress = cfg.portraitBlurPercent.coerceIn(0,200) }
-        box.addView(amount, LinearLayout.LayoutParams(MATCH, WRAP))
-        enabled.setOnCheckedChangeListener { _, checked -> cfg.portraitPhotoModeEnabled = checked; cfgDirty = true; amount.isEnabled = checked }
-        amount.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
-                cfg.portraitBlurPercent = value; cfgDirty = true; amountLabel.text = if (value == 40) "BACKGROUND BLUR · AUTO" else "BACKGROUND BLUR · MANUAL $value%"
-            }
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-        })
-        amount.isEnabled = enabled.isChecked
+        enabled.setOnCheckedChangeListener { _, checked -> cfg.portraitPhotoModeEnabled = checked; cfgDirty = true }
+        addBlurModeControls(box, false)
         MaterialAlertDialogBuilder(this).setTitle("PORTRAIT PHOTO MODE").setView(box).setNegativeButton("Done", null).show()
     }
 
@@ -1126,6 +1128,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
             runOnUiThread {
                 if (ok) {
+                    getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("master_lut", false).apply()
                     applyLook(CineLut.CUSTOM_ID)
                     toast("LUT imported")
                 } else {
@@ -1138,10 +1141,21 @@ class MainActivity : Activity(), CameraController.Callbacks {
     /** Looks are off while Portrait video is on. */
     private fun lookLocked(): Boolean {
         if (cfg.portraitVideo && cfg.mode == 0 && ::cam.isInitialized && !cam.portraitLooksAllowed()) {
-            toast("With Portrait video, Looks work at 1080p 30 fps")
+            toast("With Portrait video, Looks work up to 1440p 30 fps")
             return true
         }
         return false
+    }
+
+    private fun toggleLutPreview() {
+        if (cfg.filterId == 0) {
+            toast("No look selected. Pick one under LOOKS first")
+            return
+        }
+        lutPreviewOn = !lutPreviewOn
+        applyBwLook()
+        refreshUi()
+        toast(if (lutPreviewOn) "LUT preview on (recording is unchanged)" else "LUT preview off")
     }
 
     private fun applyLook(id: Int) {
@@ -1369,11 +1383,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         root.addView(lockText, lp(WRAP, WRAP, Gravity.TOP or Gravity.START, dp(14), dp(72), 0, 0))
 
         // ----- left tool strip -----
-        t2x = chip(if (quick14()) "1.4x" else "2x") {
+        t2x = chip(if (quick14()) "1.4x" else "2x", { toggleMaster() }) {
             cam.cancelZoomPull()
             if (quick14()) toggleQuick14() else cam.setZoom(if (cam.zoom >= 1.9f) 1f else 2f)
         }
-        tPortrait = chip("PORTRAIT") { togglePortraitButton() }
+        tLut = chip("LUT") { toggleLutPreview() }
+        tPortrait = chip("PORTRAIT", { showPortraitBlurDialog() }) { togglePortraitButton() }
         tTorch = chip("\u26A1") { if (cfg.mode == 1) cycleFlash() else cam.toggleTorch() }
         tTorch.textSize = 18f
         // Focus peaking and false colour moved into the GRID menu; the chips stay (unattached) so state code is unchanged.
@@ -1384,11 +1399,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
             applyLive()
         }
         toolsCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        listOf(tPortrait, t2x, tTorch, tTimer).forEachIndexed { index, item ->
+        listOf(tLut, tPortrait, t2x, tTorch, tTimer).forEachIndexed { index, item ->
             item.maxLines = 1
             if (item !== tTorch) item.textSize = 11f
             item.setPadding(dp(4), dp(6), dp(4), dp(6))
-            val key = listOf("toolPortrait", "tool2x", "toolTorch", "toolTimer")[index]
+            val key = listOf("toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer")[index]
             drag(key, item, dp(70), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(8), dp(20 + index * 58), 0, 0)
         }
 
@@ -1508,7 +1523,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             refreshUi()
         }
         expLabel.setOnClickListener { setRackTarget(1) }
-        val expStrip = strip(expLabel, expSlider)
+        val expStrip = strip(null, expSlider) // no EXPOSURE label: the slider gets the room
 
         exposureSummary = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1528,10 +1543,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
         drag("zoomPanel", zoomStrip, WRAP, WRAP, Gravity.START or Gravity.BOTTOM, dp(76), 0, 0, dp(78))
         drag("exposurePanel", expStrip, WRAP, WRAP, Gravity.START or Gravity.BOTTOM, dp(76), 0, 0, dp(8))
 
-        rackTargetLabel = TextView(this).apply { text = "ZOOM"; gravity = Gravity.CENTER; textSize = 10f; setTextColor(0xFFF3F0E8.toInt()) }
+        rackTargetLabel = TextView(this).apply { text = "DOLLY ZOOM"; gravity = Gravity.CENTER; textSize = 9f; setTextColor(0xFFF3F0E8.toInt()) }
         sharedRackA = chip("A") { setSharedRackMark(true) }
         sharedRackB = chip("B") { setSharedRackMark(false) }
-        sharedRackRun = chip("▶") { if (rackTarget == 0) doZoomPull() else doExpPull() }
+        sharedRackRun = chip("▶") { doZoomPull() }
         sharedRackTime = chip("3s") { rackSeconds = PULL_SECONDS[(PULL_SECONDS.indexOf(rackSeconds) + 1) % PULL_SECONDS.size]; sharedRackTime.text = rackSeconds.toString() + "s"; refreshUi() }
         val rackRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
             addView(sharedRackA, LinearLayout.LayoutParams(dp(38), dp(34)).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) })
@@ -1546,7 +1561,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             addView(rackTargetLabel, LinearLayout.LayoutParams(MATCH, dp(22))); addView(rackRow1); addView(rackRow2)
         }
         drag("rackPanel", rackPanel, dp(92), dp(104), Gravity.END or Gravity.BOTTOM, 0, 0, dp(240), dp(8))
-        setRackTarget(1) // the on-screen A/B rack is for exposure; the zoom rack is in Tools > Dolly Zoom
+        setRackTarget(0) // the on-screen rack is zoom only; it shows when Tools > Dolly zoom box is on
 
         // ----- record, thumbnail -----
         recBtn = View(this)
@@ -1725,11 +1740,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // landscape slider occupies ~22%, leaving room for its label and rack controls.
         val w = if (p) (available * 0.42f).roundToInt().coerceIn(dp(148), dp(190))
                 else (available * 0.22f).roundToInt().coerceIn(dp(180), dp(220))
-        listOf(zoomSlider, expSlider).forEach {
-            val l = it.layoutParams as? LinearLayout.LayoutParams ?: return@forEach
-            if (l.width != w) {
-                l.width = w
-                it.layoutParams = l
+        // the exposure slider has no label, so it is a little longer and both panels end up equally wide
+        listOf(zoomSlider to w, expSlider to (w + dp(52))).forEach { (sl, width) ->
+            val l = sl.layoutParams as? LinearLayout.LayoutParams ?: return@forEach
+            if (l.width != width) {
+                l.width = width
+                sl.layoutParams = l
             }
         }
     }
@@ -1862,11 +1878,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (p) {
             // Portrait reference: tools form a fixed bottom-left vertical stack.
             // Use BOTTOM gravity so their positions cannot drift with screen centre.
-            val portraitTools = if (cfg.mode == 1) {
-                listOf("tool2x", "toolPeak", "toolFalse", "toolTorch", "toolTimer")
-            } else {
-                listOf("tool2x", "toolPeak", "toolFalse", "toolTorch", "toolTimer")
-            }
+            val portraitTools = listOf("toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer")
             portraitTools.forEachIndexed { i, key ->
                 val bottom = sy(0.218f) + dp((portraitTools.lastIndex - i) * 40)
                 setFrameLp(key, dp(70), WRAP, Gravity.START or Gravity.BOTTOM, dp(6), 0, 0, bottom)
@@ -1886,7 +1898,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setFrameLp("facePortraitStatus", WRAP, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, dp(16), 0, dp(16), dp(28))
         } else {
             // Landscape reference: tools are pinned below the top bar on the left.
-            listOf("tool2x", "toolPeak", "toolFalse", "toolTimer", "toolTorch")
+            listOf("toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer")
                 .forEachIndexed { i, key ->
                     setFrameLp(key, dp(70), WRAP, Gravity.START or Gravity.TOP, dp(8), sy(0.135f) + dp(i * 42), 0, 0)
                 }
@@ -2008,35 +2020,37 @@ class MainActivity : Activity(), CameraController.Callbacks {
      * own natural size and is centred on that rectangle. Layouts you move yourself are saved and win.
      */
     private fun defaultTargets(portrait: Boolean): Map<String, IntArray> = if (portrait) mapOf(
-        "toolPortrait" to intArrayOf(17, 1510, 203, 1604),
-        "tool2x" to intArrayOf(17, 1618, 203, 1712),
-        "toolTorch" to intArrayOf(17, 1727, 203, 1825),
-        "toolTimer" to intArrayOf(17, 1836, 203, 1930),
-        "histogram" to intArrayOf(880, 330, 1110, 400),
-        "focusSlider" to intArrayOf(992, 509, 1142, 1900),
-        "focusTools" to intArrayOf(737, 470, 948, 566),
-        "readouts" to intArrayOf(30, 452, 655, 560),
-        "zoomPanel" to intArrayOf(22, 2088, 760, 2253),
-        "exposurePanel" to intArrayOf(12, 2275, 548, 2440),
-        "rackPanel" to intArrayOf(880, 2048, 1127, 2328),
-        "rec" to intArrayOf(596, 2272, 800, 2478),
-        "thumb" to intArrayOf(898, 2357, 1040, 2497),
+        "toolLut" to intArrayOf(11, 1511, 199, 1606),
+        "toolPortrait" to intArrayOf(10, 1620, 198, 1714),
+        "tool2x" to intArrayOf(11, 1724, 199, 1819),
+        "toolTorch" to intArrayOf(16, 1826, 204, 1925),
+        "toolTimer" to intArrayOf(16, 1944, 204, 2039),
+        "histogram" to intArrayOf(32, 580, 315, 710),
+        "focusSlider" to intArrayOf(997, 615, 1147, 2003),
+        "focusTools" to intArrayOf(938, 463, 1149, 560),
+        "readouts" to intArrayOf(36, 453, 655, 560),
+        "zoomPanel" to intArrayOf(23, 2090, 760, 2254),
+        "exposurePanel" to intArrayOf(12, 2277, 549, 2442),
+        "rackPanel" to intArrayOf(760, 1750, 960, 1940),
+        "rec" to intArrayOf(612, 2290, 784, 2462),
+        "thumb" to intArrayOf(899, 2357, 1040, 2497),
         "mode" to intArrayOf(766, 2001, 895, 2130)
     ) else mapOf(
-        "toolPortrait" to intArrayOf(137, 157, 325, 254),
-        "tool2x" to intArrayOf(137, 271, 325, 368),
-        "toolTorch" to intArrayOf(137, 385, 325, 483),
-        "toolTimer" to intArrayOf(137, 499, 325, 596),
-        "histogram" to intArrayOf(380, 150, 610, 220),
+        "toolLut" to intArrayOf(157, 259, 345, 355),
+        "toolPortrait" to intArrayOf(157, 369, 345, 465),
+        "tool2x" to intArrayOf(152, 481, 340, 577),
+        "toolTorch" to intArrayOf(150, 588, 338, 688),
+        "toolTimer" to intArrayOf(145, 702, 333, 798),
+        "histogram" to intArrayOf(363, 148, 645, 277),
         "focusSlider" to intArrayOf(2398, 157, 2548, 1117),
         "focusTools" to intArrayOf(2159, 165, 2370, 262),
-        "readouts" to intArrayOf(797, 1013, 1397, 1121),
-        "zoomPanel" to intArrayOf(119, 823, 911, 990),
-        "exposurePanel" to intArrayOf(141, 998, 774, 1131),
+        "readouts" to intArrayOf(963, 1018, 1580, 1130),
+        "zoomPanel" to intArrayOf(120, 824, 912, 990),
+        "exposurePanel" to intArrayOf(142, 992, 934, 1158),
         "rackPanel" to intArrayOf(2128, 868, 2375, 1148),
         "rec" to intArrayOf(1730, 951, 1903, 1125),
         "thumb" to intArrayOf(1961, 954, 2102, 1095),
-        "mode" to intArrayOf(1970, 788, 2098, 916)
+        "mode" to intArrayOf(1969, 788, 2098, 916)
     )
 
     @Suppress("DEPRECATION")
@@ -2078,6 +2092,176 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun reapplyUnsavedDefaults() {
         val prefs = layoutPrefs()
         frames.forEach { if (prefs.getString(it.key, null) == null) applyDefaultTarget(it) }
+    }
+
+
+    // ---------- standby cut-outs (photo portrait speed-up) ----------
+
+    /** Every 15th preview frame in photo mode with Portrait on: cut out the person in the live preview, but only while a face is found. */
+    private fun sampleCutout() {
+        if (!::cam.isInitialized || !::tv.isInitialized) return
+        val want = cfg.mode == 1 && !cam.busy && !cam.pointingVertical && tv.isAvailable && tv.width > 0 &&
+            cfg.portraitPhotoModeEnabled
+        val now = SystemClock.elapsedRealtime()
+        val face = cam.liveFaceCount > 0 || (now - cam.mlFaceCountAtMs < 1500L && cam.mlFaceCount > 0)
+        if (face) cutoutFaceMs = now
+        if (!want || now - cutoutFaceMs > 400L) {
+            CutoutCache.standby = null // no face: no cut-out
+            return
+        }
+        if (cutoutSeg.isBusy) return
+        val w = 256
+        val h = (w.toFloat() * tv.height / tv.width).toInt().coerceIn(64, 512)
+        val bmp = try {
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { tv.getBitmap(it) }
+        } catch (_: Throwable) {
+            return
+        }
+        cutoutSeg.submit(bmp)
+    }
+
+    // ---------- master portrait mode ----------
+
+    private fun masterActive(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("master_active", false)
+
+    /** Master portrait: Teal and Orange LUT at 35%, portrait on (photo: + bokeh enhancement 80%), 1.4x zoom. Video: 1440p 30 fps with stabilization. */
+    private fun toggleMaster() {
+        if (!idle()) return
+        if (q14Active()) {
+            toast("Turn off 1.4x mode first")
+            return
+        }
+        if (masterActive()) {
+            restoreMasterCfg()
+            getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("master_active", false).apply()
+            cam.setZoom(1f)
+            store.save("last", cfg)
+            if (cfg.mode == 0) streamChanged() else applyLive()
+            refreshUi()
+            toast("Master portrait off")
+            return
+        }
+        Thread {
+            val ok = try {
+                if (CineLut.get(CineLut.CUSTOM_ID) != null && getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("master_lut", false)) true
+                else assets.open("Teal_and_Orange.cube").use { CineLut.importCube(it.readBytes().toString(Charsets.UTF_8)) }
+                    .also { if (it) getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("master_lut", true).apply() }
+            } catch (_: Throwable) {
+                false
+            }
+            runOnUiThread {
+                if (!ok) toast("Couldn't load the Teal and Orange LUT") else enableMaster()
+            }
+        }.start()
+    }
+
+    private fun enableMaster() {
+        val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
+        ui.edit()
+            .putInt("m_filter", cfg.filterId).putInt("m_vint", cfg.filterIntensity).putInt("m_pint", cfg.photoFilterIntensity)
+            .putBoolean("m_pp", cfg.portraitPhotoModeEnabled).putBoolean("m_bk", cfg.bokehEnhancementEnabled)
+            .putInt("m_bks", cfg.bokehStrength).putBoolean("m_pv", cfg.portraitVideo)
+            .putInt("m_w", cfg.width).putInt("m_h", cfg.height).putInt("m_outH", cfg.outH).putInt("m_fps", cfg.fps)
+            .putInt("m_stab", cfg.stab)
+            .putBoolean("master_active", true).apply()
+        cfg.filterId = CineLut.CUSTOM_ID
+        cfg.bw = false
+        cfg.flat = false
+        cfg.filterIntensity = 35
+        cfg.photoFilterIntensity = 35
+        cfg.portraitPhotoModeEnabled = true
+        cfg.bokehEnhancementEnabled = true
+        cfg.bokehStrength = 80
+        cam.confirmAutoPortraitForFiveMinutes()
+        cfg.portraitVideo = true
+        cfg.portraitVideoSubject = false
+        selectVideoHeight(1440)
+        cfg.fps = 30
+        if (cfg.stab == 0) cfg.stab = 2
+        cfgDirty = true
+        store.save("last", cfg)
+        cam.setZoom(1.4f)
+        if (cfg.mode == 0) streamChanged() else applyLive()
+        refreshUi()
+        toast("Master portrait on")
+    }
+
+    /** Settings as they were before Master portrait (settings only, no camera restart). */
+    private fun restoreMasterCfg() {
+        val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
+        if (!ui.contains("m_filter")) {
+            ui.edit().putBoolean("master_active", false).apply()
+            return
+        }
+        cfg.filterId = ui.getInt("m_filter", 0)
+        cfg.bw = cfg.filterId == 1
+        cfg.filterIntensity = ui.getInt("m_vint", 100)
+        cfg.photoFilterIntensity = ui.getInt("m_pint", 100)
+        cfg.portraitPhotoModeEnabled = ui.getBoolean("m_pp", false)
+        cfg.bokehEnhancementEnabled = ui.getBoolean("m_bk", false)
+        cfg.bokehStrength = ui.getInt("m_bks", 25)
+        cfg.portraitVideo = ui.getBoolean("m_pv", false)
+        cfg.width = ui.getInt("m_w", cfg.width)
+        cfg.height = ui.getInt("m_h", cfg.height)
+        cfg.outH = ui.getInt("m_outH", cfg.outH)
+        cfg.fps = ui.getInt("m_fps", cfg.fps)
+        cfg.stab = ui.getInt("m_stab", cfg.stab)
+        ui.edit().remove("m_filter").putBoolean("master_active", false).apply()
+        cfgDirty = true
+    }
+
+    // ---------- portrait blur: Smart / Manual ----------
+
+    /** Smart blur / Manual radio choice plus the fixed amount for Manual. [video] picks the 0-100 video amount or the 0-200 photo amount. */
+    private fun addBlurModeControls(box: LinearLayout, video: Boolean) {
+        val light = 0xFFF3F0E8.toInt()
+        val group = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
+        val smart = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = if (video) "Smart blur: follows the subject's distance (0-12%)" else "Smart blur: follows the subject's distance"
+            setTextColor(light)
+        }
+        val manual = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "Manual: the blur stays at the amount below"
+            setTextColor(light)
+        }
+        group.addView(smart)
+        group.addView(manual)
+        group.check(if (cfg.portraitSmart) smart.id else manual.id)
+        val label = TextView(this).apply { setTextColor(light); textSize = 12f; setPadding(0, dp(8), 0, 0) }
+        val bar = SeekBar(this).apply {
+            max = if (video) 100 else 200
+            progress = if (video) cfg.portraitVideoBlur.coerceIn(0, 100) else cfg.portraitBlurPercent.coerceIn(0, 200)
+        }
+        fun refresh() {
+            val v = bar.progress
+            label.text = if (cfg.portraitSmart) "MANUAL AMOUNT · off while Smart blur is on" else "MANUAL AMOUNT · $v%"
+            bar.isEnabled = !cfg.portraitSmart
+        }
+        group.setOnCheckedChangeListener { _, id ->
+            cfg.portraitSmart = id == smart.id
+            cfgDirty = true
+            refresh()
+        }
+        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
+                if (video) cfg.portraitVideoBlur = value else cfg.portraitBlurPercent = value
+                cfgDirty = true
+                refresh()
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+        box.addView(group)
+        box.addView(label)
+        box.addView(bar, LinearLayout.LayoutParams(MATCH, WRAP))
+        refresh()
+    }
+
+    /** Long-press on PORTRAIT: the blur options of the current mode. */
+    private fun showPortraitBlurDialog() {
+        if (cfg.mode == 1) showPortraitPhotoModeDialog() else showPortraitVideoDialog()
     }
 
     private fun quick14(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("btn14x", true)
@@ -2320,11 +2504,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setPadding(dp(20), dp(8), dp(20), dp(4))
         }
         val info = TextView(this).apply {
-            text = "Background blur in the recorded video (the PORTRAIT button does the same). The blur follows the focus " +
-                "slider: 0% below 50%, rising to 12% at 85%, 0% above that. Max 12% on the main lens, 8% on the telephoto, " +
-                "0% on the 0.5x ultrawide, a fixed 7% on the selfie camera, and 0% with more than 2 faces. It starts only " +
-                "when a face is detected and rolls in and out over 2 seconds. Looks, stabilization and Portrait video work " +
-                "together at 1080p 30 fps. The blur is applied to the recording, not the live preview."
+            text = "Background blur in the recorded video (the PORTRAIT button does the same). Smart blur follows the " +
+                "distance on the focus slider: 0% at 5 m or further, rising to 12% at 2 m and closer. Max 12% on the main lens, " +
+                "8% on the telephoto, 0% on the 0.5x ultrawide, a fixed 7% on the selfie camera, 0% with more than 2 faces. " +
+                "Manual keeps the blur at the amount you set. It starts only when a face is detected and rolls in and out over " +
+                "2 seconds. Looks and stabilization work together up to 1440p 30 fps; 1080p 60 fps keeps stabilization but " +
+                "records without a look. The blur is applied to the recording, not the live preview."
             setTextColor(0xFFB9B4C0.toInt())
             textSize = 12f
             setPadding(0, 0, 0, dp(8))
@@ -2336,6 +2521,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         box.addView(info)
         box.addView(check)
+        addBlurModeControls(box, true)
         MaterialAlertDialogBuilder(this)
             .setTitle("Portrait video")
             .setView(ScrollView(this).apply { addView(box) })
@@ -2379,65 +2565,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    /** Tools > Dolly Zoom: the A→B zoom rack (with optional linked focus) lives here instead of on the main screen. */
-    private fun showDollyZoomDialog() {
-        if (cfg.mode != 0) {
-            toast("Dolly Zoom is for video")
-            return
-        }
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(4))
-        }
-        val status = TextView(this).apply {
-            setTextColor(0xFFF3F0E8.toInt())
-            textSize = 12f
-            setPadding(0, 0, 0, dp(8))
-        }
-        var dialog: android.app.Dialog? = null
-        fun refresh() {
-            val za = zoomSlider.markA?.let { fmtZoom(it) } ?: "—"
-            val zb = zoomSlider.markB?.let { fmtZoom(it) } ?: "—"
-            val fa = slider.markA?.let { "${(it * 100).toInt()}%" } ?: "—"
-            val fb = slider.markB?.let { "${(it * 100).toInt()}%" } ?: "—"
-            status.text = "Zoom A $za → B $zb      Focus A $fa → B $fb\nCurrent zoom ${fmtZoom(cam.zoom)} · ${rackSeconds}s · " +
-                "${if (zoomToB) "A→B" else "B→A"} · focus link ${if (zoomLinked) "on" else "off"}"
-        }
-        fun row(vararg views: TextView): LinearLayout = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            views.forEach { addView(it, LinearLayout.LayoutParams(0, WRAP, 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }) }
-        }
-        fun cell(text: String, onClick: () -> Unit) = chip(text) { onClick(); refresh() }.apply { gravity = Gravity.CENTER }
-        val zA = cell("Set zoom A") { zoomSlider.markA = cam.zoom; zoomSlider.invalidate() }
-        val zB = cell("Set zoom B") { zoomSlider.markB = cam.zoom; zoomSlider.invalidate() }
-        val fA = cell("Set focus A") { slider.markA = slider.fraction; slider.invalidate() }
-        val fB = cell("Set focus B") { slider.markB = slider.fraction; slider.invalidate() }
-        val link = cell("Link focus") { zoomLinked = !zoomLinked; refreshUi() }
-        val time = cell("Seconds") { rackSeconds = PULL_SECONDS[(PULL_SECONDS.indexOf(rackSeconds) + 1) % PULL_SECONDS.size]; refreshUi() }
-        val runBtn = cell("▶ Run") { }
-        runBtn.setOnClickListener {
-            if (zoomSlider.markA == null || zoomSlider.markB == null) {
-                toast("Set zoom A and B first")
-            } else {
-                dialog?.dismiss()
-                doZoomPull()
-            }
-        }
-        box.addView(status)
-        box.addView(row(zA, zB))
-        box.addView(row(fA, fB))
-        box.addView(row(link, time))
-        box.addView(row(runBtn))
-        refresh()
-        dialog = MaterialAlertDialogBuilder(this)
-            .setTitle("Dolly Zoom")
-            .setMessage("Frame the shot at zoom A and tap Set zoom A, move to B and tap Set zoom B. With Link focus, set focus A/B with the focus slider too. Run does the A→B move (run again for B→A).")
-            .setView(box)
-            .setNegativeButton("Close", null)
-            .create()
-        dialog.show()
-    }
+    private fun dollyOn(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("dolly_box", false)
 
     private fun showEdgeSlider(video: Boolean) {
         if (!idle()) return
@@ -2485,9 +2613,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // The previous layout schema stored overlapping panel coordinates. Rebase those
         // coordinates once so the new Material control dock starts from a clean layout.
         val prefs = layoutPrefs()
-        if (prefs.getInt("layout_schema", 0) < 4) {
+        if (prefs.getInt("layout_schema", 0) < 5) {
             // schema 4: new default layout (the reference portrait / landscape screenshots)
-            prefs.edit().clear().putInt("layout_schema", 4).apply()
+            prefs.edit().clear().putInt("layout_schema", 5).apply()
         }
         frames.forEach { f ->
             f.setPanelSizePercent(prefs.getInt("size_${f.key}", 50))
@@ -2558,7 +2686,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
+    private fun masterItem(): Pair<String, () -> Unit> =
+        "Master portrait: ${if (masterActive()) "On" else "Off"}" to { toggleMaster() }
+
     private fun videoImageItems(): List<Pair<String, () -> Unit>> = listOf(
+        masterItem(),
         videoSaturationItem(),
         highlightItem(),
         sensorOutputItem(),
@@ -2847,6 +2979,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun photoImageItems(): List<Pair<String, () -> Unit>> = listOf(
+        masterItem(),
         highlightItem(),
         sensorOutputItem(),
         sensorSettingsItem(),
@@ -3000,7 +3133,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
         },
         "Laptop monitor (Wi-Fi): ${if (monitor != null) "On — tap for connection" else "Off"}" to { toggleMonitor() },
         "Settings guide" to { SettingsGuide.show(this) },
-        "Dolly Zoom (A→B zoom rack, linked focus)…" to { showDollyZoomDialog() },
+        "Dolly zoom box: ${if (dollyOn()) "On" else "Off"}" to {
+            if (cfg.mode != 0) {
+                toast("Dolly zoom is for video")
+            } else {
+                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("dolly_box", !dollyOn()).apply()
+                zoomLinked = false // focus stays on autofocus
+                refreshUi()
+                toast(if (dollyOn()) "Dolly zoom box on screen: set A and B, then run" else "Dolly zoom box hidden")
+            }
+        },
         "Gentle exposure shift: ${if (cfg.gentleExposure) "On (3 s)" else "Off"}" to {
             cfg.gentleExposure = !cfg.gentleExposure
             cfgDirty = true
@@ -3059,7 +3201,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             null
         )
         setActive(modeChip, false)
-        val pullVis = if (photo) View.GONE else View.VISIBLE
+        val pullVis = if (photo || !dollyOn()) View.GONE else View.VISIBLE
         if (::rackPanel.isInitialized) rackPanel.visibility = pullVis
         zoomPresetChips.forEach { (value, chip) ->
             val supported = value >= cam.zoomRange.lower - 0.01f && value <= cam.zoomHi() + 0.01f
@@ -3082,7 +3224,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
         setRecLook(cam.recording)
 
         t2x.text = if (quick14()) "1.4x" else "2x"
-        setActive(t2x, if (quick14()) q14Active() else cam.zoom >= 1.9f)
+        setActive(t2x, if (quick14()) (q14Active() || masterActive()) else cam.zoom >= 1.9f)
+        (tLut.parent as? View)?.visibility = if (photo) View.GONE else View.VISIBLE
+        setActive(tLut, lutPreviewOn)
+        tLut.alpha = if (cfg.filterId == 0) 0.55f else 1f
         setActive(tPortrait, if (photo) cfg.portraitPhotoModeEnabled else cfg.portraitVideo)
         setActive(tPeak, cfg.peak > 0)
         setActive(tFalse, falseOn)
@@ -3120,7 +3265,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
         lockText.text = listOfNotNull(
             if (cam.aeLock) "AE LOCK" else null,
-            if (cam.awbLock) "AWB LOCK" else null
+            if (cam.awbLock || cam.awbHeld) "AWB LOCK" else null
         ).joinToString("   ")
 
         grid.grid = cfg.grid
@@ -3169,8 +3314,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         setT(rEv.value, if (manual) "--" else "%+.1f".format(cfg.ev * cam.evStepEv))
         setT(rAe.value, if (cam.aeLock) "LOCK" else "OFF")
         setC(rAe.value, if (cam.aeLock) AMBER else Color.WHITE)
-        setT(rWb.value, if (cam.awbLock) "LOCK" else "AUTO")
-        setC(rWb.value, if (cam.awbLock) AMBER else Color.WHITE)
+        setT(rWb.value, if (cam.awbLock || cam.awbHeld) "LOCK" else "AUTO")
+        setC(rWb.value, if (cam.awbLock || cam.awbHeld) AMBER else Color.WHITE)
         val shownIso = if (manual) cfg.iso else cam.liveIso
         val shownShutter = if (manual) cfg.shutterDenom else cam.liveShutterDenom
         setT(rMode.value, if (cfg.mode == 1) photoExposureModeLabel() else if (manual) "MANUAL" else "AUTO")
@@ -3702,7 +3847,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun setRackTarget(target: Int) {
         rackTarget = target.coerceIn(0, 1)
         if (!::rackTargetLabel.isInitialized) return
-        rackTargetLabel.text = if (rackTarget == 0) "ZOOM" else "EXPOSURE"
+        rackTargetLabel.text = "DOLLY ZOOM"
         zoomLabel.text = rackIndicator("ZOOM", rackTarget == 0)
         expLabel.text = rackIndicator("EXPOSURE", rackTarget == 1)
         zoomControlsChip.text = rackIndicator("ZOOM", rackTarget == 0)
@@ -4317,7 +4462,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
             setT(statusText, statusCache)
             if (!cam.manualFocus && cam.minFocusDiopters > 0f && cam.liveFocus >= 0f) {
-                slider.setFraction((cam.liveFocus / cam.minFocusDiopters).coerceIn(0f, 1f))
+                slider.setFraction((cam.liveFocus / cam.focusRangeDiopters).coerceIn(0f, 1f))
             }
             refreshReadouts()
             updateSmartIsoWarning()
@@ -4363,7 +4508,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
             return
         }
         // Portrait video records without a look, so the preview shows none either.
-        val lookId = if (::cam.isInitialized && cam.portraitVideoActive() && !cam.portraitLooksAllowed()) 0 else cfg.filterId
+        var lookId = if (::cam.isInitialized && cam.portraitVideoActive() && !cam.portraitLooksAllowed()) 0 else cfg.filterId
+        // Video: the look is only drawn in the preview while the LUT button is on (the recording always has it).
+        if (cfg.mode == 0 && !lutPreviewOn) lookId = 0
         val intensity = if (cfg.mode == 1) cfg.photoFilterIntensity else cfg.filterIntensity
         val calibrationLens = if (cfg.cameraId == "5") activeCalibrationLensId ?: "5" else cfg.cameraId
         val contrast = if (cfg.mode == 1) {
@@ -4675,7 +4822,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             o.put("res", resLabel())
             o.put("manualFocus", cam.manualFocus)
             val ff = if (cam.manualFocus) cam.focusFraction
-            else if (cam.minFocusDiopters > 0f && cam.liveFocus >= 0f) (cam.liveFocus / cam.minFocusDiopters) else 0f
+            else if (cam.minFocusDiopters > 0f && cam.liveFocus >= 0f) (cam.liveFocus / cam.focusRangeDiopters) else 0f
             o.put("focus", ff.coerceIn(0f, 1f).toDouble())
             o.put("focusSupported", cam.minFocusDiopters > 0f)
             o.put("zoomMin", cam.zoomRange.lower.toDouble())
@@ -4857,6 +5004,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
             .setDuration(130L)
             .withEndAction { previewBlink.visibility = View.GONE }
             .start()
+    }
+
+    override fun onClipSaved() {
+        loadLatestClip()
     }
 
     override fun onPhotoSaved(uri: Uri?) {

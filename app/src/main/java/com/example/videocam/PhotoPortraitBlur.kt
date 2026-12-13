@@ -18,21 +18,27 @@ object PhotoPortraitBlur {
         SubjectSegmentation.getClient(SubjectSegmenterOptions.Builder().enableForegroundConfidenceMask().build())
     }
 
-    fun apply(source: Bitmap, percent: Int, detectedFaceCount: Int = 0): Bitmap? {
+    fun apply(source: Bitmap, percent: Int, detectedFaceCount: Int = 0, pre: CutoutCache.Cutout? = null): Bitmap? {
         val manual = percent.coerceIn(0, 200) != 40
         if (source.width < 2 || source.height < 2) return source.copy(Bitmap.Config.ARGB_8888, true)
         if (manual && percent.coerceIn(0, 200) == 0) return source.copy(Bitmap.Config.ARGB_8888, true)
         if (!manual && detectedFaceCount <= 0) return source.copy(Bitmap.Config.ARGB_8888, true)
         val scale = min(1f, 1024f / max(source.width, source.height))
-        val sw = max(1, (source.width * scale).roundToInt())
-        val sh = max(1, (source.height * scale).roundToInt())
-        val small = if (sw == source.width && sh == source.height) source else Bitmap.createScaledBitmap(source, sw, sh, true)
+        // With a ready-made cut-out (from standby or shared with the other effects) the model is not run again.
+        val sw = pre?.w ?: max(1, (source.width * scale).roundToInt())
+        val sh = pre?.h ?: max(1, (source.height * scale).roundToInt())
+        val small = if (pre != null || (sw == source.width && sh == source.height)) source else Bitmap.createScaledBitmap(source, sw, sh, true)
         try {
-            val result = Tasks.await(segmenter.process(InputImage.fromBitmap(small, 0)), 60, TimeUnit.SECONDS)
-            val buf = result.foregroundConfidenceMask?.duplicate() ?: return null
-            val mask = FloatArray(sw * sh)
-            if (buf.remaining() < mask.size) return null
-            buf.get(mask)
+            val mask: FloatArray
+            if (pre != null) {
+                mask = pre.mask
+            } else {
+                val result = Tasks.await(segmenter.process(InputImage.fromBitmap(small, 0)), 60, TimeUnit.SECONDS)
+                val buf = result.foregroundConfidenceMask?.duplicate() ?: return null
+                mask = FloatArray(sw * sh)
+                if (buf.remaining() < mask.size) return null
+                buf.get(mask)
+            }
             val foregroundRatio = mask.count { it >= 0.5f }.toFloat() / mask.size.coerceAtLeast(1)
             // Slider position 40% means Auto. A single face with a small foreground
             // footprint is treated as a person in a wide landscape composition.

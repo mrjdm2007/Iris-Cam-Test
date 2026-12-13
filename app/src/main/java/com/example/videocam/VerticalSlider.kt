@@ -40,6 +40,24 @@ class VerticalSlider(ctx: Context) : View(ctx) {
         textAlign = Paint.Align.RIGHT
     }
     private val thumb = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val tickText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xAAFFFFFF.toInt()
+        textSize = 8.5f * density
+        textAlign = Paint.Align.LEFT
+    }
+    private val thumbText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF3A2A00.toInt()
+        textSize = 10f * density
+        textAlign = Paint.Align.CENTER
+        isFakeBoldText = true
+    }
+
+    /** Distance in the slider's own scale (metres), "∞" at the far end. */
+    private fun distanceText(f: Float): String {
+        if (f <= 0.02f) return "\u221E"
+        val m = CameraController.FOCUS_NEAR_M / f
+        return if (m < 10f) "%.1fm".format(m) else "%.0fm".format(m)
+    }
 
     private fun yFor(f: Float) = pad + f * (height - 2 * pad)
 
@@ -52,10 +70,15 @@ class VerticalSlider(ctx: Context) : View(ctx) {
         val cx = width / 2f
         canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), 28 * density, 28 * density, bg)
         canvas.drawLine(cx, pad, cx, height - pad, track)
+        // Distance based: far end = infinity, near end = 1.5 m. Position f is 1.5 / distance (diopters), so ticks sit at real distances.
         for (i in 0..10) {
             val y = yFor(i / 10f)
-            val half = if (i % 5 == 0) 11 * density else 6 * density
-            canvas.drawLine(cx - half, y, cx + half, y, tick)
+            canvas.drawLine(cx - 4 * density, y, cx + 4 * density, y, tick)
+        }
+        for ((m, f) in TICKS) {
+            val y = yFor(f)
+            canvas.drawLine(cx - 11 * density, y, cx + 11 * density, y, tick)
+            canvas.drawText(m, cx + 13 * density, y + 3 * density, tickText)
         }
         canvas.drawText("\u221E", cx, pad - 14 * density, text)
         canvas.drawText("NEAR", cx, height - pad + 26 * density, text)
@@ -73,10 +96,7 @@ class VerticalSlider(ctx: Context) : View(ctx) {
 
         thumb.color = if (isEnabled) 0xFFFFB300.toInt() else 0xFF777777.toInt()
         canvas.drawCircle(cx, yFor(fraction), 18 * density, thumb)
-        if (isEnabled) {
-            thumb.color = 0xFFFFF1CC.toInt()
-            canvas.drawCircle(cx, yFor(fraction), 6 * density, thumb)
-        }
+        if (isEnabled) canvas.drawText(distanceText(fraction), cx, yFor(fraction) + 3.5f * density, thumbText)
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -94,5 +114,7 @@ class VerticalSlider(ctx: Context) : View(ctx) {
 
     private companion object {
         const val Color_WHITE = -1 // 0xFFFFFFFF
+        /** Labelled ticks: distance label and slider position (1.5 m / distance). */
+        val TICKS = listOf("1.5" to 1f, "2" to 0.75f, "3" to 0.5f, "5" to 0.3f, "10" to 0.15f)
     }
 }

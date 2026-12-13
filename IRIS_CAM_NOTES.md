@@ -168,3 +168,25 @@ The GitHub Actions workflow builds `:app:assembleDebug` using JDK 17 and Gradle 
 - UI: PORTRAIT button above 1.4x (1.4x no longer switches portrait on); Focus peaking / False colour moved to GRID;
   A->B zoom rack moved to Tools > Dolly Zoom; small live histogram (Tools > Histogram to hide).
 - Portrait photo blur follows the same focus/lens/face rules, scaled 30-100% (video: 0-12%). Segmentation runs at 8 fps when blur < 3%.
+
+## v20 changes
+
+- Focus slider is distance based: infinity at the top, 1.5 m at the near end (`CameraController.FOCUS_NEAR_M`), ticks labelled in metres, thumb shows the distance.
+- Portrait blur: Smart (distance based, video 0-12%: none at 5 m+, full from 2 m to 1.5 m) or Manual (fixed amount). Long-press PORTRAIT.
+- Photo shot spacing: none with eye AF alone; 1.25 s with portrait / colour shift / bokeh; 0.75 s when a standby cut-out was ready.
+- Photo standby cut-outs (`Cutouts.kt`): ~20/s, only while a face is found; one shared mask for blur, colour shift and bokeh.
+- A/B exposure rack and EXPOSURE label removed. TOOLS > Dolly zoom box: small zoom-only on-screen box.
+- LUT button (video): preview shows the look only while on; recording always has it.
+- Portrait video: looks/LUT up to 1440p30 with stabilization; 1080p60 keeps stabilization, no look.
+- Fibonacci grid fits any ratio, landscape only.
+- White balance locked from record start. Gentle exposure shift now follows scene brightness smoothly (3 s glide) in auto.
+- Master portrait (IMAGE menu, or long-press 1.4x): Teal and Orange LUT 35%, portrait, bokeh 80% (photo), 1.4x, video 1440p30.
+- Stop recording: recorder stops first, saving runs off the UI thread (fixes the lag and frozen ending).
+- Layout schema 5: default positions reset once to the new screenshot layout.
+- Not compiled here: build with GitHub Actions and fix small errors.
+
+## v21
+
+- Portrait blur gate: blur only while focus distance is 0.5 m to 1.8 m (slider unchanged).
+- Master portrait moved to the IMAGE menu; long-press 1.4x unchanged.
+- Standby cut-out every 15th preview frame, only with Portrait on and a face found.
