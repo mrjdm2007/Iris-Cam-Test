@@ -67,7 +67,7 @@ object Perf {
         var l = 15
         if (cfg.mode == 1) {
             l = 25
-            if (cfg.hdrMode) l += 40
+            if (cfg.scene == 3 || cfg.photoFormat == 2) l += 40
             if (cfg.portraitPhotoModeEnabled) l += 15
             if (cfg.faceAf) l += 5
             return l.coerceIn(10, 100)
@@ -80,7 +80,7 @@ object Perf {
             else -> 6
         }
         if (cfg.fps >= 60) l += 14 else if (cfg.fps >= 48) l += 8
-        if (cfg.filterId > 0 && cfg.gradingOn) l += 10
+        if (cfg.filterId > 0) l += 10
         if (cfg.stab != 0) l += 8
         if (portraitVideo) l += 14
         if (cfg.faceAf) l += 5
