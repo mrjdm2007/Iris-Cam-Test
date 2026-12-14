@@ -51,13 +51,30 @@ object CutoutCache {
         SubjectSegmentation.getClient(SubjectSegmenterOptions.Builder().enableForegroundConfidenceMask().build())
     }
 
-    /** Subject Segmentation of a finished photo (down-scaled to 1024 px). Null when the model finds nothing. */
-    fun segmentSubject(source: Bitmap): Cutout? {
-        if (source.width < 16 || source.height < 16) return null
+    /** A private copy of [source] no larger than 1024 px, so segmentation can run on another thread while [source] is still being edited. */
+    fun scaledForSeg(source: Bitmap): Bitmap {
         val scale = min(1f, 1024f / max(source.width, source.height))
         val w = max(1, (source.width * scale).roundToInt())
         val h = max(1, (source.height * scale).roundToInt())
-        val small = if (w == source.width && h == source.height) source else Bitmap.createScaledBitmap(source, w, h, true)
+        return if (w == source.width && h == source.height) source.copy(Bitmap.Config.ARGB_8888, false)
+        else Bitmap.createScaledBitmap(source, w, h, true)
+    }
+
+    /** Subject Segmentation of a finished photo (down-scaled to 1024 px). Null when the model finds nothing. */
+    fun segmentSubject(source: Bitmap): Cutout? {
+        if (source.width < 16 || source.height < 16) return null
+        val small = scaledForSeg(source)
+        try {
+            return segmentSmall(small)
+        } finally {
+            small.recycle()
+        }
+    }
+
+    /** Runs the model on an already scaled copy (see [scaledForSeg]); the caller recycles it. */
+    fun segmentSmall(small: Bitmap): Cutout? {
+        val w = small.width
+        val h = small.height
         try {
             val result = Tasks.await(subject.process(InputImage.fromBitmap(small, 0)), 60, TimeUnit.SECONDS)
             val buf = result.foregroundConfidenceMask?.duplicate() ?: return null
@@ -67,8 +84,6 @@ object CutoutCache {
             return Cutout(mask, w, h, SystemClock.elapsedRealtime())
         } catch (_: Throwable) {
             return null
-        } finally {
-            if (small !== source) small.recycle()
         }
     }
 }

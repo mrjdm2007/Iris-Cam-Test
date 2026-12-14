@@ -5,19 +5,14 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
-import android.os.SystemClock
 import android.view.View
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetector
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.google.mlkit.vision.face.FaceLandmark
-import com.google.mlkit.vision.label.ImageLabeling
-import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
-import com.google.mlkit.vision.objects.ObjectDetection
-import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
 
-/** Where the tracked eye (or an animal's head area) and its face box are, all 0..1 in the picture. */
+/** Where the tracked eye and its face box are, all 0..1 in the picture. */
 data class EyeDetection(
     val eyeX: Float,
     val eyeY: Float,
@@ -25,7 +20,6 @@ data class EyeDetection(
     val faceCy: Float,
     val faceW: Float,
     val faceH: Float,
-    val animal: Boolean,
     /** False when only the face was found (no eye landmarks were computed or allowed): aim at the face, not the eye. */
     val hasEye: Boolean = true,
     /** How many faces the detector saw in this picture. */
@@ -126,10 +120,8 @@ class EyeKalman {
 
 /**
  * Eye autofocus helper. On a small picture of the preview it:
- *  1. looks for a person: the eye of the largest face (the eye nearer the camera when the head is turned);
- *  2. if there is no face and animals are enabled, checks whether an animal is in the picture and, if so,
- *     aims at the head area of the main object. ML Kit has no animal-eye model, so for animals this is
- *     the animal's head area, not the exact eye.
+ * Looks for a person: the eye of the largest face (the eye nearer the camera when the head is turned).
+ * Eye landmarks are only computed when exactly one face is in the picture.
  * Positions are 0..1 in the picture.
  */
 class EyeTracker {
@@ -153,30 +145,9 @@ class EyeTracker {
     /** Which eye was chosen last (-1 = left in the picture, 1 = right); kept until the head clearly turns the other way. */
     private var lastSide = 0
 
-    // The animal models are only created when animals are switched on.
-    private val labeler by lazy {
-        ImageLabeling.getClient(ImageLabelerOptions.Builder().setConfidenceThreshold(0.6f).build())
-    }
-    private val objects by lazy {
-        ObjectDetection.getClient(
-            ObjectDetectorOptions.Builder()
-                .setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE)
-                .enableMultipleObjects()
-                .build()
-        )
-    }
-
     @Volatile
     var isBusy = false
         private set
-
-    private var lastAnimalMs = 0L
-
-    private val animalWords = setOf(
-        "dog", "cat", "bird", "horse", "rabbit", "puppy", "kitten", "pet", "mammal", "animal", "fur", "snout",
-        "whiskers", "carnivore", "dog breed", "cat breed", "livestock", "cow", "sheep", "goat", "hamster",
-        "parrot", "duck", "chicken", "pony", "squirrel", "deer", "fox", "wildlife"
-    )
 
     /** The eye of [face] to aim at: the nearer one when the head is turned, else the one closest to [centerX]. */
     private fun eyeOf(face: com.google.mlkit.vision.face.Face, centerX: Float): android.graphics.PointF? {
@@ -215,7 +186,6 @@ class EyeTracker {
      */
     fun detect(
         bitmap: Bitmap,
-        animals: Boolean,
         refine: (() -> Bitmap?)? = null,
         onError: (String) -> Unit = {},
         allowEye: Boolean = true,
@@ -240,14 +210,7 @@ class EyeTracker {
                     val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
                     if (face == null) {
                         lastSide = 0
-                        val now = SystemClock.elapsedRealtime()
-                        if (!animals || now - lastAnimalMs < 600) {
-                            finish(null)
-                        } else {
-                            // no person: is there an animal? (checked about twice a second to stay light)
-                            lastAnimalMs = now
-                            findAnimal(image, w, h, ::finish, onError)
-                        }
+                        finish(null)
                         return@addOnSuccessListener
                     }
                     val count = faces.size
@@ -255,8 +218,8 @@ class EyeTracker {
                     val fw = (bb.width() / w).coerceIn(0f, 1f)
                     val cx = (bb.exactCenterX() / w).coerceIn(0f, 1f)
                     val cy = (bb.exactCenterY() / h).coerceIn(0f, 1f)
-                    val faceOnly = EyeDetection(cx, cy, cx, cy, fw, (bb.height() / h).coerceIn(0f, 1f), false, false, count)
-                    if (!allowEye || count > 2 || fw < 0.15f || fw > 0.60f) {
+                    val faceOnly = EyeDetection(cx, cy, cx, cy, fw, (bb.height() / h).coerceIn(0f, 1f), false, count)
+                    if (!allowEye || count > 1 || fw < 0.15f || fw > 0.60f) {
                         lastSide = 0
                         finish(faceOnly)
                     } else {
@@ -293,7 +256,7 @@ class EyeTracker {
                         result = EyeDetection(
                             (eye.x / w).coerceIn(0f, 1f), (eye.y / h).coerceIn(0f, 1f),
                             (bb.exactCenterX() / w).coerceIn(0f, 1f), (bb.exactCenterY() / h).coerceIn(0f, 1f),
-                            (bb.width() / w).coerceIn(0f, 1f), (bb.height() / h).coerceIn(0f, 1f), false, true, count
+                            (bb.width() / w).coerceIn(0f, 1f), (bb.height() / h).coerceIn(0f, 1f), true, count
                         )
                     }
                     // Stage 2: look for the eye again inside the face box, on a bigger picture
@@ -346,55 +309,6 @@ class EyeTracker {
                 finish(result ?: fallback)
             }
             .addOnFailureListener { finish(fallback) }
-    }
-
-    private fun findAnimal(
-        image: InputImage,
-        w: Float,
-        h: Float,
-        finish: (EyeDetection?) -> Unit,
-        onError: (String) -> Unit
-    ) {
-        labeler.process(image)
-            .addOnSuccessListener { labels ->
-                val isAnimal = labels.any { it.text.lowercase() in animalWords }
-                if (!isAnimal) {
-                    finish(null)
-                    return@addOnSuccessListener
-                }
-                objects.process(image)
-                    .addOnSuccessListener { found ->
-                        // the biggest object that doesn't fill the whole picture
-                        val main = found
-                            .filter { it.boundingBox.width() < w * 0.98f || it.boundingBox.height() < h * 0.98f }
-                            .maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
-                        if (main == null) {
-                            finish(null)
-                        } else {
-                            val box = main.boundingBox
-                            // head area: horizontally centred, in the upper part of the animal
-                            finish(
-                                EyeDetection(
-                                    (box.exactCenterX() / w).coerceIn(0f, 1f),
-                                    ((box.top + box.height() * 0.30f) / h).coerceIn(0f, 1f),
-                                    (box.exactCenterX() / w).coerceIn(0f, 1f),
-                                    (box.exactCenterY() / h).coerceIn(0f, 1f),
-                                    (box.width() / w).coerceIn(0f, 1f),
-                                    (box.height() / h).coerceIn(0f, 1f),
-                                    true
-                                )
-                            )
-                        }
-                    }
-                    .addOnFailureListener {
-                        onError(it.message ?: "object detection failed")
-                        finish(null)
-                    }
-            }
-            .addOnFailureListener {
-                onError(it.message ?: "animal detection failed")
-                finish(null)
-            }
     }
 
     fun close() {

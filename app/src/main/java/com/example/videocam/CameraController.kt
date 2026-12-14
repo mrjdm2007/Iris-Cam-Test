@@ -150,8 +150,6 @@ class CameraController(
 
     companion object {
         const val SPLIT_BYTES = 3_900_000_000L
-        /** Nearest distance (metres) on the focus slider. */
-        const val FOCUS_NEAR_M = 1.5f
     }
 
     private val manager = ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -247,6 +245,8 @@ class CameraController(
     var busy = false
         private set
     val jobs: Int get() = jobCount.get()
+    /** True while a photo is still being processed (standby cut-outs pause so they don't compete with it). */
+    val processing: Boolean get() = jobCount.get() > 0
     var manualSensor = false
         private set
     /** Largest still (in pixels) that every physical lens behind this camera can shoot; bigger stills get cropped from the main lens. */
@@ -270,13 +270,9 @@ class CameraController(
         private set
     var minFocusDiopters = 0f
         private set
-    /**
-     * The focus slider is distance based: its far end is infinity and its near end is [FOCUS_NEAR_M] metres (1.5 m).
-     * The slider position is a straight share of that range in diopters (1 / metres), so every tick is a real distance.
-     * A lens that cannot focus as close as 1.5 m uses its own closest distance instead.
-     */
+    /** The focus slider runs from the closest focus (macro, bottom) to infinity (top): its whole range is the lens's own. */
     val focusRangeDiopters: Float
-        get() = if (minFocusDiopters <= 0f) 0f else min(minFocusDiopters, 1f / FOCUS_NEAR_M)
+        get() = minFocusDiopters.coerceAtLeast(0f)
     var isoRange: Range<Int> = Range(50, 3200)
         private set
     var sizes: List<Size> = emptyList()
@@ -336,18 +332,22 @@ class CameraController(
     /** Called on the UI thread for every preview frame (photo standby cut-outs count frames here). */
     @Volatile var onPreviewFrame: (() -> Unit)? = null
 
-    /** Focus distance in diopters (1 / metres) right now, or null when the lens has no focus information. */
-    private fun focusDioptersNow(): Float? = when {
+    /**
+     * Position on the ORIGINAL focus slider (fraction of the lens's whole focus range, 0 = infinity, 1 = closest focus),
+     * not the distance-based slider that is drawn on screen. Null when the lens reports no focus information.
+     */
+    fun oldSliderFraction(): Float? = when {
         minFocusDiopters <= 0f -> null
-        manualFocus -> focusFraction * focusRangeDiopters
-        liveFocus >= 0f -> liveFocus
+        manualFocus -> (focusFraction * focusRangeDiopters / minFocusDiopters)
+        liveFocus >= 0f -> liveFocus / minFocusDiopters
         else -> null
-    }
+    }?.coerceIn(0f, 1f)
 
-    /** Portrait gate: blur only while the focus distance is between 0.5 m and 1.8 m (the slider itself is unchanged). */
+    /** Artificial blur exists only while the focus slider is 30-95% of the way from macro (0%) to infinity (100%). */
     private fun portraitGateOpen(): Boolean {
-        val d = focusDioptersNow() ?: return true
-        return d >= 1f / 1.8f && d <= 1f / 0.5f
+        val f = oldSliderFraction() ?: return true
+        val p = 1f - f
+        return p in 0.30f..0.95f
     }
 
     init {
@@ -727,6 +727,8 @@ class CameraController(
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
             put(MediaStore.Video.Media.RELATIVE_PATH, "DCIM/Iris Cam/")
             put(MediaStore.Video.Media.DATE_TAKEN, System.currentTimeMillis())
+            put(MediaStore.Video.Media.TITLE, "VID_$stamp")
+            put(MediaStore.Video.Media.DESCRIPTION, "Iris Cam ${cfg.width}x${cfg.height} ${cfg.fps}fps")
             put(MediaStore.Video.Media.IS_PENDING, 1)
         }
         val uri = ctx.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
@@ -832,7 +834,7 @@ class CameraController(
             } else if (portraitLean()) {
                 ui.onMessage("Portrait video at this size/frame rate: stabilization and noise reduction are switched off.")
             }
-            val useGlRenderer = cropIt || fId > 0 || cfg.portrait || rgbActive || videoContrast > 0 ||
+            val useGlRenderer = cropIt || fId > 0 || Perf.evGain != 1f || cfg.portrait || rgbActive || videoContrast > 0 ||
                 renderedOut || pvEligible || satOn
             // outSize() already returns swapped dimensions for gyro-selected portrait mode.
             // Keep the GL input in sensor landscape dimensions and the encoder target portrait.
@@ -859,6 +861,10 @@ class CameraController(
             // GL portrait output is physically upright and already has portrait dimensions.
             // Keep metadata at zero to prevent players applying a second rotation.
             rec.setOrientationHint(if (cropIt || portraitOutput) 0 else orientationHint())
+            // GPS tag in the MP4 (only when Tools > Location tag is on and the permission was granted)
+            locationProvider?.invoke()?.let {
+                try { rec.setLocation(it.latitude.toFloat(), it.longitude.toFloat()) } catch (_: Exception) {}
+            }
             rec.setMaxFileSize(SPLIT_BYTES)
             rec.setOnInfoListener { mr, what, _ -> onRecorderInfo(mr, what) }
             rec.setOnErrorListener { mr, what, extra ->
@@ -1023,6 +1029,9 @@ class CameraController(
     }
 
     /** Only above 1440p does portrait video run with stabilization and noise reduction fully off. 1440p30 and 1080p60 keep stabilization. */
+    /** 1080p 60 fps portrait video: noise reduction, face autofocus and eye autofocus are switched off to keep up. */
+    fun portraitHeavy(): Boolean = cfg.mode == 0 && portraitVideoActive() && cfg.fps > 30
+
     fun portraitLean(): Boolean {
         val outH = if (cfg.outH in 1 until cfg.height) cfg.outH else cfg.height
         return portraitVideoActive() && outH > 1440
@@ -1363,7 +1372,7 @@ class CameraController(
             }
             pick(b, CaptureRequest.CONTROL_AF_MODE, CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES, modes)
             if (!highSpeed && (chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) > 0) {
-                (afRegion ?: if (cfg.faceAf && !pointingVertical) faceRegion else null)?.let {
+                (afRegion ?: if (cfg.faceAf && !pointingVertical && !portraitHeavy()) faceRegion else null)?.let {
                     b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it))
                 }
             }
@@ -1434,7 +1443,7 @@ class CameraController(
         pick(
             b, CaptureRequest.NOISE_REDUCTION_MODE,
             CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
-            if (cfg.nrOff || (cfg.sensorOutput && cfg.sensorDisableNr) || portraitLean()) listOf(CameraMetadata.NOISE_REDUCTION_MODE_OFF, CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL)
+            if (cfg.nrOff || (cfg.sensorOutput && cfg.sensorDisableNr) || portraitLean() || portraitHeavy()) listOf(CameraMetadata.NOISE_REDUCTION_MODE_OFF, CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL)
             else listOf(CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY, CameraMetadata.NOISE_REDUCTION_MODE_FAST)
         )
         applyEdgeMode(b, if (cfg.sensorOutput) 0 else cfg.edgeLevel)
@@ -1695,27 +1704,24 @@ class CameraController(
     }
 
     /**
-     * SMART blur, in percent (0..12), for what the camera sees right now. The focus slider is distance based
-     * (far end = infinity, near end = 1.5 m), so the amount follows the distance of the subject:
-     * 0% for subjects 5 m or further away (slider 30% or less), rising to the full 12% at 2 m (slider 75%) and
-     * holding it all the way in to 1.5 m. 0% on the ultrawide and with more than 2 faces; capped at 12% (main) /
-     * 8% (telephoto); a fixed 7% on the selfie camera.
+     * SMART blur, in percent (0..12), from the position of the focus slider alone (not the distance):
+     * 0% outside 30-95% of the way from macro towards infinity; 12% at 30% (nearest), falling in a straight line
+     * to 0% at 95%. 0% on the ultrawide and with more than 2 faces; capped at 12% (main) / 8% (telephoto); a fixed 7%
+     * on the selfie camera.
      */
     private fun smartTargetPct(): Float {
         if (faceCountNow() > 2) return 0f
         if (isFrontCamera(cfg.cameraId)) return 7f
         if (isUltrawideActive() && cfg.cameraId != "5") return 0f
-        val f = focusSliderFraction() ?: return 0f
-        if (f <= SMART_FAR) return 0f
-        var pct = 12f * ((f - SMART_FAR) / (SMART_FULL - SMART_FAR)).coerceIn(0f, 1f)
+        val f = oldSliderFraction() ?: return 0f
+        val p = 1f - f
+        if (p < 0.30f || p > 0.95f) return 0f
+        var pct = 12f * ((0.95f - p) / 0.65f).coerceIn(0f, 1f)
         pct = min(pct, if (isTeleActive()) 8f else 12f)
         // ID 5: 0% at 0.5x, easing into the normal behaviour by 1x
         if (cfg.cameraId == "5") pct *= ((zoom - 0.5f) / 0.5f).coerceIn(0f, 1f)
         return pct
     }
-
-    private val SMART_FAR = 0.30f   // slider position of a subject 5 m away: no blur at or beyond this
-    private val SMART_FULL = 0.75f  // slider position of a subject 2 m away: full smart blur from here to 1.5 m
 
     /** Blur in percent for portrait video: Smart = the algorithm above (0..12%), Manual = the fixed amount from the dialog. */
     private fun portraitTargetPct(): Float {
@@ -2136,7 +2142,7 @@ class CameraController(
                 )
             )
             if ((chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) > 0) {
-                (afRegion ?: if (cfg.faceAf && !pointingVertical) faceRegion else null)?.let {
+                (afRegion ?: if (cfg.faceAf && !pointingVertical && !portraitHeavy()) faceRegion else null)?.let {
                     b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it))
                 }
             }
@@ -2646,7 +2652,20 @@ class CameraController(
         sh.autoPortraitConfirmed && sh.detectedFaceCount in 1..2
 
     /** Apply the optional flat profile and/or selected filter; Natural otherwise stays untouched. */
+    private val segExec = Executors.newSingleThreadExecutor()
+
     private fun finishLook(bmp: Bitmap, sh: Shot): Bitmap {
+        // The person cut-out only depends on the picture's shape, not its colours, so it is made on another thread
+        // WHILE the look / detail / contrast passes run below (a standby cut-out from the preview skips the model entirely).
+        val needsCutout = sh.backgroundColorShift || autoPortraitSubject(sh)
+        var cut: CutoutCache.Cutout? = sh.cutout?.takeIf { needsCutout && CutoutCache.matches(it, bmp.width, bmp.height) }
+        var cutFuture: java.util.concurrent.Future<CutoutCache.Cutout?>? = null
+        if (needsCutout && cut == null) {
+            val small = CutoutCache.scaledForSeg(bmp)
+            cutFuture = segExec.submit<CutoutCache.Cutout?> {
+                try { CutoutCache.segmentSmall(small) } finally { small.recycle() }
+            }
+        }
         var out = Look.apply(bmp, sh.bw, sh.flat)
         if (out !== bmp) bmp.recycle()
         if ((sh.filterId > 0 && sh.filterIntensity > 0) || sh.flat || sh.bw) {
@@ -2687,11 +2706,8 @@ class CameraController(
         }
         // One cut-out serves portrait blur, colour shift and bokeh: the standby one from the live preview when it fits this
         // picture, otherwise a single segmentation of the finished photo (these effects used to run the model up to 3 times).
-        val needsCutout = sh.backgroundColorShift || autoPortraitSubject(sh)
-        var cut: CutoutCache.Cutout? = null
-        if (needsCutout) {
-            cut = sh.cutout?.takeIf { CutoutCache.matches(it, out.width, out.height) }
-                ?: CutoutCache.segmentSubject(out)
+        if (needsCutout && cut == null) {
+            cut = runCatching { cutFuture?.get(60, TimeUnit.SECONDS) }.getOrNull() ?: CutoutCache.segmentSubject(out)
         }
         // Portrait processing requires the user's five-minute confirmation and exactly one or two faces.
         // Blur follows Smart (distance based) or the Manual amount; 0 = no blur is applied.
@@ -2723,7 +2739,7 @@ class CameraController(
             out.recycle()
             out = rgb
         }
-        return out
+        return if (Perf.evGain != 1f) Look.applyGain(out, Perf.evGain).also { if (it !== out) out.recycle() } else out
     }
 
     private fun processShot(sh: Shot) {
@@ -2733,14 +2749,14 @@ class CameraController(
             val base = "IMG_${stamp}_L${sh.lens}"
             if (Build.VERSION.SDK_INT >= 34 && sh.format == ImageFormat.JPEG_R && !autoPortraitSubject(sh)) {
                 // Preserve native Ultra HDR when portrait confirmation is absent or the scene is not one/two faces.
-                saved = saveBytes(sh.jpegs.first(), "$base.jpg")
+                saved = saveBytes(sh.jpegs.first(), "$base.jpg", sh)
             } else if (Build.VERSION.SDK_INT >= 34 && sh.format == ImageFormat.JPEG_R && autoPortraitSubject(sh)) {
                 // Confirmed portrait effects require pixel processing, so this shot is saved as JPEG.
                 val bytes = sh.jpegs.first()
                 val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                     ?: throw IllegalStateException("Couldn't decode the Ultra HDR photo for face effects")
                 val out = finishLook(rotateBy(bmp, sh.rotDeg), sh)
-                saved = saveBitmap(out, "$base.jpg", sh.quality)
+                saved = saveBitmap(out, "$base.jpg", sh.quality, sh)
                 out.recycle()
             } else if (sh.hdr && sh.jpegs.size >= 4 && autoPortraitSubject(sh)) {
                 // Apply confirmed portrait effects to the HDR base exposure only for one or two faces.
@@ -2748,7 +2764,7 @@ class CameraController(
                 val bmp = BitmapFactory.decodeByteArray(baseBytes, 0, baseBytes.size)
                     ?: throw IllegalStateException("Couldn't decode the HDR base exposure for face effects")
                 val out = finishLook(bmp, sh)
-                saved = saveBitmap(out, "$base.jpg", sh.quality)
+                saved = saveBitmap(out, "$base.jpg", sh.quality, sh)
                 out.recycle()
             } else if (sh.hdr && sh.jpegs.size >= 4) {
                 // Four-frame order: -3 EV, 0 EV, +1 EV, +3 EV.
@@ -2759,7 +2775,7 @@ class CameraController(
                 val brightBytes = uprightJpeg(sh.jpegs[3], sh.rotDeg)
                 val blob = UltraHdr.build(baseBytes, darkBytes, midBrightBytes, brightBytes, sh.hdrFactor)
                 if (blob != null) {
-                    saved = saveBytes(blob, "$base.jpg")
+                    saved = saveBytes(blob, "$base.jpg", sh)
                     handler.post {
                         if (UltraHdr.recognised(blob) == false) {
                             ui.onMessage("Saved, but this phone's decoder didn't report an HDR gain map")
@@ -2768,7 +2784,7 @@ class CameraController(
                         }
                     }
                 } else {
-                    saved = saveBytes(baseBytes, "$base.jpg")
+                    saved = saveBytes(baseBytes, "$base.jpg", sh)
                     handler.post { ui.onMessage("Ultra HDR encoding failed; saved the normal 0 EV JPEG instead") }
                 }
             } else if (sh.format == ImageFormat.RAW_SENSOR) {
@@ -2778,13 +2794,13 @@ class CameraController(
                 img.close()
                 sh.image = null
                 val out = finishLook(rotateBy(dev, sh.rotDeg), sh)
-                saved = saveBitmap(out, "$base.jpg", sh.quality)
+                saved = saveBitmap(out, "$base.jpg", sh.quality, sh)
                 out.recycle()
             } else if (sh.jpegs.size > 1) {
                 // astro: several long frames added together (linear light) to make up the full exposure
                 val sum = FrameStack.sum(sh.jpegs) ?: throw IllegalStateException("Couldn't combine the frames")
                 val out = finishLook(rotateBy(sum, sh.rotDeg), sh)
-                saved = saveBitmap(out, "$base.jpg", sh.quality)
+                saved = saveBitmap(out, "$base.jpg", sh.quality, sh)
                 out.recycle()
             } else {
                 val bytes = sh.jpegs[0]
@@ -2794,11 +2810,11 @@ class CameraController(
                     sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh)) {
                     val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                     val out = finishLook(rotateBy(bmp, sh.rotDeg), sh)
-                    val u = saveBitmap(out, "$base.jpg", sh.quality)
+                    val u = saveBitmap(out, "$base.jpg", sh.quality, sh)
                     out.recycle()
                     u
                 } else {
-                    saveBytes(bytes, "$base.jpg")
+                    saveBytes(bytes, "$base.jpg", sh)
                 }
             }
         } catch (t: Throwable) {
@@ -2861,18 +2877,91 @@ class CameraController(
         ctx.contentResolver.update(uri, v, null, null)
     }
 
-    private fun saveBytes(bytes: ByteArray, name: String): Uri {
+    private fun saveBytes(bytes: ByteArray, name: String, sh: Shot? = null): Uri {
         val uri = newImageUri(name, "image/jpeg")
         ctx.contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
+        writeExif(uri, sh)
         finishImageUri(uri)
         return uri
     }
 
-    private fun saveBitmap(bmp: Bitmap, name: String, q: Int): Uri {
+    private fun saveBitmap(bmp: Bitmap, name: String, q: Int, sh: Shot? = null): Uri {
         val uri = newImageUri(name, "image/jpeg")
         ctx.contentResolver.openOutputStream(uri)!!.use { bmp.compress(Bitmap.CompressFormat.JPEG, q, it) }
+        writeExif(uri, sh)
         finishImageUri(uri)
         return uri
+    }
+
+    /** Where the photo / video was taken (set by the UI when Tools > Location tag is on and permission is granted). */
+    @Volatile var locationProvider: (() -> android.location.Location?)? = null
+
+    /**
+     * Writes the metadata a gallery or editor expects: make / model / software, date and time zone, exposure time, ISO,
+     * aperture, focal length (and 35 mm equivalent), exposure bias, white balance, flash, lens, picture size and GPS.
+     * Values come from the capture result when it is there, otherwise from the current settings.
+     */
+    private fun writeExif(uri: Uri, sh: Shot?) {
+        try {
+            ctx.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
+                val ex = android.media.ExifInterface(pfd.fileDescriptor)
+                val now = Date()
+                val stamp = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(now)
+                val tz = java.util.TimeZone.getDefault().getOffset(now.time) / 60000
+                val offset = "%s%02d:%02d".format(if (tz < 0) "-" else "+", Math.abs(tz) / 60, Math.abs(tz) % 60)
+                ex.setAttribute(android.media.ExifInterface.TAG_MAKE, Build.MANUFACTURER)
+                ex.setAttribute(android.media.ExifInterface.TAG_MODEL, Build.MODEL)
+                ex.setAttribute(android.media.ExifInterface.TAG_SOFTWARE, "Iris Cam")
+                ex.setAttribute(android.media.ExifInterface.TAG_DATETIME, stamp)
+                ex.setAttribute(android.media.ExifInterface.TAG_DATETIME_ORIGINAL, stamp)
+                ex.setAttribute(android.media.ExifInterface.TAG_DATETIME_DIGITIZED, stamp)
+                ex.setAttribute(android.media.ExifInterface.TAG_OFFSET_TIME, offset)
+                ex.setAttribute(android.media.ExifInterface.TAG_OFFSET_TIME_ORIGINAL, offset)
+                ex.setAttribute(android.media.ExifInterface.TAG_COLOR_SPACE, "1")
+                if (ex.getAttribute(android.media.ExifInterface.TAG_ORIENTATION) == null)
+                    ex.setAttribute(android.media.ExifInterface.TAG_ORIENTATION, "1")
+                if (sh != null) {
+                    val r = sh.result
+                    val ch = sh.chars
+                    val expNs = r?.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+                    if (expNs != null && expNs > 0) {
+                        ex.setAttribute(android.media.ExifInterface.TAG_EXPOSURE_TIME, "%.9f".format(Locale.US, expNs / 1e9))
+                    }
+                    val iso = r?.get(CaptureResult.SENSOR_SENSITIVITY)
+                    if (iso != null) ex.setAttribute(android.media.ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, iso.toString())
+                    val ap = r?.get(CaptureResult.LENS_APERTURE) ?: ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.firstOrNull()
+                    if (ap != null) ex.setAttribute(android.media.ExifInterface.TAG_F_NUMBER, "%.2f".format(Locale.US, ap))
+                    val fl = r?.get(CaptureResult.LENS_FOCAL_LENGTH) ?: ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
+                    if (fl != null) {
+                        ex.setAttribute(android.media.ExifInterface.TAG_FOCAL_LENGTH, "${(fl * 1000).roundToInt()}/1000")
+                        val size = ch.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+                        if (size != null && size.width > 0f && size.height > 0f) {
+                            val diag = Math.hypot(size.width.toDouble(), size.height.toDouble())
+                            val eq = (fl * 43.2666 / diag * (if (zoom > 1f) zoom else 1f)).roundToInt()
+                            ex.setAttribute(android.media.ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, eq.toString())
+                        }
+                    }
+                    ex.setAttribute(android.media.ExifInterface.TAG_LENS_MODEL, runCatching { cameraLabel(sh.lens) }.getOrDefault(sh.lens))
+                    ex.setAttribute(android.media.ExifInterface.TAG_LENS_MAKE, Build.MANUFACTURER)
+                    val awbAuto = (r?.get(CaptureResult.CONTROL_AWB_MODE) ?: CameraMetadata.CONTROL_AWB_MODE_AUTO) == CameraMetadata.CONTROL_AWB_MODE_AUTO
+                    ex.setAttribute(android.media.ExifInterface.TAG_WHITE_BALANCE, if (awbAuto) "0" else "1")
+                    val aeOff = r?.get(CaptureResult.CONTROL_AE_MODE) == CameraMetadata.CONTROL_AE_MODE_OFF
+                    ex.setAttribute(android.media.ExifInterface.TAG_EXPOSURE_MODE, if (aeOff) "1" else "0")
+                    ex.setAttribute(android.media.ExifInterface.TAG_EXPOSURE_PROGRAM, if (aeOff) "1" else "2")
+                    val fired = r?.get(CaptureResult.FLASH_STATE) == CameraMetadata.FLASH_STATE_FIRED
+                    ex.setAttribute(android.media.ExifInterface.TAG_FLASH, if (fired) "1" else "0")
+                    val bias = cfg.ev * evStepEv + cfg.evExtra
+                    ex.setAttribute(android.media.ExifInterface.TAG_EXPOSURE_BIAS_VALUE, "${(bias * 100).roundToInt()}/100")
+                    ex.setAttribute(android.media.ExifInterface.TAG_METERING_MODE, "5")
+                    ex.setAttribute(android.media.ExifInterface.TAG_SCENE_CAPTURE_TYPE, if (sh.portraitPhotoMode) "2" else "0")
+                    ex.setAttribute(android.media.ExifInterface.TAG_USER_COMMENT, "Iris Cam")
+                }
+                locationProvider?.invoke()?.let { ex.setGpsInfo(it) }
+                ex.saveAttributes()
+            }
+        } catch (_: Throwable) {
+            // metadata is best effort: the photo itself is already saved
+        }
     }
 
     /** Sensor details per lens, shown in Phone capabilities while in photo mode. */
@@ -3161,6 +3250,15 @@ class CameraController(
         afLocked = lock
         updateRepeating()
         if (lock) triggerAf()
+        ui.onStateChanged()
+    }
+
+    /** FOCUS LOCK: focuses once and holds that focus until it is switched off (auto focus mode only). */
+    fun toggleFocusLock() {
+        if (manualFocus) return
+        afLocked = !afLocked
+        updateRepeating()
+        if (afLocked) triggerAf()
         ui.onStateChanged()
     }
 

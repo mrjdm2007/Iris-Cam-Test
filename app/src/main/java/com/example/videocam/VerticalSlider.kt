@@ -39,6 +39,9 @@ class VerticalSlider(ctx: Context) : View(ctx) {
         textSize = 13f * density
         textAlign = Paint.Align.RIGHT
     }
+    /** Closest focus of the lens in diopters (set by the activity); ticks and the thumb text are real distances. */
+    var nearDiopters = 0f
+        set(v) { if (v != field) { field = v; invalidate() } }
     private val thumb = Paint(Paint.ANTI_ALIAS_FLAG)
     private val tickText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xAAFFFFFF.toInt()
@@ -55,8 +58,9 @@ class VerticalSlider(ctx: Context) : View(ctx) {
     /** Distance in the slider's own scale (metres), "∞" at the far end. */
     private fun distanceText(f: Float): String {
         if (f <= 0.02f) return "\u221E"
-        val m = CameraController.FOCUS_NEAR_M / f
-        return if (m < 10f) "%.1fm".format(m) else "%.0fm".format(m)
+        if (nearDiopters <= 0f) return "%.0f".format(f * 100f)
+        val m = 1f / (f * nearDiopters)
+        return if (m < 1f) "%.0fcm".format(m * 100f) else if (m < 10f) "%.1fm".format(m) else "%.0fm".format(m)
     }
 
     private fun yFor(f: Float) = pad + f * (height - 2 * pad)
@@ -75,10 +79,12 @@ class VerticalSlider(ctx: Context) : View(ctx) {
             val y = yFor(i / 10f)
             canvas.drawLine(cx - 4 * density, y, cx + 4 * density, y, tick)
         }
-        for ((m, f) in TICKS) {
+        if (nearDiopters > 0f) for ((label, metres) in TICKS) {
+            val f = 1f / (metres * nearDiopters)
+            if (f > 1f || f < 0.03f) continue
             val y = yFor(f)
             canvas.drawLine(cx - 11 * density, y, cx + 11 * density, y, tick)
-            canvas.drawText(m, cx + 13 * density, y + 3 * density, tickText)
+            canvas.drawText(label, cx + 13 * density, y + 3 * density, tickText)
         }
         canvas.drawText("\u221E", cx, pad - 14 * density, text)
         canvas.drawText("NEAR", cx, height - pad + 26 * density, text)
@@ -115,6 +121,6 @@ class VerticalSlider(ctx: Context) : View(ctx) {
     private companion object {
         const val Color_WHITE = -1 // 0xFFFFFFFF
         /** Labelled ticks: distance label and slider position (1.5 m / distance). */
-        val TICKS = listOf("1.5" to 1f, "2" to 0.75f, "3" to 0.5f, "5" to 0.3f, "10" to 0.15f)
+        val TICKS = listOf("10cm" to 0.1f, "20cm" to 0.2f, "50cm" to 0.5f, "1m" to 1f, "2m" to 2f, "5m" to 5f)
     }
 }

@@ -132,6 +132,7 @@ class CropRenderer(
     var segIntervalNs = 166_000_000L
     private var uPStrength = 0
     private var uSat = 0
+    private var uEvGain = 0
     private var lastFrameTs = 0L
     private var framesSinceStart = 0
     @Volatile
@@ -362,7 +363,7 @@ class CropRenderer(
             "uniform vec4 uR;uniform vec4 uG;uniform vec4 uB;uniform vec4 uA;uniform vec4 uOffset;" +
             "uniform int uEffect;uniform float uStrength;uniform float uContrast;uniform vec2 uTexel;" +
             "uniform sampler2D uLut;uniform float uLutOn;uniform float uLutN;uniform float uLutStrength;uniform float uRedChroma;" +
-            "uniform sampler2D uMask;uniform sampler2D uBlur;uniform float uPortrait;uniform float uPStrength;uniform vec2 uView;uniform float uSat;" +
+            "uniform sampler2D uMask;uniform sampler2D uBlur;uniform float uPortrait;uniform float uPStrength;uniform vec2 uView;uniform float uSat;uniform float uEvGain;" +
             "vec3 lutSample(vec3 c){" +
             "float n=uLutN;float bz=c.b*(n-1.0);float b0=floor(bz);float b1=min(b0+1.0,n-1.0);float fb=bz-b0;" +
             "float y=(c.g*(n-1.0)+0.5)/n;float rx=c.r*(n-1.0)+0.5;" +
@@ -378,6 +379,7 @@ class CropRenderer(
             "vec3 rgb=(g.rgb-vec3(0.5))*contrast+vec3(0.5);" +
             "if(uLutOn>0.5){vec3 lc=clamp(rgb,0.0,1.0);rgb=mix(lc,lutSample(lc),uLutStrength);}" +
             "if(abs(uSat-1.0)>0.001){float sl=dot(rgb,vec3(0.2126,0.7152,0.0722));rgb=mix(vec3(sl),rgb,uSat);}" +
+            "rgb*=uEvGain;" +
             "if(uEffect==14){vec3 b=(texture2D(sTex,vTc+vec2(uTexel.x*3.0,0.0)).rgb+" +
             "texture2D(sTex,vTc-vec2(uTexel.x*3.0,0.0)).rgb+" +
             "texture2D(sTex,vTc+vec2(0.0,uTexel.y*3.0)).rgb+" +
@@ -417,6 +419,7 @@ class CropRenderer(
         uBlur = GLES20.glGetUniformLocation(program, "uBlur")
         uPStrength = GLES20.glGetUniformLocation(program, "uPStrength")
         uSat = GLES20.glGetUniformLocation(program, "uSat")
+        uEvGain = GLES20.glGetUniformLocation(program, "uEvGain")
         uMask = GLES20.glGetUniformLocation(program, "uMask")
         uFlipY = GLES20.glGetUniformLocation(program, "uFlipY")
         aPos = GLES20.glGetAttribLocation(program, "aPos")
@@ -505,6 +508,15 @@ class CropRenderer(
     }
 
     private fun draw() {
+        val t0 = System.nanoTime()
+        try {
+            drawImpl()
+        } finally {
+            SysStats.gpuNs.addAndGet(System.nanoTime() - t0)
+        }
+    }
+
+    private fun drawImpl() {
         val t = st ?: return
         try {
             if (!EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)) {
@@ -547,6 +559,7 @@ class CropRenderer(
             GLES20.glUniform1f(uPortrait, if (portraitOn) 1f else 0f)
             GLES20.glUniform1f(uPStrength, pStrength)
             GLES20.glUniform1f(uSat, saturation)
+            GLES20.glUniform1f(uEvGain, Perf.evGain)
             GLES20.glUniform2f(uView, outW.toFloat(), outH.toFloat())
             GLES20.glActiveTexture(GLES20.GL_TEXTURE3)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, blurTex)
@@ -726,7 +739,7 @@ class CropRenderer(
     private var compPool: java.util.concurrent.ExecutorService? = null
 
     private fun pool(): java.util.concurrent.ExecutorService =
-        compPool ?: java.util.concurrent.Executors.newFixedThreadPool(3).also { compPool = it }
+        compPool ?: java.util.concurrent.Executors.newFixedThreadPool((Perf.workers() - 1).coerceIn(1, 3)).also { compPool = it }
 
     /**
      * Merge a segmenter result (whole frame or a zoomed crop, [rect] in upright-frame uv, v up) into the shared

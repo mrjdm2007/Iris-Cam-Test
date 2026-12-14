@@ -126,6 +126,7 @@ class PreviewRenderer(
     private var uMask = 0
     private var uPortraitPeak = 0
     private var uSat = 0
+    private var uEvGain = 0
     private var maskTex = 0
     private var uploadedMaskVersion = -1
     private var maskUploadBuf: ByteBuffer? = null
@@ -231,7 +232,7 @@ class PreviewRenderer(
             "uniform vec4 uR;uniform vec4 uG;uniform vec4 uB;uniform vec4 uA;uniform vec4 uOffset;" +
             "uniform float uLutOn;uniform float uLutN;uniform float uLutStrength;" +
             "uniform float uPeak;uniform float uFalse;uniform vec2 uTexel;uniform float uRedChroma;" +
-            "uniform sampler2D uMask;uniform float uPortraitPeak;uniform float uSat;" +
+            "uniform sampler2D uMask;uniform float uPortraitPeak;uniform float uSat;uniform float uEvGain;" +
             "float luma(vec3 c){return dot(c,vec3(0.2126,0.7152,0.0722));}" +
             "vec3 lutSample(vec3 c){" +
             "float n=uLutN;float bz=c.b*(n-1.0);float b0=floor(bz);float b1=min(b0+1.0,n-1.0);float fb=bz-b0;" +
@@ -253,6 +254,7 @@ class PreviewRenderer(
             "vec3 rgb=clamp(g.rgb,0.0,1.0);" +
             "if(uLutOn>0.5){rgb=mix(rgb,lutSample(rgb),uLutStrength);}" +
             "if(abs(uSat-1.0)>0.001){float sl=luma(rgb);rgb=mix(vec3(sl),rgb,uSat);}" +
+            "rgb*=uEvGain;" +
             "float rl=dot(rgb,vec3(0.2126,0.7152,0.0722));rgb.r=rl+(rgb.r-rl)*uRedChroma;" +
             "rgb=clamp(rgb,0.0,1.0);" +
             "vec3 outc=rgb;" +
@@ -295,6 +297,7 @@ class PreviewRenderer(
         uMask = GLES20.glGetUniformLocation(program, "uMask")
         uPortraitPeak = GLES20.glGetUniformLocation(program, "uPortraitPeak")
         uSat = GLES20.glGetUniformLocation(program, "uSat")
+        uEvGain = GLES20.glGetUniformLocation(program, "uEvGain")
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aTc = GLES20.glGetAttribLocation(program, "aTc")
 
@@ -378,6 +381,15 @@ class PreviewRenderer(
     }
 
     private fun draw() {
+        val t0 = System.nanoTime()
+        try {
+            drawImpl()
+        } finally {
+            SysStats.gpuNs.addAndGet(System.nanoTime() - t0)
+        }
+    }
+
+    private fun drawImpl() {
         val t = st ?: return
         try {
             EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)
@@ -443,6 +455,7 @@ class PreviewRenderer(
             }
             GLES20.glUniform1f(uRedChroma, if (clean) 1f else grade.redChroma)
             GLES20.glUniform1f(uSat, if (clean) 1f else grade.saturation)
+            GLES20.glUniform1f(uEvGain, if (clean) 1f else Perf.evGain)
             GLES20.glUniform1f(uLutOn, if (!clean && lut != null) 1f else 0f)
             GLES20.glUniform1f(uLutN, lutN.toFloat())
             GLES20.glUniform1f(uLutStrength, grade.lutStrength.coerceIn(0f, 1f))

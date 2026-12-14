@@ -190,3 +190,23 @@ The GitHub Actions workflow builds `:app:assembleDebug` using JDK 17 and Gradle 
 - Portrait blur gate: blur only while focus distance is 0.5 m to 1.8 m (slider unchanged).
 - Master portrait moved to the IMAGE menu; long-press 1.4x unchanged.
 - Standby cut-out every 15th preview frame, only with Portrait on and a face found.
+
+## v22
+
+- Removed animal eye AF and its ML Kit object-detection / image-labeling dependencies (the files that caused the build error). Eye AF is off when more than one face is visible.
+- Smart/Manual blur gate: artificial blur only while the ORIGINAL focus slider (fraction of the lens's full focus range) is 40-90% of the way from the near end towards infinity; Smart = 12% at 40%, falling to 0% at 90%. The on-screen slider stays distance based (1.5 m near end).
+- Face scanning is off while the original slider is 30-95% (0 = infinity, 1 = closest focus), and in 1080p60 portrait video (which also has noise reduction, face AF and eye AF off).
+- FOCUS LOCK button under AF/MF. Looks on/off switch at the top of LOOKS. Master portrait is off at every launch; the app always opens in photo mode; video edge enhancement defaults to Off.
+- Exposure wheel -5..+5 EV (camera EV range first, remaining stops added digitally: preview, video GL path, photo).
+- TOOLS: Performance (Auto or N cores; Perf.kt), Live CPU/GPU/RAM (SysStats.kt; GPU is an estimate when the phone's counter can't be read, shown as GPU~), Palm gesture shutter (PalmShutter.kt, ML Kit pose detection), Location tag.
+- Camera-app intent filters (STILL_IMAGE_CAMERA, IMAGE_CAPTURE, VIDEO_CAMERA...) so Iris Cam appears in the gesture / camera picker.
+- Upside-down (reverse portrait) orientation handled.
+- EXIF written on every photo (make, model, software, dates, exposure, ISO, f-number, focal length, lens, WB, flash, bias, GPS if enabled); video gets title/description/GPS.
+- Not compiled here: build with GitHub Actions and send errors.
+
+## v23
+
+- Focus slider runs macro (bottom) to infinity (top) over the lens's whole range again; ticks and thumb show real distances (cm / m).
+- Palm shutter and the pose-detection dependency removed.
+- Artificial blur only between 30% and 95% of the slider measured from macro towards infinity (Smart: 12% at 30%, falling to 0% at 95%; Manual: the fixed amount inside the same range).
+- Faster photos: the person cut-out is now made on a second thread while the look / detail passes run (it used to run after them); standby cut-outs and eye scanning pause while a photo is processing.

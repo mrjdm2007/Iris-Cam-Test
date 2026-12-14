@@ -108,7 +108,7 @@ data class Config(
     var fastMovingObjects: Boolean = false, // short-exposure photo mode; main lens only
     var photoLook: Int = 0,          // 0 natural, 1 golden hour, 2 dream glow
     var photoNr: Int = 1,            // photo noise reduction: 0 minimal, 1 standard, 2 high
-    var edgeLevel: Int = 1,          // video edge enhancement: 0 off, 1 standard (camera default), 2 high
+    var edgeLevel: Int = 0,          // video edge enhancement: 0 off, 1 standard (camera default), 2 high
     var photoEdgeLevel: Int = 1,     // photo edge enhancement: 0 off, 1 standard (camera default), 2 high
     var sensorOutput: Boolean = false, // image menu: no processing (sensor output); portrait and bokeh stay on
     var highlightMeter: Boolean = false, // highlight-weighted metering: exposure follows how much of the picture clips
@@ -123,8 +123,9 @@ data class Config(
     var lensKeys: Boolean = false,   // show the 0.5x / 1x / 2.7x shortcut buttons
     var haptics: Boolean = true,     // subtle shutter and manual slider feedback
     var gentleExposure: Boolean = false, // video: exposure changes ramp over 3 seconds instead of jumping
+    var evExtra: Float = 0f,             // exposure compensation (stops) beyond the camera's own EV range, applied digitally
     var portraitSmart: Boolean = true,   // portrait blur: true = Smart blur (distance based algorithm), false = Manual (fixed amount)
-    var ver: Int = 20
+    var ver: Int = 22
 ) {
     fun copyFrom(o: Config) {
         cameraId = o.cameraId
@@ -209,6 +210,7 @@ data class Config(
         haptics = o.haptics
         gentleExposure = o.gentleExposure
         portraitSmart = o.portraitSmart
+        evExtra = o.evExtra
         ver = o.ver
     }
 
@@ -295,6 +297,7 @@ data class Config(
         .put("haptics", haptics)
         .put("gentleExposure", gentleExposure)
         .put("portraitSmart", portraitSmart)
+        .put("evExtra", evExtra.toDouble())
         .put("ver", ver)
         .toString()
 
@@ -427,7 +430,7 @@ data class Config(
                 photoNr = o.optInt("photoNr", if (o.optBoolean("photoNrOff", false)) 0 else d.photoNr),
                 // v19: video edge enhancement "Off" was the old default and made footage softer than the camera's
                 // own pipeline; move untouched "Off" to the camera default (Standard).
-                edgeLevel = o.optInt("edgeLevel", 1).coerceIn(0, 2).let { if (oldVersion < 19 && it == 0) 1 else it },
+                edgeLevel = if (oldVersion < 22) 0 else o.optInt("edgeLevel", 0).coerceIn(0, 2), // video edge enhancement is off by default
                 photoEdgeLevel = o.optInt("photoEdgeLevel", d.photoEdgeLevel).coerceIn(0, 2),
                 sensorOutput = o.optBoolean("sensorOutput", d.sensorOutput),
                 highlightMeter = o.optBoolean("highlightMeter", d.highlightMeter),
@@ -444,7 +447,8 @@ data class Config(
                 haptics = o.optBoolean("haptics", d.haptics),
                 gentleExposure = o.optBoolean("gentleExposure", d.gentleExposure),
                 portraitSmart = o.optBoolean("portraitSmart", d.portraitSmart),
-                ver = maxOf(20, o.optInt("ver", d.ver)) // stamp the current schema so one-time migrations do not repeat
+                evExtra = o.optDouble("evExtra", 0.0).toFloat().coerceIn(-5f, 5f),
+                ver = maxOf(22, o.optInt("ver", d.ver)) // stamp the current schema so one-time migrations do not repeat
             )
         }
     }

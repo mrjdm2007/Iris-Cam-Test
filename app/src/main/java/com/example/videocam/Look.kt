@@ -340,6 +340,15 @@ object Look {
         // Video applies red-chroma correction and contrast in the final EGL shader stage.
         withRgb(intensityMatrix(id, intensity, reduceRedChroma = false), red, green, blue).array.copyOf()
 
+    /** Brightens a still by [gain] (digital exposure compensation beyond the camera's EV range). */
+    fun applyGain(src: Bitmap, gain: Float): Bitmap {
+        if (kotlin.math.abs(gain - 1f) < 0.01f) return src
+        val m = ColorMatrix(floatArrayOf(gain, 0f, 0f, 0f, 0f, 0f, gain, 0f, 0f, 0f, 0f, 0f, gain, 0f, 0f, 0f, 0f, 0f, 1f, 0f))
+        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        Canvas(out).drawBitmap(src, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = ColorMatrixColorFilter(m) })
+        return out
+    }
+
     /** Apply RGB channel gains to a still image; returns src unchanged at neutral settings. */
     fun applyRgb(src: Bitmap, red: Int, green: Int, blue: Int): Bitmap {
         if (red == 100 && green == 100 && blue == 100) return src

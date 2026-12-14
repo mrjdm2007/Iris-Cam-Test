@@ -132,6 +132,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private var eyeFaceStreak = 0
     private lateinit var tPortrait: TextView
     private lateinit var tLut: TextView
+    private lateinit var lockChip: TextView
+    private lateinit var statsView: TextView
+    private val statsTick = object : Runnable {
+        override fun run() {
+            updateStats()
+            ui.postDelayed(this, 1000L)
+        }
+    }
     /** LUT preview button (video only): the preview shows the look only while this is on. Recording always has the look. */
     private var lutPreviewOn = false
     private val cutoutSeg by lazy { StandbyCutout() }
@@ -155,8 +163,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
         override fun onAccuracyChanged(s: Sensor?, a: Int) {}
     }
 
-    /** Eye autofocus also looks for animals (head area) when no person is found. */
-    private fun eyeAnimals(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("eye_animals", true)
     private var eyeMisses = 0
     private lateinit var falseLegend: TextView
     private lateinit var grid: GridOverlayView
@@ -329,6 +335,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         store = Store(this)
         cfg = store.load("last") ?: Config()
+        cfg.mode = 1 // the app always opens in photo mode
+        if (intent?.action == "android.media.action.VIDEO_CAMERA" || intent?.action == "android.media.action.VIDEO_CAPTURE") cfg.mode = 0
+        Perf.cores = getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("perf_cores", 0)
+        Perf.evGain = Math.pow(2.0, (cfg.evExtra / 2.2f).toDouble()).toFloat()
         if (pendingQ14Exit) {
             // The 1.4x zoom is not kept across launches, so 1.4x mode ends with the app: put the settings back.
             val ui14 = getSharedPreferences("iris_ui", MODE_PRIVATE)
@@ -357,6 +367,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         buildUi()
         rebuildSamplers()
         cam = CameraController(this, tv, cfg, store, this)
+        cam.locationProvider = { currentLocation() }
         // The 1× physical main camera is the default. Migrate the previous logical
         // multi-camera default so the lens-cycle button starts on the real 1× lens.
         if (cfg.cameraId.isBlank() || cfg.cameraId !in cam.cameraIds || cfg.cameraId == "5") {
@@ -458,13 +469,18 @@ class MainActivity : Activity(), CameraController.Callbacks {
             if (s != null) sm.registerListener(gravityListener, s, SensorManager.SENSOR_DELAY_NORMAL)
         }
         ui.post(ticker)
-        cam.onPreviewFrame = { if (++previewFrameNo % 15L == 0L) sampleCutout() } // every 15th preview frame
+        cam.onPreviewFrame = {
+            val n = ++previewFrameNo
+            if (n % 15L == 0L) sampleCutout() // every 15th preview frame
+        }
+        ui.post(statsTick)
     }
 
     override fun onPause() {
         runCatching { (getSystemService(SENSOR_SERVICE) as SensorManager).unregisterListener(gravityListener) }
         ui.removeCallbacks(ticker)
         cam.onPreviewFrame = null
+        ui.removeCallbacks(statsTick)
         CutoutCache.standby = null
         cancelCountdown()
         cancelExpPull()
@@ -1147,6 +1163,37 @@ class MainActivity : Activity(), CameraController.Callbacks {
         return false
     }
 
+    /** Selects look [id] (0 = none) for photo and video and rebuilds what depends on it. */
+    private fun selectLook(id: Int, announce: Boolean) {
+        cfg.filterId = id
+        cfg.bw = id == 1
+        cfg.blue = false
+        cfg.glow = false
+        cfg.photoLook = 0
+        cfg.flat = false
+        cfgDirty = true
+        store.save("last", cfg) // the last look is remembered
+        // The recording EGL pipeline is created when Camera2 is configured.
+        // Rebuild it whenever the selected video look changes so the encoder
+        // receives the filtered renderer surface, not the raw recorder surface.
+        if (cfg.mode == 0) streamChanged() else applyLive()
+        if (announce) toast(if (id == 0) "Looks off" else "${Look.FILTER_NAMES[id]} selected")
+        refreshUi()
+    }
+
+    /** Universal looks switch: off remembers the current look, on brings it back. */
+    private fun toggleLooks() {
+        if (!idle() || lookLocked()) return
+        val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
+        if (cfg.filterId != 0) {
+            ui.edit().putInt("look_backup", cfg.filterId).apply()
+            selectLook(0, true)
+        } else {
+            val b = ui.getInt("look_backup", 0)
+            if (b == 0) toast("No look to switch on. Pick one under LOOKS") else selectLook(b, true)
+        }
+    }
+
     private fun toggleLutPreview() {
         if (cfg.filterId == 0) {
             toast("No look selected. Pick one under LOOKS first")
@@ -1259,6 +1306,17 @@ class MainActivity : Activity(), CameraController.Callbacks {
         root.addView(grid, lp(MATCH, MATCH, Gravity.CENTER))
         eyeView = EyeBoxView(this)
         root.addView(eyeView, lp(MATCH, MATCH, Gravity.CENTER))
+        // live CPU / GPU / RAM load in the very corner: no padding, tiny, colour coded green / yellow / red
+        statsView = TextView(this).apply {
+            textSize = 8.5f
+            typeface = android.graphics.Typeface.MONOSPACE
+            includeFontPadding = false
+            setPadding(0, 0, 0, 0)
+            setShadowLayer(3f, 0f, 0f, Color.BLACK)
+            isClickable = false
+            isFocusable = false
+        }
+        root.addView(statsView, lp(WRAP, WRAP, Gravity.TOP or Gravity.START))
         histView = HistogramView(this)
         histView.visibility = if (histogramOn()) View.VISIBLE else View.GONE
         drag("histogram", histView, dp(104), dp(48), Gravity.TOP or Gravity.START, dp(150), dp(80), 0, 0)
@@ -1421,6 +1479,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
             refreshUi()
         }
+        lockChip = chip("FOCUS LOCK") {
+            if (!cam.manualFocus) {
+                cam.toggleFocusLock()
+                refreshUi()
+            }
+        }
         aChip = chip("Set A") {
             slider.markA = slider.fraction
             slider.invalidate()
@@ -1435,7 +1499,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             refreshUi()
         }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        listOf(afChip, aChip, bChip, rackChip, rackTimeChip).forEach {
+        listOf(afChip, lockChip, aChip, bChip, rackChip, rackTimeChip).forEach {
             col.addView(it, LinearLayout.LayoutParams(dp(78), WRAP).apply { setMargins(0, dp(3), 0, dp(3)) })
         }
         drag("focusTools", col, WRAP, WRAP, Gravity.END or Gravity.TOP, 0, dp(56), dp(76), 0)
@@ -1768,6 +1832,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 if (o == OrientationEventListener.ORIENTATION_UNKNOWN) return
                 val target = when {
                     o >= 330 || o < 30 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    o in 150..210 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT // phone held upside down (low angle)
                     o in 60..120 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
                     o in 240..300 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
                     else -> return
@@ -1777,7 +1842,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     val wasPortrait = isPortrait()
                     photoOri = target
                     requestedOrientation = target
-                    if (!wasPortrait && target != ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
+                    if (!wasPortrait && target != ActivityInfo.SCREEN_ORIENTATION_PORTRAIT && target != ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT) {
                         root.postDelayed({
                             if (cfg.mode == 1) {
                                 cam.refreshPreviewLayout()
@@ -1789,7 +1854,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 }
                 if (cam.recording || cam.busy || target == videoOri) return
                 val wasPortrait = cfg.portrait
-                val nowPortrait = target == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                val nowPortrait = target == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT || target == ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
                 videoOri = target
                 if (wasPortrait != nowPortrait) {
                     if (nowPortrait) {
@@ -2100,10 +2165,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
     /** Every 15th preview frame in photo mode with Portrait on: cut out the person in the live preview, but only while a face is found. */
     private fun sampleCutout() {
         if (!::cam.isInitialized || !::tv.isInitialized) return
-        val want = cfg.mode == 1 && !cam.busy && !cam.pointingVertical && tv.isAvailable && tv.width > 0 &&
+        val want = cfg.mode == 1 && !cam.busy && !cam.processing && !cam.pointingVertical && tv.isAvailable && tv.width > 0 &&
             cfg.portraitPhotoModeEnabled
         val now = SystemClock.elapsedRealtime()
-        val face = cam.liveFaceCount > 0 || (now - cam.mlFaceCountAtMs < 1500L && cam.mlFaceCount > 0)
+        val noScan = cam.oldSliderFraction()?.let { it in 0.30f..0.95f } == true
+        val face = !noScan && (cam.liveFaceCount > 0 || (now - cam.mlFaceCountAtMs < 1500L && cam.mlFaceCount > 0))
         if (face) cutoutFaceMs = now
         if (!want || now - cutoutFaceMs > 400L) {
             CutoutCache.standby = null // no face: no cut-out
@@ -2118,6 +2184,86 @@ class MainActivity : Activity(), CameraController.Callbacks {
             return
         }
         cutoutSeg.submit(bmp)
+    }
+
+    // ---------- live stats, performance ----------
+
+    private fun statsOn(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("stats_on", true)
+    private fun locationOn(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("location_on", false)
+
+    private fun loadColor(pct: Int): Int = when {
+        pct < 60 -> 0xFF4CD964.toInt()
+        pct < 85 -> 0xFFFFD60A.toInt()
+        else -> 0xFFFF453A.toInt()
+    }
+
+    private fun updateStats() {
+        if (!::statsView.isInitialized) return
+        if (::slider.isInitialized && ::cam.isInitialized) slider.nearDiopters = cam.minFocusDiopters
+        if (!statsOn()) {
+            statsView.visibility = View.GONE
+            return
+        }
+        statsView.visibility = View.VISIBLE
+        SysStats.update(this)
+        val sb = android.text.SpannableStringBuilder()
+        fun part(label: String, v: Int) {
+            val start = sb.length
+            sb.append(label).append(v.toString().padStart(3)).append("% ")
+            sb.setSpan(android.text.style.ForegroundColorSpan(loadColor(v)), start, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        part("CPU", SysStats.cpu)
+        part(if (SysStats.gpuEstimated) "GPU~" else "GPU", SysStats.gpu)
+        part("RAM", SysStats.ram)
+        statsView.text = sb
+    }
+
+    /** TOOLS > Performance: Auto, or a fixed number of worker cores for the heavy work. */
+    private fun showPerformanceDialog() {
+        val total = Perf.total()
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(4)) }
+        val label = TextView(this).apply { setTextColor(0xFFF3F0E8.toInt()); textSize = 14f }
+        val bar = SeekBar(this).apply { max = total; progress = Perf.cores.coerceIn(0, total) }
+        fun refresh() {
+            label.text = if (bar.progress == 0) "AUTO · all $total cores when needed" else "${bar.progress} of $total cores"
+        }
+        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
+                Perf.cores = value
+                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("perf_cores", value).apply()
+                refresh()
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+        val note = TextView(this).apply {
+            setTextColor(0xFFB8B4AA.toInt()); textSize = 12f; setPadding(0, dp(8), 0, 0)
+            text = "More cores make photo processing and portrait video faster and warmer; fewer run cooler and slower. Applies to the next photo or recording."
+        }
+        box.addView(label); box.addView(bar, LinearLayout.LayoutParams(MATCH, WRAP)); box.addView(note)
+        refresh()
+        MaterialAlertDialogBuilder(this).setTitle("Performance").setView(box).setPositiveButton("Done", null).show()
+    }
+
+    private fun toggleLocation() {
+        val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
+        val turnOn = !locationOn()
+        ui.edit().putBoolean("location_on", turnOn).apply()
+        if (turnOn && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 2)
+        }
+        toast(if (turnOn) "Location tag on" else "Location tag off")
+    }
+
+    /** Last known location for the photo / video GPS tag, or null when off, not allowed or unknown. */
+    private fun currentLocation(): android.location.Location? {
+        if (!locationOn() || checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) return null
+        val lm = getSystemService(LOCATION_SERVICE) as android.location.LocationManager
+        return runCatching {
+            lm.getProviders(true).mapNotNull { lm.getLastKnownLocation(it) }
+                .filter { System.currentTimeMillis() - it.time < 10 * 60_000L }
+                .maxByOrNull { it.time }
+        }.getOrNull()
     }
 
     // ---------- master portrait mode ----------
@@ -2748,25 +2894,15 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val items = presets.map { (label, id) ->
             val title = (if (cfg.filterId == id) "✓ " else "") + label
             title to {
-                if (idle() && !lookLocked()) {
-                    cfg.filterId = id
-                    cfg.bw = id == 1
-                    cfg.blue = false
-                    cfg.glow = false
-                    cfg.photoLook = 0
-                    cfg.flat = false
-                    cfgDirty = true
-                    store.save("last", cfg) // the last look is remembered
-                    // The recording EGL pipeline is created when Camera2 is configured.
-                    // Rebuild it whenever the selected video look changes so the encoder
-                    // receives the filtered renderer surface, not the raw recorder surface.
-                    if (cfg.mode == 0) streamChanged() else applyLive()
-                    toast("${Look.FILTER_NAMES[id]} selected")
-                }
+                if (idle() && !lookLocked()) selectLook(id, true)
             }
         }
         val activeIntensity = if (cfg.mode == 1) cfg.photoFilterIntensity else cfg.filterIntensity
-        return items + listOf(
+        val backup = getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("look_backup", 0)
+        val toggle = (if (cfg.filterId != 0) "Looks: ON · tap to switch all looks off"
+            else if (backup != 0) "Looks: OFF · tap to switch ${Look.FILTER_NAMES[backup.coerceIn(0, Look.FILTER_NAMES.lastIndex)]} back on"
+            else "Looks: OFF · pick a look below") to { toggleLooks() }
+        return listOf(toggle) + items + listOf(
             ("Import .cube LUT…" to { pickCube() }),
             ("Intensity: ${activeIntensity}%" to {
                 choose("Filter intensity", (0..100 step 10).map { "$it%" }) {
@@ -3104,6 +3240,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun toolsItemsAll(): List<Pair<String, () -> Unit>> = listOf(
+        "Performance: ${if (Perf.cores == 0) "Auto" else "${Perf.cores} of ${Perf.total()} cores"}…" to { showPerformanceDialog() },
+        "Live CPU / GPU / RAM: ${if (statsOn()) "On" else "Off"}" to {
+            getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("stats_on", !statsOn()).apply()
+            updateStats()
+        },
+        "Location tag (GPS in photos and videos): ${if (locationOn()) "On" else "Off"}" to { toggleLocation() },
         "Self-timer: ${if (cfg.timer == 0) "Off" else "${cfg.timer} s"}" to {
             choose("Self-timer", TIMERS.map { if (it == 0) "Off" else "$it seconds" }) {
                 cfg.timer = TIMERS[it]
@@ -3118,9 +3260,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
         "Autofocus: ${if (cfg.afFast) "Fast" else "Smooth"}" to {
             cfg.afFast = !cfg.afFast
             applyLive()
-        },
-        "Eye autofocus for animals (head area): ${if (eyeAnimals()) "On" else "Off"}" to {
-            getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("eye_animals", !eyeAnimals()).apply()
         },
         "Eye autofocus: ${if (cfg.faceAf) "On" else "Off"}" to {
             cfg.faceAf = !cfg.faceAf
@@ -3240,8 +3379,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
         audioMeter.visibility = if (cfg.mode == 0) View.VISIBLE else View.GONE
         setActive(tTimer, cfg.timer > 0)
 
-        afChip.text = if (cam.manualFocus) "MF" else if (cam.afLocked) "AF LOCK" else "AF"
+        afChip.text = if (cam.manualFocus) "MF" else "AF"
         setActive(afChip, !cam.manualFocus)
+        lockChip.visibility = if (cam.manualFocus) View.GONE else View.VISIBLE
+        lockChip.text = if (cam.afLocked) "LOCKED" else "FOCUS LOCK"
+        setActive(lockChip, cam.afLocked)
         rackChip.text = if (rackToB) "RACK A\u2192B" else "RACK B\u2192A"
         setActive(rackChip, false)
         rackTimeChip.text = "${rackSeconds}s"
@@ -3343,10 +3485,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     listOf(100f, 200f, 400f, 800f, 1600f, 3200f)
                 ) { "${it.toInt()}" }
             } else {
-                expSlider.configure(-2f, 2f, false, listOf(-2f, -1f, 0f, 1f, 2f)) { "%+.0f".format(it) }
+                expSlider.configureWheel(-5f, 5f) // spinning wheel, -5 to +5 EV
             }
         }
-        expSlider.setZoomSilently(if (manual) cfg.iso.toFloat() else cfg.ev * cam.evStepEv)
+        expSlider.setZoomSilently(if (manual) cfg.iso.toFloat() else cfg.ev * cam.evStepEv + cfg.evExtra)
     }
 
     private fun refreshZoomSlider() {
@@ -3901,10 +4043,17 @@ class MainActivity : Activity(), CameraController.Callbacks {
             if (ni == cfg.iso) return
             cfg.iso = ni
         } else {
+            // The camera's own compensation covers what it can; stops beyond its range are added digitally (preview, video, photo).
             val er = cam.evRange
-            val ne = (v / cam.evStepEv).roundToInt().coerceIn(er.lower, er.upper)
-            if (ne == cfg.ev) return
-            cfg.ev = ne
+            val step = cam.evStepEv
+            val total = v.coerceIn(-5f, 5f)
+            val hw = (total / step).roundToInt().coerceIn(er.lower, er.upper)
+            var extra = total - hw * step
+            if (Math.abs(extra) < 0.05f) extra = 0f
+            if (hw == cfg.ev && Math.abs(extra - cfg.evExtra) < 0.01f) return
+            cfg.ev = hw
+            cfg.evExtra = extra
+            Perf.evGain = Math.pow(2.0, (extra / 2.2f).toDouble()).toFloat()
         }
         cfgDirty = true
         cam.updateRepeating()
@@ -4332,14 +4481,17 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun sampleEyes() {
         if (!::eyeView.isInitialized) return
         val vertical = cam.pointingVertical
-        if (!cfg.faceAf || cam.manualFocus || !tv.isAvailable || tv.width <= 0 || vertical) {
+        // No face scanning while the focus slider is at 30-95% (close-up / macro range), and none in 1080p 60 portrait video.
+        val noScan = cam.oldSliderFraction()?.let { it in 0.30f..0.95f } == true || (cfg.mode == 0 && cam.portraitHeavy())
+        if (!cfg.faceAf || cam.manualFocus || !tv.isAvailable || tv.width <= 0 || vertical || noScan) {
+            cam.mlFaceCount = 0
             eyeView.hide()
             eyeFilter.reset()
             eyeStable = 0
             eyeFaceStreak = 0
             cam.mlKitActive = false
             // phone pointing at the sky / ground: no Face AF and no Eye AF, the camera's own AF takes over
-            if (vertical && cfg.faceAf) cam.clearEyeFocus()
+            if ((vertical || noScan) && cfg.faceAf) cam.clearEyeFocus()
             return
         }
         cam.mlKitActive = true
@@ -4371,7 +4523,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         // Eye AF is never used on the 0.5x ultrawide (Face AF still is).
         val eyeLensOk = cam.eyeAfAllowedOnLens()
-        eyeTracker.detect(bmp, eyeAnimals(), refine, onError = { msg ->
+        eyeTracker.detect(bmp, refine, onError = { msg ->
             // tell the user once in a while why nothing is being tracked
             if (now - lastEyeErrorMs > 30_000L) {
                 lastEyeErrorMs = now
@@ -4379,23 +4531,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
         }, allowEye = eyeLensOk) { det ->
             val t = SystemClock.elapsedRealtime()
-            if (det != null && det.animal) {
-                // animals: head area as before
-                eyeMisses = 0
-                eyeFaceStreak = 0
-                cam.mlFaceCount = 0
-                cam.mlFaceCountAtMs = t
-                val (ex, ey) = eyeFilter.update(det.eyeX, det.eyeY, t)
-                eyeView.show(ex, ey)
-                cam.setEyeFocus(ex, ey, 0.12f)
-            } else if (det != null) {
+            if (det != null) {
                 eyeMisses = 0
                 cam.mlFaceCount = det.faceCount
                 cam.mlFaceCountAtMs = t
                 // Eye AF turns on only after a face has been seen in 3 frames in a row.
                 eyeFaceStreak++
                 val faceBox = (det.faceW * 0.8f).coerceIn(0.08f, 0.35f)
-                if (det.hasEye && eyeLensOk && det.faceCount <= 2 && eyeFaceStreak >= 3) {
+                if (det.hasEye && eyeLensOk && det.faceCount == 1 && eyeFaceStreak >= 3) {
                     // Face AF first (a big, steady target); once the eye has settled, a small box on the eye.
                     val (ex, ey) = eyeFilter.update(det.eyeX, det.eyeY, t)
                     eyeView.show(ex, ey)
@@ -4403,7 +4546,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     if (eyeStable >= 3) cam.setEyeFocus(ex, ey, maxOf(0.04f, det.faceW * 0.45f))
                     else cam.setEyeFocus(det.faceCx, det.faceCy, faceBox)
                 } else {
-                    // Eye AF off (ultrawide, more than 2 faces, face too small / large, or not yet 3 frames): Face AF only
+                    // Eye AF off (ultrawide, more than 1 face, face too small / large, or not yet 3 frames): Face AF only
                     eyeView.hide()
                     eyeFilter.reset()
                     eyeStable = 0
@@ -4462,6 +4605,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
             setT(statusText, statusCache)
             if (!cam.manualFocus && cam.minFocusDiopters > 0f && cam.liveFocus >= 0f) {
+                slider.nearDiopters = cam.minFocusDiopters
                 slider.setFraction((cam.liveFocus / cam.focusRangeDiopters).coerceIn(0f, 1f))
             }
             refreshReadouts()

@@ -158,7 +158,7 @@ object RawDeveloper {
         val colsA = cols
         val rowsA = rows
         val lin = ShortArray(w * h)
-        java.util.stream.IntStream.range(0, h).parallel().forEach { y ->
+        Perf.parallelFor(h) { y ->
             val py = y and 1
             var r0 = 0
             var r1 = 0
@@ -225,7 +225,7 @@ object RawDeveloper {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val band = 32
         val nBands = (h + band - 1) / band
-        java.util.stream.IntStream.range(0, nBands).parallel().forEach { bi ->
+        Perf.parallelFor(nBands) { bi ->
             val y0 = bi * band
             val buf = IntArray(w * band)
             val rowsN = minOf(band, h - y0)
