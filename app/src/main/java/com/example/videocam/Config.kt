@@ -122,6 +122,8 @@ data class Config(
     var chromaticAberrationCorrection: Boolean = true, // request ISP lateral colour-fringe correction
     var lensKeys: Boolean = false,   // show the 0.5x / 1x / 2.7x shortcut buttons
     var haptics: Boolean = true,     // subtle shutter and manual slider feedback
+    var smartFocus: Int = 0,
+    var smartFocusSec: Int = 2,
     var gentleExposure: Boolean = false, // video: exposure changes ramp over 3 seconds instead of jumping
     var superSteadyHeavy: Boolean = false, // Super steady strength: false = Subtle (1440p crop, camera EIS + OIS), true = Heavy (3K crop, gyro + rolling shutter)
     var superSteady: Boolean = false,   // gyro stabilization: record 4K, stabilize, output 1080p
@@ -213,6 +215,8 @@ data class Config(
         lensKeys = o.lensKeys
         haptics = o.haptics
         gentleExposure = o.gentleExposure
+        smartFocus = o.smartFocus
+        smartFocusSec = o.smartFocusSec
         portraitSmart = o.portraitSmart
         evExtra = o.evExtra
         autoLut = o.autoLut
@@ -304,6 +308,8 @@ data class Config(
         .put("lensKeys", lensKeys)
         .put("haptics", haptics)
         .put("gentleExposure", gentleExposure)
+        .put("smartFocus", smartFocus)
+        .put("smartFocusSec", smartFocusSec)
         .put("portraitSmart", portraitSmart)
         .put("evExtra", evExtra.toDouble())
         .put("autoLut", autoLut)
@@ -457,7 +463,9 @@ data class Config(
                 chromaticAberrationCorrection = o.optBoolean("chromaticAberrationCorrection", d.chromaticAberrationCorrection),
                 lensKeys = o.optBoolean("lensKeys", d.lensKeys),
                 haptics = o.optBoolean("haptics", d.haptics),
-                gentleExposure = o.optBoolean("gentleExposure", d.gentleExposure),
+                gentleExposure = o.optBoolean("gentleExposure", d.gentleExposure) && o.optInt("antiband", d.antiband) in 1..2,
+                smartFocus = o.optInt("smartFocus", 0),
+                smartFocusSec = o.optInt("smartFocusSec", 2),
                 portraitSmart = o.optBoolean("portraitSmart", d.portraitSmart),
                 evExtra = o.optDouble("evExtra", 0.0).toFloat().coerceIn(-5f, 5f),
                 autoLut = o.optBoolean("autoLut", d.autoLut),

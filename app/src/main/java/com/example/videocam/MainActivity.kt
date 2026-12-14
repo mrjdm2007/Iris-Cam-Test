@@ -121,6 +121,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private lateinit var falseView: ImageView
     private lateinit var peakView: ImageView
     private lateinit var eyeView: EyeBoxView
+    private lateinit var smartFocus: SmartFocus
     private var pendingQ14Exit = false
     private val eyeFilter = EyeKalman()
     private var eyeStable = 0
@@ -368,6 +369,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         buildUi()
         rebuildSamplers()
         cam = CameraController(this, tv, cfg, store, this)
+        smartFocus = SmartFocus(this, root, tv, slider, cam) { cfg }
         cam.locationProvider = { currentLocation() }
         // The 1× physical main camera is the default. Migrate the previous logical
         // multi-camera default so the lens-cycle button starts on the real 1× lens.
@@ -2970,13 +2972,28 @@ class MainActivity : Activity(), CameraController.Callbacks {
         "Anti-flicker: ${ANTIBAND[cfg.antiband.coerceIn(0, 3)]}" to {
             choose("Anti-flicker (Auto exposure only. In Manual, use 1/50 or 1/100 on 50 Hz lights)", ANTIBAND) {
                 cfg.antiband = it
+                if (it != 1 && it != 2) cfg.gentleExposure = false
                 applyLive()
             }
         }
     )
 
     private fun imageItems(): List<Pair<String, () -> Unit>> =
-        if (cfg.mode == 1) photoImageItems() else videoImageItems()
+        (if (cfg.mode == 1) photoImageItems() else videoImageItems()) + listOf<Pair<String, () -> Unit>>(
+            "Smart focus pull: ${SmartFocus.MODES[cfg.smartFocus.coerceIn(0, 3)]}" to {
+                choose("Smart focus pull", SmartFocus.MODES) {
+                    smartFocus.reset()
+                    cfg.smartFocus = it
+                    cfgDirty = true
+                }
+            },
+            "Focus pull time: ${cfg.smartFocusSec} s" to {
+                choose("Focus pull time", SmartFocus.TIMES.map { "$it s" }) {
+                    cfg.smartFocusSec = SmartFocus.TIMES[it]
+                    cfgDirty = true
+                }
+            }
+        )
 
     /** Dedicated Looks category. Spatial effects are rendered into saved stills and recorded video; the live preview keeps its normal colour-matrix path. */
     private fun filterItems(): List<Pair<String, () -> Unit>> {
@@ -3253,6 +3270,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         "Anti-flicker: ${ANTIBAND[cfg.antiband.coerceIn(0, 3)]}" to {
             choose("Anti-flicker (Auto exposure only)", ANTIBAND) {
                 cfg.antiband = it
+                if (it != 1 && it != 2) cfg.gentleExposure = false
                 applyLive()
             }
         },
@@ -3384,10 +3402,18 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
         },
         "Gentle exposure shift: ${if (cfg.gentleExposure) "On" else "Off"}" to {
-            cfg.gentleExposure = !cfg.gentleExposure
-            cfgDirty = true
-            applyLive()
-            toast(if (cfg.gentleExposure) "Exposure changes now glide over 2 seconds" else "Exposure changes jump as before")
+            if (cfg.gentleExposure) {
+                cfg.gentleExposure = false
+                cfgDirty = true
+                applyLive()
+                toast("Exposure changes jump as before")
+            } else choose("Choose your mains frequency to turn on Gentle exposure shift", listOf("50 Hz (India, Europe)", "60 Hz (Americas)")) {
+                cfg.antiband = it + 1
+                cfg.gentleExposure = true
+                cfgDirty = true
+                applyLive()
+                toast("Gentle exposure shift on, locked to ${ANTIBAND[cfg.antiband]}")
+            }
         },
         "Histogram: ${if (histogramOn()) "On" else "Off"}" to {
             val on = !histogramOn()
@@ -4719,6 +4745,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 if (cfg.peak > 0) samplePeaking()
             }
             sampleEyes()
+            smartFocus.tick()
             sampleHistogram()
             if (n % 8 == 1) updateWarnings()
             if (n % 5 == 0 && cfgDirty) {
