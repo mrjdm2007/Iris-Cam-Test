@@ -293,6 +293,8 @@ class CameraController(
     var awbLockAvail = false
         private set
     var afLocked = false
+    /** Focus distance (diopters) held by FOCUS LOCK; -1 = the lock came from tap-and-hold and uses AF-auto instead. */
+    private var afLockDiopters = -1f
         private set
     var faceAfSupported = false
         private set
@@ -336,6 +338,12 @@ class CameraController(
      * Position on the ORIGINAL focus slider (fraction of the lens's whole focus range, 0 = infinity, 1 = closest focus),
      * not the distance-based slider that is drawn on screen. Null when the lens reports no focus information.
      */
+    /** Face and eye autofocus run only while the slider is 40-90% of the way from macro to infinity (no macro, no landscapes). */
+    fun faceAfGateOpen(): Boolean {
+        val f = oldSliderFraction() ?: return true
+        return (1f - f) in 0.40f..0.90f
+    }
+
     fun oldSliderFraction(): Float? = when {
         minFocusDiopters <= 0f -> null
         manualFocus -> (focusFraction * focusRangeDiopters / minFocusDiopters)
@@ -343,11 +351,11 @@ class CameraController(
         else -> null
     }?.coerceIn(0f, 1f)
 
-    /** Artificial blur exists only while the focus slider is 30-95% of the way from macro (0%) to infinity (100%). */
+    /** Artificial blur exists only while the focus slider is 50-90% of the way from macro (0%) to infinity (100%). */
     private fun portraitGateOpen(): Boolean {
         val f = oldSliderFraction() ?: return true
         val p = 1f - f
-        return p in 0.30f..0.95f
+        return p in 0.50f..0.90f
     }
 
     init {
@@ -551,14 +559,10 @@ class CameraController(
 
     private fun previewSize(): Size {
         if (highSpeed) return Size(cfg.width, cfg.height)
-        val maxH = when (cfg.previewP) {
-            480 -> 480
-            720 -> 720
-            else -> 1080
-        }
-        val opts = map?.getOutputSizes(SurfaceTexture::class.java)
-            ?.filter { it.width * 9 == it.height * 16 && it.height <= maxH } ?: emptyList()
-        return opts.maxByOrNull { it.width } ?: Size(1280, 720)
+        val maxH = if (portraitHeavy()) 240 else cfg.previewP.coerceIn(240, 1080) // 1080p60 portrait: 240p preview
+        val all = map?.getOutputSizes(SurfaceTexture::class.java)?.filter { it.width * 9 == it.height * 16 } ?: emptyList()
+        val opts = all.filter { it.height <= maxH }
+        return opts.maxByOrNull { it.width } ?: all.minByOrNull { it.width } ?: Size(1280, 720)
     }
 
     /** Shutter speeds (as 1/x) this camera can do at the current frame rate. */
@@ -819,7 +823,7 @@ class CameraController(
         // Portrait video records without a look.
         val pvEligible = portraitVideoActive()
         // Looks work together with Portrait video only at 1080p 30 fps (the heaviest load that still keeps up).
-        val fId = if (sensorOut || (pvEligible && !portraitLooksAllowed())) 0 else cfg.filterId
+        val fId = if (sensorOut || superSteadyActive() || (pvEligible && !portraitLooksAllowed())) 0 else cfg.filterId
         recFId = fId
         val rgbActive = !sensorOut && (gradeRed != 100 || gradeGreen != 100 || gradeBlue != 100)
             val videoContrast = if (sensorOut) 0 else (cfg.videoContrastByLens[gradeLensId] ?: cfg.videoContrast).coerceIn(0, 100)
@@ -834,7 +838,7 @@ class CameraController(
             } else if (portraitLean()) {
                 ui.onMessage("Portrait video at this size/frame rate: stabilization and noise reduction are switched off.")
             }
-            val useGlRenderer = cropIt || fId > 0 || Perf.evGain != 1f || cfg.portrait || rgbActive || videoContrast > 0 ||
+            val useGlRenderer = cropIt || superSteadyActive() || fId > 0 || Perf.evGain != 1f || cfg.portrait || rgbActive || videoContrast > 0 ||
                 renderedOut || pvEligible || satOn
             // outSize() already returns swapped dimensions for gyro-selected portrait mode.
             // Keep the GL input in sensor landscape dimensions and the encoder target portrait.
@@ -877,6 +881,11 @@ class CameraController(
             recorder = rec
             if (useGlRenderer) {
                 val rot = tv.display?.rotation ?: Surface.ROTATION_90
+                val stab = if (superSteadyActive()) {
+                    val so = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+                    GyroStabilizer(ctx, cfg.width, cfg.height, focalPixels(cfg.width), so, 1.25f, cfg.superSteadyInvert)
+                        .takeIf { it.available }?.also { it.start(); gyroStab = it }
+                } else null
                 val matrix = if (fId > 0 || rgbActive) Look.videoFilterMatrix(
                     fId, cfg.filterIntensity, gradeRed, gradeGreen, gradeBlue
                 ) else null
@@ -897,7 +906,7 @@ class CameraController(
                         }
                     },
                     lut = if (fId > 0) CineLut.get(fId, lutFlat()) else null,
-                    lutStrength = cfg.filterIntensity / 100f,
+                    lutStrength = if (adaptiveLutOn()) lutStrengthNow else cfg.filterIntensity / 100f,
                     // Blur radius is fixed at the 12% maximum; the live strength (0..1 of that) follows the focus
                     // slider, lens and face count (see tickPortraitRamp).
                     portraitBlur = if (pvEligible) 0.12f else 0f,
@@ -906,7 +915,9 @@ class CameraController(
                     expectedFps = cfg.fps,
                     onFrameDrop = { n -> onDropped(n) },
                     segmentWhen = { recording || (grade.portraitPeak && grade.peak > 0) },
-                    maskSink = { m, w, h -> grade.publishMask(m, w, h) }
+                    maskSink = { m, w, h -> grade.publishMask(m, w, h) },
+                    stabilizer = stab,
+                    midExposureNs = { liveExpNs / 2 + liveSkewNs / 2 }
                 )
             }
         } catch (e: Exception) {
@@ -1018,7 +1029,7 @@ class CameraController(
     fun portraitVideoActive(): Boolean {
         val outH = if (cfg.outH in 1 until cfg.height) cfg.outH else cfg.height
         // 4K / 3K / 1440p / 1080p at 30 fps, or 1080p at 60 fps
-        return cfg.portraitVideo && cfg.mode == 0 && !highSpeed && outH <= 2160 &&
+        return cfg.portraitVideo && cfg.mode == 0 && !highSpeed && !cfg.superSteady && outH <= 2160 &&
             (cfg.fps <= 30 || (cfg.fps <= 60 && outH <= 1080))
     }
 
@@ -1038,7 +1049,7 @@ class CameraController(
     }
 
     /** Sensor output with "Disable stabilization" ticked. */
-    private fun stabOffForSensor(): Boolean = (cfg.sensorOutput && cfg.sensorDisableStab) || portraitLean()
+    private fun stabOffForSensor(): Boolean = (cfg.sensorOutput && cfg.sensorDisableStab) || portraitLean() || superSteadyActive()
 
     private fun releasePreviewGl() {
         val r = previewGl
@@ -1099,6 +1110,8 @@ class CameraController(
         recSurface = null
         crop?.release()
         crop = null
+        gyroStab?.stop()
+        gyroStab = null
         out?.let { discardOutput(it) }
         nextOut?.let { discardOutput(it) }
         out = null
@@ -1359,6 +1372,10 @@ class CameraController(
         if (manualFocus && minFocusDiopters > 0f) {
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
             b.set(CaptureRequest.LENS_FOCUS_DISTANCE, focusFraction * focusRangeDiopters)
+        } else if (afLocked && afLockDiopters >= 0f && minFocusDiopters > 0f) {
+            // FOCUS LOCK: the lens is parked at the distance it had; no autofocus can move it
+            b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
+            b.set(CaptureRequest.LENS_FOCUS_DISTANCE, afLockDiopters)
         } else {
             val modes = when {
                 afLocked -> listOf(CameraMetadata.CONTROL_AF_MODE_AUTO)
@@ -1372,7 +1389,7 @@ class CameraController(
             }
             pick(b, CaptureRequest.CONTROL_AF_MODE, CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES, modes)
             if (!highSpeed && (chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) > 0) {
-                (afRegion ?: if (cfg.faceAf && !pointingVertical && !portraitHeavy()) faceRegion else null)?.let {
+                (afRegion ?: if (cfg.faceAf && !pointingVertical && !portraitHeavy() && !superSteadyActive() && faceAfGateOpen()) faceRegion else null)?.let {
                     b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it))
                 }
             }
@@ -1448,6 +1465,14 @@ class CameraController(
         )
         applyEdgeMode(b, if (cfg.sensorOutput) 0 else cfg.edgeLevel)
         applySensorOutputRequest(b)
+        if (portraitHeavy()) {
+            // 1080p 60 portrait: chromatic aberration correction is switched off to save processing time
+            pick(
+                b, CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+                CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES,
+                listOf(CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_OFF)
+            )
+        }
 
         // 0 = Off, 1 = EIS only, 2 = EIS + OIS, 3 = OIS only. Each mode is requested independently.
         pick(
@@ -1481,6 +1506,78 @@ class CameraController(
         return b
     }
 
+    // ---- scene aware LUT strength: outdoors 25%, indoors 35% ----
+    /** Master portrait is on (set by the UI): its LUT adapts in photo and video. */
+    @Volatile var masterOn = false
+    @Volatile var lutStrengthNow = 0.35f
+    private var sceneEv = Double.NaN
+    private var sceneOutdoor = false
+    private var lutTickMs = 0L
+    val sceneIsOutdoor: Boolean get() = sceneOutdoor
+
+    /** True when the current look is a LUT whose strength follows the scene. */
+    fun adaptiveLutOn(): Boolean {
+        if (cfg.filterId <= 0 || CineLut.get(cfg.filterId, lutFlat()) == null) return false
+        return masterOn || (cfg.mode == 0 && cfg.autoLut)
+    }
+
+    /**
+     * Indoor / outdoor from the exposure the camera chose: EV100 = log2(N^2 / t) - log2(ISO / 100). Daylight outdoors
+     * is above about EV 11, a lit room below about EV 9.5; between the two the last answer stays (no flicker).
+     */
+    private fun sceneTick(res: TotalCaptureResult) {
+        val exp = res.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: return
+        val iso = res.get(CaptureResult.SENSOR_SENSITIVITY) ?: return
+        if (exp <= 0L || iso <= 0) return
+        val ap = (res.get(CaptureResult.LENS_APERTURE) ?: 1.8f).toDouble()
+        val ev = Math.log(ap * ap / (exp / 1e9)) / Math.log(2.0) - Math.log(iso / 100.0) / Math.log(2.0)
+        sceneEv = if (sceneEv.isNaN()) ev else sceneEv + (ev - sceneEv) * 0.05
+        if (!sceneOutdoor && sceneEv > 11.0) sceneOutdoor = true
+        else if (sceneOutdoor && sceneEv < 9.5) sceneOutdoor = false
+        val now = SystemClock.elapsedRealtime()
+        if (now - lutTickMs < 100L) return
+        lutTickMs = now
+        val target = if (sceneOutdoor) 0.25f else 0.35f
+        lutStrengthNow += (target - lutStrengthNow) * 0.04f // eases over a few seconds, never jumps
+        if (adaptiveLutOn()) {
+            crop?.lutStrength = lutStrengthNow
+            grade.lutStrength = lutStrengthNow
+        }
+    }
+
+    // ---- super steady: gyro stabilization (record 4K, stabilize, output 1080p) ----
+    private var gyroStab: GyroStabilizer? = null
+    @Volatile private var liveSkewNs = 0L
+
+    /** Why Super steady cannot run with the current camera / format, or null when it can. */
+    fun superSteadyProblem(): String? {
+        if (cfg.mode != 0) return "Super steady is for video"
+        if (isFrontCamera(cfg.cameraId)) return "Super steady needs a rear camera"
+        val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager
+        if (sm.getDefaultSensor(android.hardware.Sensor.TYPE_GYROSCOPE) == null) return "This phone has no gyroscope"
+        if (chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) != CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME)
+            return "This camera's clock cannot be matched to the gyro"
+        if (cfg.height != 2160 || cfg.outH != 1080) return "Super steady records 4K and outputs 1080p"
+        if (cfg.fps > 30) return "Super steady works up to 30 fps"
+        return null
+    }
+
+    fun superSteadyActive(): Boolean = cfg.superSteady && superSteadyProblem() == null
+
+    /** Focal length in pixels of the recorded stream (including zoom), from the lens intrinsics or focal length + sensor size. */
+    private fun focalPixels(streamW: Int): Float {
+        val active = chars.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE)
+            ?: chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+        val aw = (active?.width() ?: streamW).toFloat()
+        var fx = chars.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION)?.getOrNull(0) ?: 0f
+        if (fx <= 1f) {
+            val fl = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 5f
+            val sw = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.width ?: 6.4f
+            fx = fl / sw * aw
+        }
+        return fx * (streamW / aw) * max(1f, zoom)
+    }
+
     // ---- white balance: fixed from the moment recording starts ----
     @Volatile private var recAwbHold = false
     /** True while white balance is held because a clip is recording (shown as AWB LOCK). */
@@ -1492,10 +1589,14 @@ class CameraController(
     // (exponential glide, time constant 1 s), with a dead band so small changes are ignored and nothing hunts.
     private var gaOn = false
     private var gaApplied = 0.0      // ln(exposure time ns * ISO) currently sent
-    private var gaTarget = 0.0
+    private var gaFrom = 0.0
+    private var gaTo = 0.0
+    private var gaRampStart = 0L     // 0 = holding, otherwise start of the current 3 s move
     private var gaNsBase = 0L        // shutter at the start of the clip; ISO moves first, the shutter only when ISO runs out
     private var gaRefLuma = -1f
     private var gaMeasureAt = 0L
+    private var gaEvRef = 0f         // hardware EV the slider showed when the current exposure was set
+    private var gaRefReset = false
     private var gaTickPosted = false
 
     private fun gaStart() {
@@ -1503,10 +1604,14 @@ class CameraController(
             liveExpNs > 0L && liveIso > 0
         if (!gaOn) return
         gaApplied = Math.log(liveExpNs.toDouble() * liveIso)
-        gaTarget = gaApplied
+        gaFrom = gaApplied
+        gaTo = gaApplied
+        gaRampStart = 0L
         gaNsBase = liveExpNs
         gaRefLuma = -1f
         gaMeasureAt = 0L
+        gaEvRef = cfg.ev * evStepEv
+        gaRefReset = false
         grade.wantClipStats = true
         gaScheduleTick()
     }
@@ -1517,35 +1622,69 @@ class CameraController(
         handler.postDelayed({
             gaTickPosted = false
             if (!released && recording && gaOn) {
-                gaStep(0.1)
+                gaStep()
                 updateRepeating()
                 gaScheduleTick()
             }
-        }, 100L)
+        }, 50L)
     }
 
-    private fun gaStep(dt: Double) {
+    private fun gaBeginMove(toLn: Double) {
+        val range = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+        var t = toLn
+        if (range != null) {
+            val lo = Math.log(range.lower.toDouble() * isoRange.lower)
+            val hi = Math.log(range.upper.toDouble().coerceAtMost(1e9 / cfg.fps.coerceAtLeast(1)) * isoRange.upper)
+            t = t.coerceIn(lo, hi)
+        }
+        if (Math.abs(t - gaApplied) < 0.02) return
+        gaFrom = gaApplied
+        gaTo = t
+        gaRampStart = SystemClock.elapsedRealtime()
+    }
+
+    /**
+     * Every change of exposure is ONE move of exactly 3 seconds with an ease-in / ease-out curve, like the focus and zoom
+     * racks. A move starts when the exposure slider is changed, or when the scene brightness (watched through the
+     * preview statistics) has drifted by about half a stop from what it was; while a move runs nothing new starts.
+     */
+    private fun gaStep() {
         val now = SystemClock.elapsedRealtime()
-        if (now - gaMeasureAt >= 400L) {
-            gaMeasureAt = now
-            val luma = grade.meanLuma
-            if (luma > 0.02f) {
-                if (gaRefLuma < 0f) {
-                    gaRefLuma = luma
-                } else {
-                    // brightness is display-referred, so convert the ratio to linear light (about gamma 2.2) in stops
-                    val errStops = 2.2 * Math.log((gaRefLuma / luma).toDouble()) / Math.log(2.0)
-                    gaTarget = if (Math.abs(errStops) < 0.35) gaApplied
-                    else gaApplied + errStops.coerceIn(-2.0, 2.0) * 0.9 * Math.log(2.0)
-                    chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.let { r ->
-                        val lo = Math.log(r.lower.toDouble() * isoRange.lower)
-                        val hi = Math.log(r.upper.toDouble().coerceAtMost(1e9 / cfg.fps.coerceAtLeast(1)) * isoRange.upper)
-                        gaTarget = gaTarget.coerceIn(lo, hi)
-                    }
+        if (gaRampStart != 0L) {
+            val t = ((now - gaRampStart) / 3000.0).coerceIn(0.0, 1.0)
+            val e = t * t * (3.0 - 2.0 * t)
+            gaApplied = gaFrom + (gaTo - gaFrom) * e
+            if (t >= 1.0) {
+                gaRampStart = 0L
+                gaApplied = gaTo
+                gaMeasureAt = now + 600L // let the new exposure show in the statistics before measuring again
+                if (gaRefReset) {
+                    gaRefLuma = -1f // after a slider move the new brightness becomes the reference
+                    gaRefReset = false
                 }
             }
+            return
         }
-        gaApplied += (gaTarget - gaApplied) * (1.0 - Math.exp(-dt / 1.0))
+        // 1) the exposure slider (compensation) moved: go there in one 3 s move
+        val evNow = cfg.ev * evStepEv
+        if (Math.abs(evNow - gaEvRef) > 0.01f) {
+            gaBeginMove(gaApplied + (evNow - gaEvRef) * Math.log(2.0))
+            gaEvRef = evNow
+            gaRefReset = true
+            return
+        }
+        // 2) the scene got brighter or darker: follow it in one 3 s move
+        if (now - gaMeasureAt < 400L) return
+        gaMeasureAt = now
+        val luma = grade.meanLuma
+        if (luma <= 0.02f) return
+        if (gaRefLuma < 0f) {
+            gaRefLuma = luma
+            return
+        }
+        // brightness is display-referred, so convert the ratio to linear light (about gamma 2.2) in stops
+        val errStops = 2.2 * Math.log((gaRefLuma / luma).toDouble()) / Math.log(2.0)
+        if (Math.abs(errStops) >= 0.5) gaBeginMove(gaApplied + errStops.coerceIn(-3.0, 3.0) * Math.log(2.0))
     }
 
     /** Exposure time and ISO for the current glide value: ISO moves first, the shutter only once ISO hits its limit. */
@@ -1651,12 +1790,14 @@ class CameraController(
         ) {
             res.get(CaptureResult.SENSOR_TIMESTAMP)?.let { trackSensorDrops(it) }
             if (cfg.highlightMeter) {
-                if (!recording) adjustHighlights() // exposure is held while recording
+                if (!recording && !cfg.manualExposure) adjustHighlights() // exposure is held while recording
             } else if (highlightOffset != 0) {
                 highlightOffset = 0
                 handler.post { updateRepeating() }
             }
             liveIso = res.get(CaptureResult.SENSOR_SENSITIVITY) ?: liveIso
+            liveSkewNs = res.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW) ?: liveSkewNs
+            sceneTick(res)
             res.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let {
                 if (it > 0) {
                     liveExpNs = it
@@ -1705,8 +1846,8 @@ class CameraController(
 
     /**
      * SMART blur, in percent (0..12), from the position of the focus slider alone (not the distance):
-     * 0% outside 30-95% of the way from macro towards infinity; 12% at 30% (nearest), falling in a straight line
-     * to 0% at 95%. 0% on the ultrawide and with more than 2 faces; capped at 12% (main) / 8% (telephoto); a fixed 7%
+     * 0% outside 50-90% of the way from macro towards infinity; 12% at 50% (nearest), falling in a straight line
+     * to 0% at 90%. 0% on the ultrawide and with more than 2 faces; capped at 12% (main) / 8% (telephoto); a fixed 7%
      * on the selfie camera.
      */
     private fun smartTargetPct(): Float {
@@ -1715,8 +1856,8 @@ class CameraController(
         if (isUltrawideActive() && cfg.cameraId != "5") return 0f
         val f = oldSliderFraction() ?: return 0f
         val p = 1f - f
-        if (p < 0.30f || p > 0.95f) return 0f
-        var pct = 12f * ((0.95f - p) / 0.65f).coerceIn(0f, 1f)
+        if (p < 0.50f || p > 0.90f) return 0f
+        var pct = 12f * ((0.90f - p) / 0.40f).coerceIn(0f, 1f)
         pct = min(pct, if (isTeleActive()) 8f else 12f)
         // ID 5: 0% at 0.5x, easing into the normal behaviour by 1x
         if (cfg.cameraId == "5") pct *= ((zoom - 0.5f) / 0.5f).coerceIn(0f, 1f)
@@ -1835,20 +1976,39 @@ class CameraController(
      * about 2% is clipped, exposure comes down a step (two when it is a lot); once almost nothing is clipped it
      * creeps back up slowly, so the highlights are protected without leaving the picture dark.
      */
+    private var hlLastReduce = 0L
+    private var hlCalmCount = 0
+
+    /**
+     * Highlight-weighted metering. The preview statistics say how much of the (unlooked) camera frame is clipped.
+     * Too much clipping pulls the exposure down in steps of about 1/3 EV (bigger steps for bigger clipping), and the
+     * loop then WAITS for the camera's auto exposure to settle before it looks again, so it does not overshoot.
+     * When the highlights stay clean for a few seconds it lets the exposure come back up one step at a time, never
+     * sooner than 5 s after the last reduction, so it does not hunt. Reduction is limited to -3 EV.
+     */
     private fun adjustHighlights() {
         val now = SystemClock.elapsedRealtime()
-        if (now - hlLastAdjust < 300) return
+        if (now - hlLastAdjust < 600) return // the camera needs a few frames to converge after every change
         hlLastAdjust = now
         val clip = grade.clipFraction
         if (clip < 0f) return // no statistics (the GPU preview is off)
+        val unit = Math.max(1, Math.round(0.33f / evStepEv)) // hardware steps per ~1/3 EV
+        val maxDown = -Math.round(3f / evStepEv)
         var off = highlightOffset
-        if (clip > 0.02f && off > -9) {
-            off -= if (clip > 0.08f) 2 else 1
-        } else if (clip < 0.0015f && off < 0 && now - hlLastRelax > 2500) {
-            off += 1
-            hlLastRelax = now
+        when {
+            clip > 0.15f -> { off -= 3 * unit; hlCalmCount = 0; hlLastReduce = now }
+            clip > 0.06f -> { off -= 2 * unit; hlCalmCount = 0; hlLastReduce = now }
+            clip > 0.015f -> { off -= unit; hlCalmCount = 0; hlLastReduce = now }
+            clip < 0.002f && off < 0 -> {
+                hlCalmCount++
+                if (hlCalmCount >= 4 && now - hlLastReduce > 5000L) {
+                    off += unit
+                    hlCalmCount = 0
+                }
+            }
+            else -> hlCalmCount = 0
         }
-        off = off.coerceIn(-9, 0)
+        off = off.coerceIn(maxDown, 0)
         if (off != highlightOffset) {
             highlightOffset = off
             handler.post { updateRepeating() }
@@ -1863,7 +2023,7 @@ class CameraController(
     private var clearPending = false
 
     fun setEyeFocus(nx0: Float, ny0: Float, sizeFrac: Float = 0.05f) {
-        if (highSpeed || session == null || manualFocus || afRegion != null) return
+        if (highSpeed || session == null || manualFocus || afRegion != null || afLocked) return
         if (pointingVertical) return
         if ((chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) <= 0) return
         var nx = nx0
@@ -2035,8 +2195,9 @@ class CameraController(
     }
 
     private fun previewSizeForPhoto(cap: Size): Size {
-        val maxHeight = cfg.previewP.coerceIn(480, 1080)
-        val opts = map?.getOutputSizes(SurfaceTexture::class.java)?.filter { it.height <= maxHeight } ?: emptyList()
+        val maxHeight = cfg.previewP.coerceIn(240, 1080)
+        val allSizes = map?.getOutputSizes(SurfaceTexture::class.java)?.toList() ?: emptyList()
+        val opts = allSizes.filter { it.height <= maxHeight }.ifEmpty { allSizes.sortedBy { it.width * it.height }.take(1) }
         val ar = cap.width.toFloat() / cap.height
         val same = opts.filter { abs(it.width.toFloat() / it.height - ar) < 0.03f }
         return same.maxByOrNull { it.width * it.height }
@@ -2133,6 +2294,9 @@ class CameraController(
         if (manualFocus && minFocusDiopters > 0f) {
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
             b.set(CaptureRequest.LENS_FOCUS_DISTANCE, focusFraction * focusRangeDiopters)
+        } else if (afLocked && afLockDiopters >= 0f && minFocusDiopters > 0f) {
+            b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
+            b.set(CaptureRequest.LENS_FOCUS_DISTANCE, afLockDiopters)
         } else {
             pick(
                 b, CaptureRequest.CONTROL_AF_MODE, CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES,
@@ -2142,7 +2306,7 @@ class CameraController(
                 )
             )
             if ((chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) > 0) {
-                (afRegion ?: if (cfg.faceAf && !pointingVertical && !portraitHeavy()) faceRegion else null)?.let {
+                (afRegion ?: if (cfg.faceAf && !pointingVertical && !portraitHeavy() && !superSteadyActive() && faceAfGateOpen()) faceRegion else null)?.let {
                     b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it))
                 }
             }
@@ -2544,7 +2708,7 @@ class CameraController(
                 cfg.bw && !cfg.sensorOutput, cfg.flat && !cfg.bw && !cfg.sensorOutput,
                 if (cfg.sensorOutput) 0 else cfg.photoLook, bracket != null, false,
                 cfg.glow && !cfg.sensorOutput, cfg.blue && !cfg.sensorOutput,
-                if (cfg.sensorOutput) 0 else cfg.filterId, cfg.photoFilterIntensity,
+                if (cfg.sensorOutput) 0 else cfg.filterId, if (adaptiveLutOn() && cfg.mode == 1) (lutStrengthNow * 100f).roundToInt() else cfg.photoFilterIntensity,
                 if (cfg.sensorOutput) 0 else (cfg.photoContrastByLens[shotCalibrationLens] ?: cfg.photoContrast).coerceIn(0, 100),
                 if (cfg.sensorOutput) 100 else shotRed, if (cfg.sensorOutput) 100 else shotGreen, if (cfg.sensorOutput) 100 else shotBlue,
                 cfg.backgroundColorShiftEnabled && !cfg.sensorOutput, cfg.backgroundHueShift, cfg.backgroundSaturation, cfg.backgroundTemperature,
@@ -2904,57 +3068,57 @@ class CameraController(
     private fun writeExif(uri: Uri, sh: Shot?) {
         try {
             ctx.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
-                val ex = androidx.exifinterface.media.ExifInterface(pfd.fileDescriptor)
+                val ex = android.media.ExifInterface(pfd.fileDescriptor)
                 val now = Date()
                 val stamp = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(now)
                 val tz = java.util.TimeZone.getDefault().getOffset(now.time) / 60000
                 val offset = "%s%02d:%02d".format(if (tz < 0) "-" else "+", Math.abs(tz) / 60, Math.abs(tz) % 60)
-                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_MAKE, Build.MANUFACTURER)
-                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_MODEL, Build.MODEL)
-                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_SOFTWARE, "Iris Cam")
-                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME, stamp)
-                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL, stamp)
-                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_DIGITIZED, stamp)
-                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_OFFSET_TIME, offset)
-                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_OFFSET_TIME_ORIGINAL, offset)
-                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_COLOR_SPACE, "1")
-                if (ex.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION) == null)
-                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION, "1")
+                ex.setAttribute(android.media.ExifInterface.TAG_MAKE, Build.MANUFACTURER)
+                ex.setAttribute(android.media.ExifInterface.TAG_MODEL, Build.MODEL)
+                ex.setAttribute(android.media.ExifInterface.TAG_SOFTWARE, "Iris Cam")
+                ex.setAttribute(android.media.ExifInterface.TAG_DATETIME, stamp)
+                ex.setAttribute(android.media.ExifInterface.TAG_DATETIME_ORIGINAL, stamp)
+                ex.setAttribute(android.media.ExifInterface.TAG_DATETIME_DIGITIZED, stamp)
+                ex.setAttribute(android.media.ExifInterface.TAG_OFFSET_TIME, offset)
+                ex.setAttribute(android.media.ExifInterface.TAG_OFFSET_TIME_ORIGINAL, offset)
+                ex.setAttribute(android.media.ExifInterface.TAG_COLOR_SPACE, "1")
+                if (ex.getAttribute(android.media.ExifInterface.TAG_ORIENTATION) == null)
+                    ex.setAttribute(android.media.ExifInterface.TAG_ORIENTATION, "1")
                 if (sh != null) {
                     val r = sh.result
                     val ch = sh.chars
                     val expNs = r?.get(CaptureResult.SENSOR_EXPOSURE_TIME)
                     if (expNs != null && expNs > 0) {
-                        ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_EXPOSURE_TIME, "%.9f".format(Locale.US, expNs / 1e9))
+                        ex.setAttribute(android.media.ExifInterface.TAG_EXPOSURE_TIME, "%.9f".format(Locale.US, expNs / 1e9))
                     }
                     val iso = r?.get(CaptureResult.SENSOR_SENSITIVITY)
-                    if (iso != null) ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, iso.toString())
+                    if (iso != null) ex.setAttribute(android.media.ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, iso.toString())
                     val ap = r?.get(CaptureResult.LENS_APERTURE) ?: ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.firstOrNull()
-                    if (ap != null) ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_F_NUMBER, "%.2f".format(Locale.US, ap))
+                    if (ap != null) ex.setAttribute(android.media.ExifInterface.TAG_F_NUMBER, "%.2f".format(Locale.US, ap))
                     val fl = r?.get(CaptureResult.LENS_FOCAL_LENGTH) ?: ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
                     if (fl != null) {
-                        ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_FOCAL_LENGTH, "${(fl * 1000).roundToInt()}/1000")
+                        ex.setAttribute(android.media.ExifInterface.TAG_FOCAL_LENGTH, "${(fl * 1000).roundToInt()}/1000")
                         val size = ch.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
                         if (size != null && size.width > 0f && size.height > 0f) {
                             val diag = Math.hypot(size.width.toDouble(), size.height.toDouble())
                             val eq = (fl * 43.2666 / diag * (if (zoom > 1f) zoom else 1f)).roundToInt()
-                            ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, eq.toString())
+                            ex.setAttribute(android.media.ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, eq.toString())
                         }
                     }
-                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_LENS_MODEL, runCatching { cameraLabel(sh.lens) }.getOrDefault(sh.lens))
-                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_LENS_MAKE, Build.MANUFACTURER)
+                    ex.setAttribute(android.media.ExifInterface.TAG_LENS_MODEL, runCatching { cameraLabel(sh.lens) }.getOrDefault(sh.lens))
+                    ex.setAttribute(android.media.ExifInterface.TAG_LENS_MAKE, Build.MANUFACTURER)
                     val awbAuto = (r?.get(CaptureResult.CONTROL_AWB_MODE) ?: CameraMetadata.CONTROL_AWB_MODE_AUTO) == CameraMetadata.CONTROL_AWB_MODE_AUTO
-                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_WHITE_BALANCE, if (awbAuto) "0" else "1")
+                    ex.setAttribute(android.media.ExifInterface.TAG_WHITE_BALANCE, if (awbAuto) "0" else "1")
                     val aeOff = r?.get(CaptureResult.CONTROL_AE_MODE) == CameraMetadata.CONTROL_AE_MODE_OFF
-                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_EXPOSURE_MODE, if (aeOff) "1" else "0")
-                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_EXPOSURE_PROGRAM, if (aeOff) "1" else "2")
+                    ex.setAttribute(android.media.ExifInterface.TAG_EXPOSURE_MODE, if (aeOff) "1" else "0")
+                    ex.setAttribute(android.media.ExifInterface.TAG_EXPOSURE_PROGRAM, if (aeOff) "1" else "2")
                     val fired = r?.get(CaptureResult.FLASH_STATE) == CameraMetadata.FLASH_STATE_FIRED
-                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_FLASH, if (fired) "1" else "0")
+                    ex.setAttribute(android.media.ExifInterface.TAG_FLASH, if (fired) "1" else "0")
                     val bias = cfg.ev * evStepEv + cfg.evExtra
-                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_EXPOSURE_BIAS_VALUE, "${(bias * 100).roundToInt()}/100")
-                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_METERING_MODE, "5")
-                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_SCENE_CAPTURE_TYPE, if (sh.portraitPhotoMode) "2" else "0")
-                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_USER_COMMENT, "Iris Cam")
+                    ex.setAttribute(android.media.ExifInterface.TAG_EXPOSURE_BIAS_VALUE, "${(bias * 100).roundToInt()}/100")
+                    ex.setAttribute(android.media.ExifInterface.TAG_METERING_MODE, "5")
+                    ex.setAttribute(android.media.ExifInterface.TAG_SCENE_CAPTURE_TYPE, if (sh.portraitPhotoMode) "2" else "0")
+                    ex.setAttribute(android.media.ExifInterface.TAG_USER_COMMENT, "Iris Cam")
                 }
                 locationProvider?.invoke()?.let { ex.setGpsInfo(it) }
                 ex.saveAttributes()
@@ -3248,6 +3412,7 @@ class CameraController(
         )
         afRegion = MeteringRectangle(r, 1000)
         afLocked = lock
+        afLockDiopters = -1f
         updateRepeating()
         if (lock) triggerAf()
         ui.onStateChanged()
@@ -3256,9 +3421,19 @@ class CameraController(
     /** FOCUS LOCK: focuses once and holds that focus until it is switched off (auto focus mode only). */
     fun toggleFocusLock() {
         if (manualFocus) return
-        afLocked = !afLocked
+        if (afLocked) {
+            afLocked = false
+            afLockDiopters = -1f
+        } else if (minFocusDiopters > 0f && liveFocus >= 0f) {
+            afLockDiopters = liveFocus.coerceIn(0f, minFocusDiopters)
+            afLocked = true
+            afRegion = null
+        } else {
+            afLocked = true // lens without focus data: AF-auto hold
+            afLockDiopters = -1f
+            triggerAf()
+        }
         updateRepeating()
-        if (afLocked) triggerAf()
         ui.onStateChanged()
     }
 

@@ -111,7 +111,7 @@ data class Config(
     var edgeLevel: Int = 0,          // video edge enhancement: 0 off, 1 standard (camera default), 2 high
     var photoEdgeLevel: Int = 1,     // photo edge enhancement: 0 off, 1 standard (camera default), 2 high
     var sensorOutput: Boolean = false, // image menu: no processing (sensor output); portrait and bokeh stay on
-    var highlightMeter: Boolean = false, // highlight-weighted metering: exposure follows how much of the picture clips
+    var highlightMeter: Boolean = true,  // highlight-weighted metering: exposure follows how much of the picture clips
     var videoSaturation: Int = 100,      // video saturation in %, 100 = the camera's own colours (works through the GPU renderer)
     var outH: Int = 0,                 // 0 = record at the camera size; otherwise record this height (16:9) rendered by the GPU
     var portraitVideo: Boolean = false, // video: subtle background blur from selfie segmentation (1080p30 and below)
@@ -123,9 +123,12 @@ data class Config(
     var lensKeys: Boolean = false,   // show the 0.5x / 1x / 2.7x shortcut buttons
     var haptics: Boolean = true,     // subtle shutter and manual slider feedback
     var gentleExposure: Boolean = false, // video: exposure changes ramp over 3 seconds instead of jumping
+    var superSteady: Boolean = false,   // gyro stabilization: record 4K, stabilize, output 1080p
+    var superSteadyInvert: Boolean = false, // debug: invert the gyro correction
+    var autoLut: Boolean = true,         // video: LUT strength follows the scene (outdoors 25%, indoors 35%)
     var evExtra: Float = 0f,             // exposure compensation (stops) beyond the camera's own EV range, applied digitally
     var portraitSmart: Boolean = true,   // portrait blur: true = Smart blur (distance based algorithm), false = Manual (fixed amount)
-    var ver: Int = 22
+    var ver: Int = 23
 ) {
     fun copyFrom(o: Config) {
         cameraId = o.cameraId
@@ -211,6 +214,9 @@ data class Config(
         gentleExposure = o.gentleExposure
         portraitSmart = o.portraitSmart
         evExtra = o.evExtra
+        autoLut = o.autoLut
+        superSteady = o.superSteady
+        superSteadyInvert = o.superSteadyInvert
         ver = o.ver
     }
 
@@ -298,6 +304,9 @@ data class Config(
         .put("gentleExposure", gentleExposure)
         .put("portraitSmart", portraitSmart)
         .put("evExtra", evExtra.toDouble())
+        .put("autoLut", autoLut)
+        .put("superSteady", superSteady)
+        .put("superSteadyInvert", superSteadyInvert)
         .put("ver", ver)
         .toString()
 
@@ -433,7 +442,7 @@ data class Config(
                 edgeLevel = if (oldVersion < 22) 0 else o.optInt("edgeLevel", 0).coerceIn(0, 2), // video edge enhancement is off by default
                 photoEdgeLevel = o.optInt("photoEdgeLevel", d.photoEdgeLevel).coerceIn(0, 2),
                 sensorOutput = o.optBoolean("sensorOutput", d.sensorOutput),
-                highlightMeter = o.optBoolean("highlightMeter", d.highlightMeter),
+                highlightMeter = if (oldVersion < 23) true else o.optBoolean("highlightMeter", d.highlightMeter),
                 videoSaturation = o.optInt("videoSaturation", d.videoSaturation).coerceIn(0, 200),
                 outH = o.optInt("outH", d.outH).coerceIn(0, 2160),
                 portraitVideo = o.optBoolean("portraitVideo", d.portraitVideo),
@@ -448,7 +457,10 @@ data class Config(
                 gentleExposure = o.optBoolean("gentleExposure", d.gentleExposure),
                 portraitSmart = o.optBoolean("portraitSmart", d.portraitSmart),
                 evExtra = o.optDouble("evExtra", 0.0).toFloat().coerceIn(-5f, 5f),
-                ver = maxOf(22, o.optInt("ver", d.ver)) // stamp the current schema so one-time migrations do not repeat
+                autoLut = o.optBoolean("autoLut", d.autoLut),
+                superSteady = o.optBoolean("superSteady", false),
+                superSteadyInvert = o.optBoolean("superSteadyInvert", false),
+                ver = maxOf(23, o.optInt("ver", d.ver)) // stamp the current schema so one-time migrations do not repeat
             )
         }
     }

@@ -106,50 +106,52 @@ class ZoomSlider(ctx: Context) : View(ctx) {
     }
     private val wheelFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE5B84A.toInt() }
 
+    private val wheelLabel = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        textSize = 10f * d
+        isFakeBoldText = true
+    }
+
     private fun drawWheel(c: Canvas) {
         val w = width.toFloat()
         val h = height.toFloat()
-        val cy = h / 2f
         c.drawRoundRect(0f, 0f, w, h, h / 2f, h / 2f, wheelBg)
-        // left icon: contrast circle, right icon: sun
-        val ix = h * 0.62f
-        val r = 8 * d
-        c.drawCircle(ix, cy, r, wheelIcon)
-        c.drawLine(ix - r * 0.6f, cy + r * 0.6f, ix + r * 0.6f, cy - r * 0.6f, wheelIcon)
-        c.drawLine(ix - r * 0.9f, cy + r * 0.1f, ix + r * 0.1f, cy - r * 0.9f, wheelIcon)
-        val sx = w - h * 0.62f
-        c.drawCircle(sx, cy, 5 * d, wheelFill)
-        for (k in 0 until 8) {
-            val a = Math.toRadians(k * 45.0)
-            c.drawLine(sx + (8 * d) * Math.cos(a).toFloat(), cy + (8 * d) * Math.sin(a).toFloat(),
-                sx + (11 * d) * Math.cos(a).toFloat(), cy + (11 * d) * Math.sin(a).toFloat(), wheelIcon)
-        }
-        val x0 = h * 1.1f
-        val x1 = w - h * 1.1f
+        val x0 = h * 0.45f
+        val x1 = w - h * 0.45f
         val xc = (x0 + x1) / 2f
         val half = (x1 - x0) / 2f
-        val perUnit = (x1 - x0) / 5f
+        val perUnit = (x1 - x0) / 5f // five EV across the wheel
+        val labelY = h * 0.36f
+        val tickMid = h * 0.70f
         val iLo = Math.ceil((minZ * 3f).toDouble()).toInt()
         val iHi = Math.floor((maxZ * 3f).toDouble()).toInt()
         for (i in iLo..iHi) {
             val v = i / 3f
             val x = xc + (v - zoom) * perUnit
             if (x < x0 || x > x1) continue
-            val fade = (1f - Math.pow((Math.abs(x - xc) / half).toDouble(), 2.0).toFloat() * 0.75f).coerceIn(0.2f, 1f)
+            val fade = (1f - Math.pow((Math.abs(x - xc) / half).toDouble(), 2.0).toFloat() * 0.7f).coerceIn(0.25f, 1f)
             val major = i % 3 == 0
-            val len = if (major) h * 0.30f else h * 0.20f
+            val len = if (major) h * 0.30f else h * 0.18f
             wheelTick.color = if (major) 0xFFE5B84A.toInt() else 0xFFE8E4DA.toInt()
             wheelTick.alpha = (255 * fade).toInt()
-            c.drawLine(x, cy - len / 2f, x, cy + len / 2f, wheelTick)
+            c.drawLine(x, tickMid - len / 2f, x, tickMid + len / 2f, wheelTick)
+            if (major) {
+                // EV number above every whole stop: -5 ... 0 ... +5
+                val n = i / 3
+                wheelLabel.color = 0xFFE5B84A.toInt()
+                wheelLabel.alpha = (255 * fade).toInt()
+                c.drawText(if (n == 0) "0" else "%+d".format(n), x, labelY + wheelLabel.textSize * 0.35f, wheelLabel)
+            }
         }
+        // fixed centre mark
         wheelTick.color = 0xFFF2C14E.toInt()
         wheelTick.alpha = 255
         wheelTick.strokeWidth = 4f * d
-        c.drawLine(xc, cy - h * 0.23f, xc, cy + h * 0.23f, wheelTick)
+        c.drawLine(xc, tickMid - h * 0.24f, xc, tickMid + h * 0.24f, wheelTick)
         wheelTick.strokeWidth = 2f * d
     }
 
-    private fun wheelPerUnit(): Float = (width - 2.2f * height) / 5f
+    private fun wheelPerUnit(): Float = (width - 0.9f * height) / 5f
 
     private fun wheelSet(v: Float, snap: Boolean) {
         val nv = v.coerceIn(minZ, maxZ).let { if (snap) Math.round(it * 3f) / 3f else it }

@@ -42,7 +42,8 @@ class CropRenderer(
     private val portraitOutput: Boolean = false,
     private val onRenderError: ((String) -> Unit)? = null,
     private val lut: CineLut.Data? = null,
-    private val lutStrength: Float = 1f,
+    /** Live LUT strength 0..1 (adaptive indoor / outdoor strength changes it while recording). */
+    @Volatile var lutStrength: Float = 1f,
     /** Red chroma kept after the look. 1.0 = no red chroma cut (left to the RGB sliders). */
     private val redChroma: Float = 1f,
     /** Portrait video: background blur amount 0..1 (0 = off). Uses ML Kit selfie segmentation at ~8 fps. */
@@ -57,8 +58,14 @@ class CropRenderer(
     private val expectedFps: Int = 30,
     private val onFrameDrop: ((Int) -> Unit)? = null,
     /** Saturation multiplier applied after the look (1 = untouched). */
-    private val saturation: Float = 1f
+    private val saturation: Float = 1f,
+    /** Super steady: gyro stabilizer that re-draws every frame on a warped mesh (null = plain picture). */
+    private val stabilizer: GyroStabilizer? = null,
+    /** Time from a frame's timestamp to the middle of its exposure (for the gyro lookup). */
+    private val midExposureNs: () -> Long = { 0L }
 ) {
+    private var baseQuad = FloatArray(16)
+    private val identity = FloatArray(16).also { it[0] = 1f; it[5] = 1f; it[10] = 1f; it[15] = 1f }
     private val thread = HandlerThread("crop-gl").apply { start() }
     private val handler = Handler(thread.looper)
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
@@ -478,6 +485,7 @@ class CropRenderer(
         }
         verts = ByteBuffer.allocateDirect(q.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
         verts.put(q).position(0)
+        baseQuad = q
 
         val t = SurfaceTexture(texId)
         t.setDefaultBufferSize(srcW, srcH)
@@ -578,14 +586,27 @@ class CropRenderer(
             GLES20.glUniform1i(uLut, 1)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
-            GLES20.glUniformMatrix4fv(uTex, 1, false, tm, 0)
-            verts.position(0)
-            GLES20.glEnableVertexAttribArray(aPos)
-            GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, verts)
-            verts.position(2)
-            GLES20.glEnableVertexAttribArray(aTc)
-            GLES20.glVertexAttribPointer(aTc, 2, GLES20.GL_FLOAT, false, 16, verts)
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            val mesh = stabilizer?.buildMesh(baseQuad, tm, t.timestamp, midExposureNs())
+            if (mesh != null) {
+                // Super steady: the mesh already carries final texture coordinates, so no texture transform
+                GLES20.glUniformMatrix4fv(uTex, 1, false, identity, 0)
+                mesh.position(0)
+                GLES20.glEnableVertexAttribArray(aPos)
+                GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, mesh)
+                mesh.position(2)
+                GLES20.glEnableVertexAttribArray(aTc)
+                GLES20.glVertexAttribPointer(aTc, 2, GLES20.GL_FLOAT, false, 16, mesh)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, stabilizer!!.vertexCount)
+            } else {
+                GLES20.glUniformMatrix4fv(uTex, 1, false, tm, 0)
+                verts.position(0)
+                GLES20.glEnableVertexAttribArray(aPos)
+                GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, verts)
+                verts.position(2)
+                GLES20.glEnableVertexAttribArray(aTc)
+                GLES20.glVertexAttribPointer(aTc, 2, GLES20.GL_FLOAT, false, 16, verts)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            }
             if (segmenter != null) segmentationPass()
             if (!active) return // standby: only the cut-out analysis ran, nothing goes to the encoder
             // The recorder's audio runs on the monotonic clock; frames that reach us straight from the camera are

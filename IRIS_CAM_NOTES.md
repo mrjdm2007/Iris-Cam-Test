@@ -210,3 +210,15 @@ The GitHub Actions workflow builds `:app:assembleDebug` using JDK 17 and Gradle 
 - Palm shutter and the pose-detection dependency removed.
 - Artificial blur only between 30% and 95% of the slider measured from macro towards infinity (Smart: 12% at 30%, falling to 0% at 95%; Manual: the fixed amount inside the same range).
 - Faster photos: the person cut-out is now made on a second thread while the look / detail passes run (it used to run after them); standby cut-outs and eye scanning pause while a photo is processing.
+
+## v24
+
+- Blur gate 50-90% of the slider from macro (Smart: 12% at 50% falling to 0% at 90%).
+- Face / eye AF only while the slider is 40-90% from macro (none for macro or landscapes), none while LOCK holds, none in 1080p60 portrait or Super steady.
+- LOCK button (own panel below the focus slider) now parks the lens with AF off at the locked distance; eye / face AF can't move it.
+- Highlight-weighted metering is on by default and rewritten: waits for the camera to settle after each step, steps in ~1/3 EV, relaxes only after 5 s of clean highlights, max -3 EV.
+- Gentle exposure shift: each change is one 3 s ease-in/out move (like the racks), triggered by the exposure wheel or a half-stop scene change.
+- LUT strength follows the scene: outdoors 25%, indoors 35% (EV100 from the camera's own exposure, hysteresis 9.5 / 11). Master portrait (photo + video) and every LUT in video (Tools > Auto LUT strength).
+- Timer removed from TOOLS (the on-screen TIMER button stays). Preview quality now has 240p and 360p. 1080p60 portrait: 240p preview, no histogram, NR off, CA correction off, face/eye AF off.
+- Exposure wheel has -5..+5 labels on every stop, no icons, narrower panel. Layout schema 6 resets panel positions.
+- Super steady (TOOLS): records 4K, gyro stabilizes (GyroStabilizer.kt, mesh warp in CropRenderer), saves 1080p. Portrait video, looks / LUT and eye tracking are off, OIS and EIS are off. "Super steady direction" is a debug switch.
