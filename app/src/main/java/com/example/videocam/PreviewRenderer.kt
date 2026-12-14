@@ -455,7 +455,7 @@ class PreviewRenderer(
             }
             GLES20.glUniform1f(uRedChroma, if (clean) 1f else grade.redChroma)
             GLES20.glUniform1f(uSat, if (clean) 1f else grade.saturation)
-            GLES20.glUniform1f(uEvGain, if (clean) 1f else Perf.evGain)
+            GLES20.glUniform1f(uEvGain, if (clean) 1f else Perf.evGain * Perf.gentleGain)
             GLES20.glUniform1f(uLutOn, if (!clean && lut != null) 1f else 0f)
             GLES20.glUniform1f(uLutN, lutN.toFloat())
             GLES20.glUniform1f(uLutStrength, grade.lutStrength.coerceIn(0f, 1f))

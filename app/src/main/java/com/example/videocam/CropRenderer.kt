@@ -61,6 +61,8 @@ class CropRenderer(
     private val saturation: Float = 1f,
     /** Super steady: gyro stabilizer that re-draws every frame on a warped mesh (null = plain picture). */
     private val stabilizer: GyroStabilizer? = null,
+    /** Plain centre crop (1 = whole frame): Super steady Subtle shows the middle 1/centerCrop of the camera's stabilized picture. */
+    private val centerCrop: Float = 1f,
     /** Time from a frame's timestamp to the middle of its exposure (for the gyro lookup). */
     private val midExposureNs: () -> Long = { 0L }
 ) {
@@ -484,6 +486,12 @@ class CropRenderer(
             }
         }
         verts = ByteBuffer.allocateDirect(q.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        if (centerCrop > 1.001f) {
+            for (k in 0 until 4) {
+                q[k * 4 + 2] = 0.5f + (q[k * 4 + 2] - 0.5f) / centerCrop
+                q[k * 4 + 3] = 0.5f + (q[k * 4 + 3] - 0.5f) / centerCrop
+            }
+        }
         verts.put(q).position(0)
         baseQuad = q
 
@@ -567,7 +575,7 @@ class CropRenderer(
             GLES20.glUniform1f(uPortrait, if (portraitOn) 1f else 0f)
             GLES20.glUniform1f(uPStrength, pStrength)
             GLES20.glUniform1f(uSat, saturation)
-            GLES20.glUniform1f(uEvGain, Perf.evGain)
+            GLES20.glUniform1f(uEvGain, Perf.evGain * Perf.gentleGain)
             GLES20.glUniform2f(uView, outW.toFloat(), outH.toFloat())
             GLES20.glActiveTexture(GLES20.GL_TEXTURE3)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, blurTex)

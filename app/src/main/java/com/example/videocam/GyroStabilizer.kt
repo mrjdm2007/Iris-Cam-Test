@@ -49,7 +49,11 @@ class GyroStabilizer(
     /** 1.25 = a window 1/1.25 of the frame is shown, the rest is margin. */
     private val crop: Float = 1.25f,
     /** Debug switch (Tools): inverts the correction if a phone turns out to need it. */
-    private val invert: Boolean = false
+    private val invert: Boolean = false,
+    /** Seconds of smoothing when the camera is still: longer = steadier but slower to follow (Subtle 0.4, Heavy 0.8). */
+    private val tauStill: Double = 0.40,
+    /** Rolling shutter skew: time from the first to the last picture row in ns (0 = unknown, no row correction). */
+    private val skewNs: () -> Long = { 0L }
 ) : SensorEventListener {
 
     private val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as SensorManager
@@ -220,12 +224,14 @@ class GyroStabilizer(
     }
 
     // ----- mesh -----
-    private val cols = 16
-    private val rows = 9
+    private val cols = 24
+    private val rows = 14
     private val meshBuf: FloatBuffer = ByteBuffer.allocateDirect(cols * rows * 6 * 4 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
     private val px = FloatArray((cols + 1) * (rows + 1) * 2)   // output clip positions
     private val rawD = FloatArray((cols + 1) * (rows + 1) * 2) // offsets from the picture centre in pixels (x right, y down)
     private val outTc = FloatArray((cols + 1) * (rows + 1) * 2)
+    private val nVerts = (cols + 1) * (rows + 1)
+    private val rowQ = Array(nVerts) { doubleArrayOf(1.0, 0.0, 0.0, 0.0) }
 
     val vertexCount: Int get() = cols * rows * 6
 
@@ -250,16 +256,13 @@ class GyroStabilizer(
             val dt = ((tMid - prevT) / 1e9).coerceIn(0.001, 0.2)
             val rate = angleOf(mul(conj(prevQ), qNow)) / dt // rad/s of real camera motion
             // still camera: long smoothing (0.40 s); deliberate pan: short (0.10 s) so the picture follows you
-            val tau = 0.40 - 0.30 * (rate / 0.6).coerceIn(0.0, 1.0)
+            val tau = tauStill - (tauStill - 0.10) * (rate / 0.6).coerceIn(0.0, 1.0)
             val alpha = 1.0 - exp(-dt / tau)
             smooth = slerp(prevS, qNow, alpha)
         }
         qs = smooth
         lastFrameT = tMid
         lastFrameQ = qNow
-        // delta in the device frame: R_dev^T * R_smooth
-        var qd = normalize(mul(conj(qNow), smooth))
-        if (invert) qd = conj(qd)
 
         // --- base geometry of the output mesh ---
         var vi = 0
@@ -280,18 +283,35 @@ class GyroStabilizer(
                 vi += 2
             }
         }
+        // --- rolling shutter: every vertex is sampled from a picture row that was exposed at its OWN time, so the
+        // orientation of the real camera is looked up per vertex (twice: the row depends on the correction and vice versa)
+        val skew = skewNs()
+        for (v in 0 until nVerts) rowQ[v] = qNow
+        if (skew > 0L) {
+            for (iter in 0 until 2) {
+                for (v in 0 until nVerts) {
+                    val rc = correction(rowQ[v], smooth, 1.0)
+                    projectVertex(v, rc)
+                    val sy = outTc[v * 2 + 1].coerceIn(0f, 1f) // picture row (0 = first row read out)
+                    rowQ[v] = orientationAt(tMid + ((sy - 0.5f) * skew).toLong()) ?: qNow
+                }
+            }
+        }
         // --- apply the correction, reduced if the window would leave the picture ---
         var applied = false
         for (step in 0..5) {
             val k = 1.0 - step / 5.0 // 1, 0.8, ... 0
-            val part = if (step == 5) doubleArrayOf(1.0, 0.0, 0.0, 0.0) else slerp(doubleArrayOf(1.0, 0.0, 0.0, 0.0), qd, k)
-            val rc = toCameraFrame(toMatrix(part))
-            if (project(rc, step == 5)) {
+            var ok = true
+            for (v in 0 until nVerts) {
+                val rc = correction(rowQ[v], smooth, k)
+                if (!projectVertex(v, rc)) ok = false
+            }
+            if (ok || step == 5) {
                 applied = true
                 break
             }
         }
-        if (!applied) project(toCameraFrame(toMatrix(doubleArrayOf(1.0, 0.0, 0.0, 0.0))), true)
+        if (!applied) for (v in 0 until nVerts) projectVertex(v, correction(qNow, qNow, 0.0))
 
         // --- triangles ---
         meshBuf.clear()
@@ -314,26 +334,28 @@ class GyroStabilizer(
     private fun lerp2(c0: Float, c1: Float, c2: Float, c3: Float, a: Float, b: Float): Float =
         (c0 * (1 - a) + c1 * a) * (1 - b) + (c2 * (1 - a) + c3 * a) * b
 
-    /** Projects every mesh vertex through [rc]; returns false if one lands outside the picture (unless [force]). */
-    private fun project(rc: Array<DoubleArray>, force: Boolean): Boolean {
+    /** Correction matrix in the camera frame for a row seen at orientation [real], towards the smoothed [smooth], scaled by [k]. */
+    private fun correction(real: DoubleArray, smooth: DoubleArray, k: Double): Array<DoubleArray> {
+        var qd = normalize(mul(conj(real), smooth))
+        if (invert) qd = conj(qd)
+        val part = if (k >= 0.999) qd else if (k <= 0.001) doubleArrayOf(1.0, 0.0, 0.0, 0.0) else slerp(doubleArrayOf(1.0, 0.0, 0.0, 0.0), qd, k)
+        return toCameraFrame(toMatrix(part))
+    }
+
+    /** Projects mesh vertex [v] through [rc]; false if it lands outside the picture. */
+    private fun projectVertex(v: Int, rc: Array<DoubleArray>): Boolean {
         val f = focalPx.toDouble()
-        var vi = 0
-        var ok = true
-        while (vi < rawD.size) {
-            val x = rawD[vi].toDouble()
-            val y = rawD[vi + 1].toDouble()
-            // ray of the virtual camera -> ray of the real camera
-            val rx = rc[0][0] * x + rc[0][1] * y + rc[0][2] * f
-            val ry = rc[1][0] * x + rc[1][1] * y + rc[1][2] * f
-            val rz = rc[2][0] * x + rc[2][1] * y + rc[2][2] * f
-            val zz = if (rz < 1e-6) 1e-6 else rz
-            val sx = (f * rx / zz / srcW + 0.5).toFloat()
-            val sy = (f * ry / zz / srcH + 0.5).toFloat()
-            outTc[vi] = sx
-            outTc[vi + 1] = sy
-            if (sx < 0f || sx > 1f || sy < 0f || sy > 1f) ok = false
-            vi += 2
-        }
-        return ok || force
+        val vi = v * 2
+        val x = rawD[vi].toDouble()
+        val y = rawD[vi + 1].toDouble()
+        val rx = rc[0][0] * x + rc[0][1] * y + rc[0][2] * f
+        val ry = rc[1][0] * x + rc[1][1] * y + rc[1][2] * f
+        val rz = rc[2][0] * x + rc[2][1] * y + rc[2][2] * f
+        val zz = if (rz < 1e-6) 1e-6 else rz
+        val sx = (f * rx / zz / srcW + 0.5).toFloat()
+        val sy = (f * ry / zz / srcH + 0.5).toFloat()
+        outTc[vi] = sx
+        outTc[vi + 1] = sy
+        return sx in 0f..1f && sy in 0f..1f
     }
 }

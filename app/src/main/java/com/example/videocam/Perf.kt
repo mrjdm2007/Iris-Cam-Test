@@ -14,6 +14,9 @@ object Perf {
     /** Digital gain for exposure beyond the camera's own EV range (1 = none). Read by the preview and recorder shaders. */
     @Volatile var evGain = 1f
 
+    /** Tiny digital gain that makes the gentle exposure glide continuous between the sensor's ISO steps (1 = none). */
+    @Volatile var gentleGain = 1f
+
     fun total(): Int = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
 
     /** Threads the heavy work may use right now. */

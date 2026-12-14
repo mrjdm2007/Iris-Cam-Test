@@ -838,7 +838,7 @@ class CameraController(
             } else if (portraitLean()) {
                 ui.onMessage("Portrait video at this size/frame rate: stabilization and noise reduction are switched off.")
             }
-            val useGlRenderer = cropIt || superSteadyActive() || fId > 0 || Perf.evGain != 1f || cfg.portrait || rgbActive || videoContrast > 0 ||
+            val useGlRenderer = cropIt || superSteadyActive() || (cfg.gentleExposure && !cfg.manualExposure) || fId > 0 || Perf.evGain != 1f || cfg.portrait || rgbActive || videoContrast > 0 ||
                 renderedOut || pvEligible || satOn
             // outSize() already returns swapped dimensions for gyro-selected portrait mode.
             // Keep the GL input in sensor landscape dimensions and the encoder target portrait.
@@ -881,10 +881,12 @@ class CameraController(
             recorder = rec
             if (useGlRenderer) {
                 val rot = tv.display?.rotation ?: Surface.ROTATION_90
-                val stab = if (superSteadyActive()) {
+                val stab = if (superSteadyGyro()) {
                     val so = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
-                    GyroStabilizer(ctx, cfg.width, cfg.height, focalPixels(cfg.width), so, 1.25f, cfg.superSteadyInvert)
-                        .takeIf { it.available }?.also { it.start(); gyroStab = it }
+                    GyroStabilizer(
+                        ctx, cfg.width, cfg.height, focalPixels(cfg.width), so, superSteadyCrop(), cfg.superSteadyInvert, 0.8,
+                        { if (liveSkewNs > 0L) liveSkewNs else 18_000_000L } // typical readout time when the camera doesn't report it
+                    ).takeIf { it.available }?.also { it.start(); gyroStab = it }
                 } else null
                 val matrix = if (fId > 0 || rgbActive) Look.videoFilterMatrix(
                     fId, cfg.filterIntensity, gradeRed, gradeGreen, gradeBlue
@@ -914,9 +916,10 @@ class CameraController(
                     saturation = videoSat,
                     expectedFps = cfg.fps,
                     onFrameDrop = { n -> onDropped(n) },
-                    segmentWhen = { recording || (grade.portraitPeak && grade.peak > 0) },
+                    segmentWhen = { !analysisPaused && (recording || (grade.portraitPeak && grade.peak > 0)) },
                     maskSink = { m, w, h -> grade.publishMask(m, w, h) },
                     stabilizer = stab,
+                    centerCrop = if (stab == null) superSteadyCrop() else 1f,
                     midExposureNs = { liveExpNs / 2 + liveSkewNs / 2 }
                 )
             }
@@ -1049,7 +1052,7 @@ class CameraController(
     }
 
     /** Sensor output with "Disable stabilization" ticked. */
-    private fun stabOffForSensor(): Boolean = (cfg.sensorOutput && cfg.sensorDisableStab) || portraitLean() || superSteadyActive()
+    private fun stabOffForSensor(): Boolean = (cfg.sensorOutput && cfg.sensorDisableStab) || portraitLean() || superSteadyGyro()
 
     private fun releasePreviewGl() {
         val r = previewGl
@@ -1389,7 +1392,7 @@ class CameraController(
             }
             pick(b, CaptureRequest.CONTROL_AF_MODE, CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES, modes)
             if (!highSpeed && (chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) > 0) {
-                (afRegion ?: if (cfg.faceAf && !pointingVertical && !portraitHeavy() && !superSteadyActive() && faceAfGateOpen()) faceRegion else null)?.let {
+                (afRegion ?: if (cfg.faceAf && !pointingVertical && !portraitHeavy() && !superSteadyActive() && !analysisPaused && faceAfGateOpen()) faceRegion else null)?.let {
                     b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it))
                 }
             }
@@ -1549,20 +1552,32 @@ class CameraController(
     private var gyroStab: GyroStabilizer? = null
     @Volatile private var liveSkewNs = 0L
 
-    /** Why Super steady cannot run with the current camera / format, or null when it can. */
+    /**
+     * Why Super steady cannot run with the current camera / format, or null when it can.
+     * Subtle: the camera's own EIS + OIS output at 1440p, cropped in to 1080p. Heavy: 3K, gyro stabilization with rolling
+     * shutter correction (camera EIS / OIS off), cropped in to 1080p.
+     */
     fun superSteadyProblem(): String? {
         if (cfg.mode != 0) return "Super steady is for video"
-        if (isFrontCamera(cfg.cameraId)) return "Super steady needs a rear camera"
-        val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager
-        if (sm.getDefaultSensor(android.hardware.Sensor.TYPE_GYROSCOPE) == null) return "This phone has no gyroscope"
-        if (chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) != CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME)
-            return "This camera's clock cannot be matched to the gyro"
-        if (cfg.height != 2160 || cfg.outH != 1080) return "Super steady records 4K and outputs 1080p"
+        if (cfg.outH != 1080 || cfg.height <= 1080) return "Super steady records a larger picture and saves 1080p"
         if (cfg.fps > 30) return "Super steady works up to 30 fps"
+        if (cfg.superSteadyHeavy) {
+            if (isFrontCamera(cfg.cameraId)) return "Heavy needs a rear camera"
+            val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager
+            if (sm.getDefaultSensor(android.hardware.Sensor.TYPE_GYROSCOPE) == null) return "This phone has no gyroscope"
+            if (chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) != CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME)
+                return "This camera's clock cannot be matched to the gyro"
+        }
         return null
     }
 
     fun superSteadyActive(): Boolean = cfg.superSteady && superSteadyProblem() == null
+
+    /** Heavy: the app stabilizes with the gyro, so the camera's own stabilization must be off. */
+    fun superSteadyGyro(): Boolean = superSteadyActive() && cfg.superSteadyHeavy
+
+    /** Subtle: the camera's EIS + OIS picture, cropped in. */
+    private fun superSteadyCrop(): Float = if (superSteadyActive()) cfg.height / 1080f else 1f
 
     /** Focal length in pixels of the recorded stream (including zoom), from the lens intrinsics or focal length + sensor size. */
     private fun focalPixels(streamW: Int): Float {
@@ -1576,6 +1591,16 @@ class CameraController(
             fx = fl / sw * aw
         }
         return fx * (streamW / aw) * max(1f, zoom)
+    }
+
+    /** True while a settings panel covers the screen: face / eye AF, segmentation and the LUT preview rest meanwhile. */
+    @Volatile var analysisPaused = false
+        private set
+
+    fun setAnalysisPaused(p: Boolean) {
+        if (analysisPaused == p) return
+        analysisPaused = p
+        if (!released && session != null && !recording) updateRepeating()
     }
 
     // ---- white balance: fixed from the moment recording starts ----
@@ -1600,8 +1625,7 @@ class CameraController(
     private var gaTickPosted = false
 
     private fun gaStart() {
-        gaOn = cfg.gentleExposure && !cfg.manualExposure && !highSpeed && grade.meanLuma >= 0f &&
-            liveExpNs > 0L && liveIso > 0
+        gaOn = cfg.gentleExposure && !cfg.manualExposure && !highSpeed && liveExpNs > 0L && liveIso > 0
         if (!gaOn) return
         gaApplied = Math.log(liveExpNs.toDouble() * liveIso)
         gaFrom = gaApplied
@@ -1644,14 +1668,14 @@ class CameraController(
     }
 
     /**
-     * Every change of exposure is ONE move of exactly 3 seconds with an ease-in / ease-out curve, like the focus and zoom
+     * Every change of exposure is ONE move of exactly 2 seconds with an ease-in / ease-out curve, like the focus and zoom
      * racks. A move starts when the exposure slider is changed, or when the scene brightness (watched through the
      * preview statistics) has drifted by about half a stop from what it was; while a move runs nothing new starts.
      */
     private fun gaStep() {
         val now = SystemClock.elapsedRealtime()
         if (gaRampStart != 0L) {
-            val t = ((now - gaRampStart) / 3000.0).coerceIn(0.0, 1.0)
+            val t = ((now - gaRampStart) / 2000.0).coerceIn(0.0, 1.0)
             val e = t * t * (3.0 - 2.0 * t)
             gaApplied = gaFrom + (gaTo - gaFrom) * e
             if (t >= 1.0) {
@@ -1673,8 +1697,8 @@ class CameraController(
             gaRefReset = true
             return
         }
-        // 2) the scene got brighter or darker: follow it in one 3 s move
-        if (now - gaMeasureAt < 400L) return
+        // 2) the scene got brighter or darker: follow it in one 2 s move (needs the preview statistics)
+        if (grade.meanLuma < 0f || now - gaMeasureAt < 400L) return
         gaMeasureAt = now
         val luma = grade.meanLuma
         if (luma <= 0.02f) return
@@ -1695,6 +1719,12 @@ class CameraController(
         val maxIso = isoRange.upper.toDouble()
         val minIso = isoRange.lower.toDouble()
         if (iso > maxIso) { iso = maxIso; ns = total / iso } else if (iso < minIso) { iso = minIso; ns = total / iso }
+        // The sensor applies ISO in coarse steps. Send ISO on a 1/6 EV grid and make up the small remainder with a
+        // matching digital gain in the GL pass, so the picture brightens in a continuous glide instead of in steps.
+        val grid = Math.round(Math.log(iso / 100.0) / Math.log(2.0) * 6.0) / 6.0
+        val isoQ = (100.0 * Math.pow(2.0, grid)).coerceIn(minIso, maxIso)
+        Perf.gentleGain = Math.pow(iso / isoQ, 1.0 / 2.2).toFloat().coerceIn(0.85f, 1.18f)
+        iso = isoQ
         var nsL = ns.toLong()
         chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.let {
             nsL = nsL.coerceIn(it.lower, min(it.upper, (1e9 / cfg.fps.coerceAtLeast(1)).toLong()))
@@ -2306,7 +2336,7 @@ class CameraController(
                 )
             )
             if ((chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) > 0) {
-                (afRegion ?: if (cfg.faceAf && !pointingVertical && !portraitHeavy() && !superSteadyActive() && faceAfGateOpen()) faceRegion else null)?.let {
+                (afRegion ?: if (cfg.faceAf && !pointingVertical && !portraitHeavy() && !superSteadyActive() && !analysisPaused && faceAfGateOpen()) faceRegion else null)?.let {
                     b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it))
                 }
             }
@@ -3068,57 +3098,57 @@ class CameraController(
     private fun writeExif(uri: Uri, sh: Shot?) {
         try {
             ctx.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
-                val ex = androidx.exifinterface.media.ExifInterface(pfd.fileDescriptor)
+                val ex = android.media.ExifInterface(pfd.fileDescriptor)
                 val now = Date()
                 val stamp = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(now)
                 val tz = java.util.TimeZone.getDefault().getOffset(now.time) / 60000
                 val offset = "%s%02d:%02d".format(if (tz < 0) "-" else "+", Math.abs(tz) / 60, Math.abs(tz) % 60)
-                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_MAKE, Build.MANUFACTURER)
-                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_MODEL, Build.MODEL)
-                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_SOFTWARE, "Iris Cam")
-                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME, stamp)
-                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL, stamp)
-                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_DIGITIZED, stamp)
-                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_OFFSET_TIME, offset)
-                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_OFFSET_TIME_ORIGINAL, offset)
-                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_COLOR_SPACE, "1")
-                if (ex.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION) == null)
-                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION, "1")
+                ex.setAttribute(android.media.ExifInterface.TAG_MAKE, Build.MANUFACTURER)
+                ex.setAttribute(android.media.ExifInterface.TAG_MODEL, Build.MODEL)
+                ex.setAttribute(android.media.ExifInterface.TAG_SOFTWARE, "Iris Cam")
+                ex.setAttribute(android.media.ExifInterface.TAG_DATETIME, stamp)
+                ex.setAttribute(android.media.ExifInterface.TAG_DATETIME_ORIGINAL, stamp)
+                ex.setAttribute(android.media.ExifInterface.TAG_DATETIME_DIGITIZED, stamp)
+                ex.setAttribute(android.media.ExifInterface.TAG_OFFSET_TIME, offset)
+                ex.setAttribute(android.media.ExifInterface.TAG_OFFSET_TIME_ORIGINAL, offset)
+                ex.setAttribute(android.media.ExifInterface.TAG_COLOR_SPACE, "1")
+                if (ex.getAttribute(android.media.ExifInterface.TAG_ORIENTATION) == null)
+                    ex.setAttribute(android.media.ExifInterface.TAG_ORIENTATION, "1")
                 if (sh != null) {
                     val r = sh.result
                     val ch = sh.chars
                     val expNs = r?.get(CaptureResult.SENSOR_EXPOSURE_TIME)
                     if (expNs != null && expNs > 0) {
-                        ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_EXPOSURE_TIME, "%.9f".format(Locale.US, expNs / 1e9))
+                        ex.setAttribute(android.media.ExifInterface.TAG_EXPOSURE_TIME, "%.9f".format(Locale.US, expNs / 1e9))
                     }
                     val iso = r?.get(CaptureResult.SENSOR_SENSITIVITY)
-                    if (iso != null) ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, iso.toString())
+                    if (iso != null) ex.setAttribute(android.media.ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, iso.toString())
                     val ap = r?.get(CaptureResult.LENS_APERTURE) ?: ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.firstOrNull()
-                    if (ap != null) ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_F_NUMBER, "%.2f".format(Locale.US, ap))
+                    if (ap != null) ex.setAttribute(android.media.ExifInterface.TAG_F_NUMBER, "%.2f".format(Locale.US, ap))
                     val fl = r?.get(CaptureResult.LENS_FOCAL_LENGTH) ?: ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
                     if (fl != null) {
-                        ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_FOCAL_LENGTH, "${(fl * 1000).roundToInt()}/1000")
+                        ex.setAttribute(android.media.ExifInterface.TAG_FOCAL_LENGTH, "${(fl * 1000).roundToInt()}/1000")
                         val size = ch.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
                         if (size != null && size.width > 0f && size.height > 0f) {
                             val diag = Math.hypot(size.width.toDouble(), size.height.toDouble())
                             val eq = (fl * 43.2666 / diag * (if (zoom > 1f) zoom else 1f)).roundToInt()
-                            ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, eq.toString())
+                            ex.setAttribute(android.media.ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, eq.toString())
                         }
                     }
-                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_LENS_MODEL, runCatching { cameraLabel(sh.lens) }.getOrDefault(sh.lens))
-                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_LENS_MAKE, Build.MANUFACTURER)
+                    ex.setAttribute(android.media.ExifInterface.TAG_LENS_MODEL, runCatching { cameraLabel(sh.lens) }.getOrDefault(sh.lens))
+                    ex.setAttribute(android.media.ExifInterface.TAG_LENS_MAKE, Build.MANUFACTURER)
                     val awbAuto = (r?.get(CaptureResult.CONTROL_AWB_MODE) ?: CameraMetadata.CONTROL_AWB_MODE_AUTO) == CameraMetadata.CONTROL_AWB_MODE_AUTO
-                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_WHITE_BALANCE, if (awbAuto) "0" else "1")
+                    ex.setAttribute(android.media.ExifInterface.TAG_WHITE_BALANCE, if (awbAuto) "0" else "1")
                     val aeOff = r?.get(CaptureResult.CONTROL_AE_MODE) == CameraMetadata.CONTROL_AE_MODE_OFF
-                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_EXPOSURE_MODE, if (aeOff) "1" else "0")
-                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_EXPOSURE_PROGRAM, if (aeOff) "1" else "2")
+                    ex.setAttribute(android.media.ExifInterface.TAG_EXPOSURE_MODE, if (aeOff) "1" else "0")
+                    ex.setAttribute(android.media.ExifInterface.TAG_EXPOSURE_PROGRAM, if (aeOff) "1" else "2")
                     val fired = r?.get(CaptureResult.FLASH_STATE) == CameraMetadata.FLASH_STATE_FIRED
-                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_FLASH, if (fired) "1" else "0")
+                    ex.setAttribute(android.media.ExifInterface.TAG_FLASH, if (fired) "1" else "0")
                     val bias = cfg.ev * evStepEv + cfg.evExtra
-                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_EXPOSURE_BIAS_VALUE, "${(bias * 100).roundToInt()}/100")
-                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_METERING_MODE, "5")
-                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_SCENE_CAPTURE_TYPE, if (sh.portraitPhotoMode) "2" else "0")
-                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_USER_COMMENT, "Iris Cam")
+                    ex.setAttribute(android.media.ExifInterface.TAG_EXPOSURE_BIAS_VALUE, "${(bias * 100).roundToInt()}/100")
+                    ex.setAttribute(android.media.ExifInterface.TAG_METERING_MODE, "5")
+                    ex.setAttribute(android.media.ExifInterface.TAG_SCENE_CAPTURE_TYPE, if (sh.portraitPhotoMode) "2" else "0")
+                    ex.setAttribute(android.media.ExifInterface.TAG_USER_COMMENT, "Iris Cam")
                 }
                 locationProvider?.invoke()?.let { ex.setGpsInfo(it) }
                 ex.saveAttributes()
@@ -3517,6 +3547,7 @@ class CameraController(
         recording = false
         recAwbHold = false
         gaOn = false
+        Perf.gentleGain = 1f
         if (dropsInClip > 0) ui.onMessage("$dropsInClip frames were dropped in this clip")
         crop?.active = false // no more frames reach the encoder from this instant
         stopping = true
@@ -3559,6 +3590,7 @@ class CameraController(
         recording = false
         recAwbHold = false
         gaOn = false
+        Perf.gentleGain = 1f
         crop?.active = false
         var ok = true
         try {

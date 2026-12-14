@@ -222,3 +222,12 @@ The GitHub Actions workflow builds `:app:assembleDebug` using JDK 17 and Gradle 
 - Timer removed from TOOLS (the on-screen TIMER button stays). Preview quality now has 240p and 360p. 1080p60 portrait: 240p preview, no histogram, NR off, CA correction off, face/eye AF off.
 - Exposure wheel has -5..+5 labels on every stop, no icons, narrower panel. Layout schema 6 resets panel positions.
 - Super steady (TOOLS): records 4K, gyro stabilizes (GyroStabilizer.kt, mesh warp in CropRenderer), saves 1080p. Portrait video, looks / LUT and eye tracking are off, OIS and EIS are off. "Super steady direction" is a debug switch.
+
+## v25
+
+- Super steady: Subtle (1440p from the camera's EIS + OIS, centre-cropped to 1080p) and Heavy (3K, gyro stabilization with per-row rolling shutter correction, camera EIS / OIS off, 1080p window, 0.8 s smoothing).
+- LOOKS dialog has a Looks & LUT switch (off remembers the look and turns everything to no look; on restores it).
+- TOOLS menu: explanations removed; CPU/GPU/RAM always shown (no toggle); eye AF always on (no toggle) and obeys its gates.
+- Gentle exposure: 2 s moves; works without preview statistics; ISO sent on a 1/6 EV grid with a matching tiny digital gain so the glide is continuous.
+- Face / eye AF, segmentation, standby cut-outs and the LUT preview rest while a settings panel / dialog has the window focus.
+- LOCK button text smaller.

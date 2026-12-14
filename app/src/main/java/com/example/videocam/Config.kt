@@ -123,6 +123,7 @@ data class Config(
     var lensKeys: Boolean = false,   // show the 0.5x / 1x / 2.7x shortcut buttons
     var haptics: Boolean = true,     // subtle shutter and manual slider feedback
     var gentleExposure: Boolean = false, // video: exposure changes ramp over 3 seconds instead of jumping
+    var superSteadyHeavy: Boolean = false, // Super steady strength: false = Subtle (1440p crop, camera EIS + OIS), true = Heavy (3K crop, gyro + rolling shutter)
     var superSteady: Boolean = false,   // gyro stabilization: record 4K, stabilize, output 1080p
     var superSteadyInvert: Boolean = false, // debug: invert the gyro correction
     var autoLut: Boolean = true,         // video: LUT strength follows the scene (outdoors 25%, indoors 35%)
@@ -216,6 +217,7 @@ data class Config(
         evExtra = o.evExtra
         autoLut = o.autoLut
         superSteady = o.superSteady
+        superSteadyHeavy = o.superSteadyHeavy
         superSteadyInvert = o.superSteadyInvert
         ver = o.ver
     }
@@ -306,6 +308,7 @@ data class Config(
         .put("evExtra", evExtra.toDouble())
         .put("autoLut", autoLut)
         .put("superSteady", superSteady)
+        .put("superSteadyHeavy", superSteadyHeavy)
         .put("superSteadyInvert", superSteadyInvert)
         .put("ver", ver)
         .toString()
@@ -459,6 +462,7 @@ data class Config(
                 evExtra = o.optDouble("evExtra", 0.0).toFloat().coerceIn(-5f, 5f),
                 autoLut = o.optBoolean("autoLut", d.autoLut),
                 superSteady = o.optBoolean("superSteady", false),
+                superSteadyHeavy = o.optBoolean("superSteadyHeavy", false),
                 superSteadyInvert = o.optBoolean("superSteadyInvert", false),
                 ver = maxOf(23, o.optInt("ver", d.ver)) // stamp the current schema so one-time migrations do not repeat
             )

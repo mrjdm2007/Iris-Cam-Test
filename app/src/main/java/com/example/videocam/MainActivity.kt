@@ -336,6 +336,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         store = Store(this)
         cfg = store.load("last") ?: Config()
         cfg.mode = 1 // the app always opens in photo mode
+        cfg.faceAf = true // eye / face autofocus is always on and obeys the focus-position gates
         if (intent?.action == "android.media.action.VIDEO_CAMERA" || intent?.action == "android.media.action.VIDEO_CAPTURE") cfg.mode = 0
         Perf.cores = getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("perf_cores", 0)
         Perf.evGain = Math.pow(2.0, (cfg.evExtra / 2.2f).toDouble()).toFloat()
@@ -518,6 +519,15 @@ class MainActivity : Activity(), CameraController.Callbacks {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) hideBars()
+        // A settings panel / dialog covers most of the screen: face and eye AF, segmentation and the LUT preview rest.
+        if (::cam.isInitialized) {
+            cam.setAnalysisPaused(!hasFocus)
+            if (!hasFocus) {
+                if (::eyeView.isInitialized) eyeView.hide()
+                CutoutCache.standby = null
+            }
+            applyBwLook()
+        }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -824,6 +834,20 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val names = Look.FILTER_NAMES
         val intensity = if (cfg.mode == 1) cfg.photoFilterIntensity else cfg.filterIntensity
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(8), dp(18), dp(8)) }
+        val dlgRef = arrayOfNulls<androidx.appcompat.app.AlertDialog>(1)
+        val backupLook = getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("look_backup", 0)
+        box.addView(android.widget.Switch(this).apply {
+            text = "Looks & LUT"
+            setTextColor(0xFFF3F0E8.toInt())
+            textSize = 15f
+            isChecked = cfg.filterId != 0
+            isEnabled = cfg.filterId != 0 || backupLook != 0
+            setPadding(0, dp(6), 0, dp(10))
+            setOnCheckedChangeListener { _, _ ->
+                dlgRef[0]?.dismiss()
+                toggleLooks() // off remembers the look, on brings it back
+            }
+        })
         val currentLut = TextView(this).apply {
             text = "CURRENT LUT · " + names.getOrElse(cfg.filterId) { "Natural" }
             setTextColor(0xFFF3F0E8.toInt()); textSize = 12f; setPadding(0, dp(4), 0, dp(8))
@@ -914,7 +938,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             textSize = 10f
             setPadding(0, dp(2), 0, dp(4))
         })
-        MaterialAlertDialogBuilder(this).setTitle("LOOKS")
+        dlgRef[0] = MaterialAlertDialogBuilder(this).setTitle("LOOKS")
             .setView(ScrollView(this).apply { addView(box) })
             .setNegativeButton("Done", null).show()
     }
@@ -1503,8 +1527,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
             col.addView(it, LinearLayout.LayoutParams(dp(78), WRAP).apply { setMargins(0, dp(3), 0, dp(3)) })
         }
         drag("focusTools", col, WRAP, WRAP, Gravity.END or Gravity.TOP, 0, dp(56), dp(76), 0)
-        // FOCUS LOCK sits below the focus slider
-        drag("focusLock", lockChip, dp(56), dp(40), Gravity.END or Gravity.BOTTOM, 0, 0, dp(10), dp(8))
+        // FOCUS LOCK sits below the focus slider (smaller text so it is never clipped)
+        lockChip.textSize = 10f
+        lockChip.letterSpacing = 0f
+        lockChip.maxLines = 1
+        lockChip.setPadding(dp(2), dp(4), dp(2), dp(4))
+        drag("focusLock", lockChip, dp(60), dp(40), Gravity.END or Gravity.BOTTOM, 0, 0, dp(8), dp(8))
 
         // ----- bottom stack: readouts + zoom pull + exposure pull -----
         rMode = readout("AUTO") {
@@ -2169,7 +2197,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     /** Every 15th preview frame in photo mode with Portrait on: cut out the person in the live preview, but only while a face is found. */
     private fun sampleCutout() {
         if (!::cam.isInitialized || !::tv.isInitialized) return
-        val want = cfg.mode == 1 && !cam.busy && !cam.processing && !cam.pointingVertical && tv.isAvailable && tv.width > 0 &&
+        val want = cfg.mode == 1 && hasWindowFocus() && !cam.busy && !cam.processing && !cam.pointingVertical && tv.isAvailable && tv.width > 0 &&
             cfg.portraitPhotoModeEnabled
         val now = SystemClock.elapsedRealtime()
         val noScan = !cam.faceAfGateOpen()
@@ -2192,52 +2220,76 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     // ---------- super steady ----------
 
-    /** Super steady: records 4K, stabilizes it with the gyro and outputs 1080p. Portrait video, looks / LUT and eye tracking are off meanwhile. */
-    private fun toggleSuperSteady() {
+    /**
+     * Super steady. Subtle: 1440p from the camera's own EIS + OIS, cropped in to 1080p. Heavy: 3K, stabilized with the
+     * gyro including rolling shutter correction (camera EIS / OIS off), cropped in to 1080p. Portrait video, looks / LUT
+     * and eye tracking are off meanwhile.
+     */
+    private fun pickSuperSteady() {
         if (!idle()) return
-        val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
-        if (cfg.superSteady) {
-            cfg.superSteady = false
-            cfg.width = ui.getInt("ss_w", cfg.width)
-            cfg.height = ui.getInt("ss_h", cfg.height)
-            cfg.outH = ui.getInt("ss_outH", 0)
-            cfg.fps = ui.getInt("ss_fps", cfg.fps)
-            cfg.portraitVideo = ui.getBoolean("ss_pv", false)
-            cfgDirty = true
-            store.save("last", cfg)
-            if (cfg.mode == 0) streamChanged() else applyLive()
-            refreshUi()
-            toast("Super steady off")
-            return
+        choose("Super steady", listOf("Off", "Subtle · 1440p crop, camera EIS + OIS", "Heavy · 3K crop, gyro + rolling shutter")) { i ->
+            when (i) {
+                0 -> superSteadyOff()
+                1 -> superSteadyOn(false)
+                else -> superSteadyOn(true)
+            }
         }
+    }
+
+    private fun superSteadyOff() {
+        val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
+        if (!cfg.superSteady) return
+        cfg.superSteady = false
+        cfg.width = ui.getInt("ss_w", cfg.width)
+        cfg.height = ui.getInt("ss_h", cfg.height)
+        cfg.outH = ui.getInt("ss_outH", 0)
+        cfg.fps = ui.getInt("ss_fps", cfg.fps)
+        cfg.stab = ui.getInt("ss_stab", cfg.stab)
+        cfg.portraitVideo = ui.getBoolean("ss_pv", false)
+        cfgDirty = true
+        store.save("last", cfg)
+        if (cfg.mode == 0) streamChanged() else applyLive()
+        refreshUi()
+        toast("Super steady off")
+    }
+
+    private fun superSteadyOn(heavy: Boolean) {
         if (cfg.mode != 0) {
             toast("Super steady is for video. Switch to video first")
             return
         }
-        val src = cam.sizes.firstOrNull { it.height == 2160 && it.width * 9 == it.height * 16 }
+        val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
+        // source size: Subtle = 1440p, Heavy = 3K (1620-1800 high, else 4K)
+        val src = if (heavy) cam.sizes.filter { it.height in 1600..1800 && it.width * 9 == it.height * 16 }.maxByOrNull { it.height }
+            ?: cam.sizes.firstOrNull { it.height == 2160 && it.width * 9 == it.height * 16 }
+        else cam.sizes.firstOrNull { it.height == 1440 && it.width * 9 == it.height * 16 }
         if (src == null) {
-            toast("This camera has no 4K video size, Super steady needs it")
+            toast(if (heavy) "This camera has no 3K or 4K video size" else "This camera has no 1440p video size")
             return
         }
-        ui.edit().putInt("ss_w", cfg.width).putInt("ss_h", cfg.height).putInt("ss_outH", cfg.outH)
-            .putInt("ss_fps", cfg.fps).putBoolean("ss_pv", cfg.portraitVideo).apply()
+        if (!cfg.superSteady) {
+            ui.edit().putInt("ss_w", cfg.width).putInt("ss_h", cfg.height).putInt("ss_outH", cfg.outH)
+                .putInt("ss_fps", cfg.fps).putInt("ss_stab", cfg.stab).putBoolean("ss_pv", cfg.portraitVideo).apply()
+        }
         cfg.width = src.width
         cfg.height = src.height
         cfg.outH = 1080
         if (cfg.fps > 30) cfg.fps = 30
         cfg.portraitVideo = false
+        if (!heavy) cfg.stab = 2 // the camera's EIS + OIS output is what gets cropped
         cfg.superSteady = true
+        cfg.superSteadyHeavy = heavy
         cfgDirty = true
         store.save("last", cfg)
         streamChanged()
         refreshUi()
         val problem = cam.superSteadyProblem()
-        toast(if (problem == null) "Super steady on: 4K recorded, gyro stabilized, 1080p saved" else "Super steady can't run: $problem")
+        toast(if (problem == null) "Super steady ${if (heavy) "Heavy" else "Subtle"} on" else "Super steady can't run: $problem")
     }
 
     // ---------- live stats, performance ----------
 
-    private fun statsOn(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("stats_on", true)
+    private fun statsOn(): Boolean = true // the load readout is always there
     private fun locationOn(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("location_on", false)
 
     private fun loadColor(pct: Int): Int = when {
@@ -3295,20 +3347,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun toolsItemsAll(): List<Pair<String, () -> Unit>> = listOf(
-        "Super steady (gyro, 4K → 1080p): ${if (cfg.superSteady) "On" else "Off"}" to { toggleSuperSteady() },
-        "Super steady direction: ${if (cfg.superSteadyInvert) "Inverted" else "Normal"} (switch if shake gets worse)" to {
+        "Super steady: ${if (!cfg.superSteady) "Off" else if (cfg.superSteadyHeavy) "Heavy" else "Subtle"}" to { pickSuperSteady() },
+        "Super steady direction: ${if (cfg.superSteadyInvert) "Inverted" else "Normal"}" to {
             cfg.superSteadyInvert = !cfg.superSteadyInvert
             cfgDirty = true
             store.save("last", cfg)
             toast(if (cfg.superSteadyInvert) "Super steady correction inverted" else "Super steady correction normal")
         },
         "Performance: ${if (Perf.cores == 0) "Auto" else "${Perf.cores} of ${Perf.total()} cores"}…" to { showPerformanceDialog() },
-        "Live CPU / GPU / RAM: ${if (statsOn()) "On" else "Off"}" to {
-            getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("stats_on", !statsOn()).apply()
-            updateStats()
-        },
-        "Location tag (GPS in photos and videos): ${if (locationOn()) "On" else "Off"}" to { toggleLocation() },
-        "Auto LUT strength (indoors 35% / outdoors 25%) in video: ${if (cfg.autoLut) "On" else "Off"}" to {
+        "Location tag: ${if (locationOn()) "On" else "Off"}" to { toggleLocation() },
+        "Auto LUT strength: ${if (cfg.autoLut) "On" else "Off"}" to {
             cfg.autoLut = !cfg.autoLut
             cfgDirty = true
             applyBwLook()
@@ -3323,16 +3371,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             cfg.afFast = !cfg.afFast
             applyLive()
         },
-        "Eye autofocus: ${if (cfg.faceAf) "On" else "Off"}" to {
-            cfg.faceAf = !cfg.faceAf
-            cfgDirty = true
-            if (!cfg.faceAf) {
-                eyeView.hide()
-                cam.clearEyeFocus()
-            }
-            applyLive()
-        },
-        "Laptop monitor (Wi-Fi): ${if (monitor != null) "On — tap for connection" else "Off"}" to { toggleMonitor() },
+        "Laptop monitor: ${if (monitor != null) "On" else "Off"}" to { toggleMonitor() },
         "Settings guide" to { SettingsGuide.show(this) },
         "Dolly zoom box: ${if (dollyOn()) "On" else "Off"}" to {
             if (cfg.mode != 0) {
@@ -3344,11 +3383,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 toast(if (dollyOn()) "Dolly zoom box on screen: set A and B, then run" else "Dolly zoom box hidden")
             }
         },
-        "Gentle exposure shift: ${if (cfg.gentleExposure) "On (3 s)" else "Off"}" to {
+        "Gentle exposure shift: ${if (cfg.gentleExposure) "On" else "Off"}" to {
             cfg.gentleExposure = !cfg.gentleExposure
             cfgDirty = true
             applyLive()
-            toast(if (cfg.gentleExposure) "Exposure changes now glide over 3 seconds" else "Exposure changes jump as before")
+            toast(if (cfg.gentleExposure) "Exposure changes now glide over 2 seconds" else "Exposure changes jump as before")
         },
         "Histogram: ${if (histogramOn()) "On" else "Off"}" to {
             val on = !histogramOn()
@@ -3367,7 +3406,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             toast("Haptic feedback ${if (cfg.haptics) "enabled" else "disabled"}")
             refreshUi()
         },
-        "1.4x button: ${if (quick14()) "On" else "Off (back to 2x)"}" to {
+        "1.4x button: ${if (quick14()) "On" else "Off"}" to {
             getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("btn14x", !quick14()).apply()
             refreshUi()
         },
@@ -4546,7 +4585,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val vertical = cam.pointingVertical
         // Face / eye AF only while the focus slider is 40-90% from macro towards infinity (so none for macro or landscapes),
         // none while FOCUS LOCK holds the lens, and none in 1080p 60 portrait video.
-        val noScan = !cam.faceAfGateOpen() || cam.afLocked || (cfg.mode == 0 && (cam.portraitHeavy() || cam.superSteadyActive()))
+        val noScan = !cam.faceAfGateOpen() || cam.afLocked || !hasWindowFocus() || (cfg.mode == 0 && (cam.portraitHeavy() || cam.superSteadyActive()))
         if (!cfg.faceAf || cam.manualFocus || !tv.isAvailable || tv.width <= 0 || vertical || noScan) {
             cam.mlFaceCount = 0
             eyeView.hide()
@@ -4719,7 +4758,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // Portrait video records without a look, so the preview shows none either.
         var lookId = if (::cam.isInitialized && cam.portraitVideoActive() && !cam.portraitLooksAllowed()) 0 else cfg.filterId
         // Video: the look is only drawn in the preview while the LUT button is on (the recording always has it).
-        if (cfg.mode == 0 && (!lutPreviewOn || (::cam.isInitialized && cam.superSteadyActive()))) lookId = 0
+        if ((cfg.mode == 0 && (!lutPreviewOn || (::cam.isInitialized && cam.superSteadyActive()))) || !hasWindowFocus()) lookId = 0
         val intensity = if (cfg.mode == 1) cfg.photoFilterIntensity else cfg.filterIntensity
         val calibrationLens = if (cfg.cameraId == "5") activeCalibrationLensId ?: "5" else cfg.cameraId
         val contrast = if (cfg.mode == 1) {
