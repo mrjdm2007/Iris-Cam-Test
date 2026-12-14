@@ -3098,57 +3098,57 @@ class CameraController(
     private fun writeExif(uri: Uri, sh: Shot?) {
         try {
             ctx.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
-                val ex = android.media.ExifInterface(pfd.fileDescriptor)
+                val ex = androidx.exifinterface.media.ExifInterface(pfd.fileDescriptor)
                 val now = Date()
                 val stamp = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(now)
                 val tz = java.util.TimeZone.getDefault().getOffset(now.time) / 60000
                 val offset = "%s%02d:%02d".format(if (tz < 0) "-" else "+", Math.abs(tz) / 60, Math.abs(tz) % 60)
-                ex.setAttribute(android.media.ExifInterface.TAG_MAKE, Build.MANUFACTURER)
-                ex.setAttribute(android.media.ExifInterface.TAG_MODEL, Build.MODEL)
-                ex.setAttribute(android.media.ExifInterface.TAG_SOFTWARE, "Iris Cam")
-                ex.setAttribute(android.media.ExifInterface.TAG_DATETIME, stamp)
-                ex.setAttribute(android.media.ExifInterface.TAG_DATETIME_ORIGINAL, stamp)
-                ex.setAttribute(android.media.ExifInterface.TAG_DATETIME_DIGITIZED, stamp)
-                ex.setAttribute(android.media.ExifInterface.TAG_OFFSET_TIME, offset)
-                ex.setAttribute(android.media.ExifInterface.TAG_OFFSET_TIME_ORIGINAL, offset)
-                ex.setAttribute(android.media.ExifInterface.TAG_COLOR_SPACE, "1")
-                if (ex.getAttribute(android.media.ExifInterface.TAG_ORIENTATION) == null)
-                    ex.setAttribute(android.media.ExifInterface.TAG_ORIENTATION, "1")
+                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_MAKE, Build.MANUFACTURER)
+                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_MODEL, Build.MODEL)
+                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_SOFTWARE, "Iris Cam")
+                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME, stamp)
+                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL, stamp)
+                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_DIGITIZED, stamp)
+                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_OFFSET_TIME, offset)
+                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_OFFSET_TIME_ORIGINAL, offset)
+                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_COLOR_SPACE, "1")
+                if (ex.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION) == null)
+                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION, "1")
                 if (sh != null) {
                     val r = sh.result
                     val ch = sh.chars
                     val expNs = r?.get(CaptureResult.SENSOR_EXPOSURE_TIME)
                     if (expNs != null && expNs > 0) {
-                        ex.setAttribute(android.media.ExifInterface.TAG_EXPOSURE_TIME, "%.9f".format(Locale.US, expNs / 1e9))
+                        ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_EXPOSURE_TIME, "%.9f".format(Locale.US, expNs / 1e9))
                     }
                     val iso = r?.get(CaptureResult.SENSOR_SENSITIVITY)
-                    if (iso != null) ex.setAttribute(android.media.ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, iso.toString())
+                    if (iso != null) ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, iso.toString())
                     val ap = r?.get(CaptureResult.LENS_APERTURE) ?: ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.firstOrNull()
-                    if (ap != null) ex.setAttribute(android.media.ExifInterface.TAG_F_NUMBER, "%.2f".format(Locale.US, ap))
+                    if (ap != null) ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_F_NUMBER, "%.2f".format(Locale.US, ap))
                     val fl = r?.get(CaptureResult.LENS_FOCAL_LENGTH) ?: ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
                     if (fl != null) {
-                        ex.setAttribute(android.media.ExifInterface.TAG_FOCAL_LENGTH, "${(fl * 1000).roundToInt()}/1000")
+                        ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_FOCAL_LENGTH, "${(fl * 1000).roundToInt()}/1000")
                         val size = ch.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
                         if (size != null && size.width > 0f && size.height > 0f) {
                             val diag = Math.hypot(size.width.toDouble(), size.height.toDouble())
                             val eq = (fl * 43.2666 / diag * (if (zoom > 1f) zoom else 1f)).roundToInt()
-                            ex.setAttribute(android.media.ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, eq.toString())
+                            ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, eq.toString())
                         }
                     }
-                    ex.setAttribute(android.media.ExifInterface.TAG_LENS_MODEL, runCatching { cameraLabel(sh.lens) }.getOrDefault(sh.lens))
-                    ex.setAttribute(android.media.ExifInterface.TAG_LENS_MAKE, Build.MANUFACTURER)
+                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_LENS_MODEL, runCatching { cameraLabel(sh.lens) }.getOrDefault(sh.lens))
+                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_LENS_MAKE, Build.MANUFACTURER)
                     val awbAuto = (r?.get(CaptureResult.CONTROL_AWB_MODE) ?: CameraMetadata.CONTROL_AWB_MODE_AUTO) == CameraMetadata.CONTROL_AWB_MODE_AUTO
-                    ex.setAttribute(android.media.ExifInterface.TAG_WHITE_BALANCE, if (awbAuto) "0" else "1")
+                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_WHITE_BALANCE, if (awbAuto) "0" else "1")
                     val aeOff = r?.get(CaptureResult.CONTROL_AE_MODE) == CameraMetadata.CONTROL_AE_MODE_OFF
-                    ex.setAttribute(android.media.ExifInterface.TAG_EXPOSURE_MODE, if (aeOff) "1" else "0")
-                    ex.setAttribute(android.media.ExifInterface.TAG_EXPOSURE_PROGRAM, if (aeOff) "1" else "2")
+                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_EXPOSURE_MODE, if (aeOff) "1" else "0")
+                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_EXPOSURE_PROGRAM, if (aeOff) "1" else "2")
                     val fired = r?.get(CaptureResult.FLASH_STATE) == CameraMetadata.FLASH_STATE_FIRED
-                    ex.setAttribute(android.media.ExifInterface.TAG_FLASH, if (fired) "1" else "0")
+                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_FLASH, if (fired) "1" else "0")
                     val bias = cfg.ev * evStepEv + cfg.evExtra
-                    ex.setAttribute(android.media.ExifInterface.TAG_EXPOSURE_BIAS_VALUE, "${(bias * 100).roundToInt()}/100")
-                    ex.setAttribute(android.media.ExifInterface.TAG_METERING_MODE, "5")
-                    ex.setAttribute(android.media.ExifInterface.TAG_SCENE_CAPTURE_TYPE, if (sh.portraitPhotoMode) "2" else "0")
-                    ex.setAttribute(android.media.ExifInterface.TAG_USER_COMMENT, "Iris Cam")
+                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_EXPOSURE_BIAS_VALUE, "${(bias * 100).roundToInt()}/100")
+                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_METERING_MODE, "5")
+                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_SCENE_CAPTURE_TYPE, if (sh.portraitPhotoMode) "2" else "0")
+                    ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_USER_COMMENT, "Iris Cam")
                 }
                 locationProvider?.invoke()?.let { ex.setGpsInfo(it) }
                 ex.saveAttributes()
