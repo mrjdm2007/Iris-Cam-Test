@@ -231,3 +231,25 @@ The GitHub Actions workflow builds `:app:assembleDebug` using JDK 17 and Gradle 
 - Gentle exposure: 2 s moves; works without preview statistics; ISO sent on a 1/6 EV grid with a matching tiny digital gain so the glide is continuous.
 - Face / eye AF, segmentation, standby cut-outs and the LUT preview rest while a settings panel / dialog has the window focus.
 - LOCK button text smaller.
+
+## Lighting conditions + monitor update (v36)
+
+- **TOOLS > Lighting conditions…** (right under Screen Light, which is unchanged) opens a list of 15 live lights, each
+  with its photo next to it (`assets/lighting/lt01.jpg` … `lt15.jpg`, cropped from the reference sheet). The chosen light
+  fills the whole screen at full brightness (`LightActivity`, `LightingView`, `LightingEngine`). Inside the screen
+  light, tap the screen for ◀ / ▶ / "Lighting conditions…" / "Static light".
+- Every mode is a dark base plus several coloured lights in different zones that move, flicker or flash: thunder (random
+  multi-pulse strikes), campfire, TV glow (cuts between cyan/teal scenes), siren (split red/blue double flashes), golden
+  hour, neon cyberpunk (pink/cyan/violet lights orbiting plus a flickering sign), bioluminescence, welding (arc bursts
+  with sparks), passing headlights (cars sweep past), club (beat-synced coloured beams + strobe bursts), tactical red,
+  aurora, fireworks (bursts with sparks), sci-fi alien glow, moonlit fog.
+- **Monitor page** has the same lighting conditions (button "Lighting conditions" in the top bar and inside its Screen
+  light panel); the photos are served by the phone from `/lighting?f=ltNN.jpg`. A browser cannot set the screen
+  brightness, so turn the monitor device's brightness up yourself.
+- **Monitor no longer forces the flat profile**: nothing in the camera settings is changed while monitoring, so the
+  recording is exactly the camera's normal output (the monitor shows the phone preview, with the look applied).
+- **External LUT box removed** from the monitor page.
+- **Monitor port is always 8080** (`MonitorServer.PORT`); the old 8080-8090 fallback is gone. The socket allows address
+  reuse and retries a few times if the port is still closing, so the link stays `http://<phone-ip>:8080/`.
+- The Kotlin engine (`LightingEngine.kt`) was compile-checked with kotlinc 1.9.24 and run for all 15 modes; the rest was
+  not compiled here, so build with GitHub Actions as usual.

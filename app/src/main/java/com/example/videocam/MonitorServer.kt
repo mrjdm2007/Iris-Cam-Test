@@ -18,9 +18,14 @@ import java.util.concurrent.Executors
 class MonitorServer(private val host: Host, val pin: String) {
     interface Host {
         fun page(): ByteArray
+        fun asset(name: String): ByteArray?
         fun stateJson(): String
         fun command(name: String, arg: String): String
         fun clientsChanged(video: Int, audio: Int)
+    }
+
+    companion object {
+        const val PORT = 8080
     }
 
     private var ss: ServerSocket? = null
@@ -42,7 +47,7 @@ class MonitorServer(private val host: Host, val pin: String) {
 
     val videoClients: Int get() = videoCount.get()
     val audioClientCount: Int get() = audioClients.size
-    var port = 8080
+    var port = PORT
         private set
 
     @Synchronized
@@ -52,12 +57,21 @@ class MonitorServer(private val host: Host, val pin: String) {
         // after the user leaves and re-enters the monitor panel.
         if (pool.isShutdown || pool.isTerminated) pool = Executors.newCachedThreadPool()
         val executor = pool
-        for (p in 8080..8090) {
+        // Always port 8080 so the link never changes. A just-closed socket can linger for a moment, so allow address
+        // reuse and retry a few times before giving up.
+        for (attempt in 0 until 4) {
             try {
-                ss = ServerSocket(p, 50, bindAddress)
-                port = p
+                val sock = ServerSocket()
+                sock.reuseAddress = true
+                sock.bind(java.net.InetSocketAddress(bindAddress, PORT), 50)
+                ss = sock
+                port = PORT
                 break
             } catch (_: Exception) {
+                if (attempt < 3) try {
+                    Thread.sleep(150)
+                } catch (_: InterruptedException) {
+                }
             }
         }
         val s = ss ?: return false
@@ -161,6 +175,11 @@ class MonitorServer(private val host: Host, val pin: String) {
             val req = readRequest(input) ?: return
             when (req.path) {
                 "/", "/index.html" -> respond(out, 200, "text/html; charset=utf-8", host.page())
+                "/lighting" -> {
+                    val name = "lighting/" + (req.query["f"] ?: "")
+                    val data = host.asset(name)
+                    if (data != null) respond(out, 200, "image/jpeg", data) else respond(out, 404, "text/plain", "Not found".toByteArray())
+                }
                 "/state" -> respond(out, 200, "application/json", host.stateJson().toByteArray())
                 "/cmd" -> {
                     val r = host.command(req.query["c"] ?: "", req.query["a"] ?: "")

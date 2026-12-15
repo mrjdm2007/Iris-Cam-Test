@@ -221,8 +221,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private lateinit var recEdge: EdgeLineView
     private lateinit var audioMeter: AudioMeterView
     private var monitor: MonitorServer? = null
-    // Preserve the camera flat-profile setting while laptop monitoring is active.
-    private var monitorSavedFlat: Boolean? = null
     private var tap: AudioTap? = null
     private val monitorFrameBusy = AtomicBoolean(false)
     private var monitorBmp: Bitmap? = null
@@ -3429,6 +3427,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
         listOf<Pair<String, () -> Unit>>("Screen Light" to {
             if (cam.recording || cam.busy) toast("Finish recording or saving first")
             else startActivity(Intent(this, LightActivity::class.java))
+        }, "Lighting conditions…" to {
+            if (cam.recording || cam.busy) toast("Finish recording or saving first")
+            else LightingPicker.show(this, -1) { mode ->
+                startActivity(Intent(this, LightActivity::class.java).putExtra(LightActivity.EXTRA_MODE, mode))
+            }
         })
 
     private fun toolsItemsRaw(): List<Pair<String, () -> Unit>> = listOf(
@@ -5025,7 +5028,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setPadding(dp(20), dp(8), dp(20), dp(4))
         }
         TextView(this).apply {
-            text = "Laptop camera monitor\n\nAnyone on this Wi-Fi network can open the link and watch. Connect your Mac and phone to the same Wi-Fi network, then open the URL below in your browser."
+            text = "Laptop camera monitor\n\nAnyone on this Wi-Fi network can open the link and watch. Connect your Mac and phone to the same Wi-Fi network, then open the URL below in your browser (it is always port 8080). The monitor page also has the Screen light and Lighting conditions."
             setTextColor(Color.WHITE)
             textSize = 13f
         }.also { content.addView(it) }
@@ -5084,15 +5087,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             return
         }
         monitor = m
-        // Laptop monitoring is deliberately ungraded. Request the camera's flat tone curve while
-        // the monitor is active; the laptop applies the user's .cube LUT independently.
-        if (cfg.mode == 0) {
-            monitorSavedFlat = cfg.flat
-            if (!cfg.flat) {
-                cfg.flat = true
-                cam.updateRepeating()
-            }
-        }
+        // The monitor shows the same picture as the phone preview (looks, tone and all), and the camera keeps
+        // recording exactly as it would without the monitor: nothing is changed in the camera settings.
         ui.post(monitorTick)
         updateAudioTap()
         showMonitorInfo()
@@ -5103,13 +5099,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
         ui.removeCallbacks(monitorTick)
         monitor?.stop()
         monitor = null
-        monitorSavedFlat?.let { previous ->
-            if (cfg.flat != previous) {
-                cfg.flat = previous
-                if (::cam.isInitialized) cam.updateRepeating()
-            }
-        }
-        monitorSavedFlat = null
         updateAudioTap()
         refreshUi()
     }
@@ -5124,8 +5113,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /**
-     * Produce a flat 720p/1080p monitoring image. LUT processing intentionally remains on the laptop;
-     * the phone only scales/encodes its current preview. Work is moved off the UI thread and a
+     * Produce a 720p/1080p monitoring image of the phone preview (same look as the recording). The phone only
+     * scales/encodes its current preview. Work is moved off the UI thread and a
      * single reusable bitmap avoids the previous per-frame bitmap copy/allocation.
      */
     private fun grabMonitorFrame(m: MonitorServer) {
@@ -5175,6 +5164,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private val monitorHost = object : MonitorServer.Host {
         override fun page(): ByteArray = assets.open("monitor.html").use { it.readBytes() }
+
+        override fun asset(name: String): ByteArray? = try {
+            if (name.startsWith("lighting/lt") && name.endsWith(".jpg") && !name.contains("..")) assets.open(name).use { it.readBytes() } else null
+        } catch (_: Exception) {
+            null
+        }
 
         override fun stateJson(): String {
             val manual = manualExposureActive()

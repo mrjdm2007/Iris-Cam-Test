@@ -17,8 +17,7 @@
   #wrap { position: relative; width: 100%; background: #000; display: flex; justify-content: center; }
   #wrap.recording { box-shadow: inset 0 0 0 3px #e53935; }
   #stage { position: relative; width: 100%; max-height: 72vh; }
-  #v, #c { display: block; width: 100%; }
-  #c { position: absolute; left: 0; top: 0; display: none; }
+  #v { display: block; width: 100%; }
   #meter { position: absolute; right: 8px; top: 8px; bottom: 8px; width: 8px; background: #222a; border-radius: 4px; overflow: hidden; }
   #meterFill { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: linear-gradient(#e53935, #ffb300 25%, #43a047 60%); }
   #panel { display:flex; flex-wrap:wrap; gap:12px; padding:14px 18px; max-width:1600px; margin:auto; }
@@ -37,7 +36,6 @@
   .rack { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
   .rack select { min-height:34px; padding:5px 10px; }
   .hint { color:var(--muted); font-size:11px; }
-  #lutBox { display: none; }
   small { color: #888; }
   /* phones */
   @media (max-width: 900px), (max-height: 500px) {
@@ -56,15 +54,15 @@
 <body>
 <div id="top">
   <span class="brand">IRIS CAM</span><span id="rec"></span><span id="tc">--:--:--</span>
-  <span id="info">connecting...</span><span class="badge">FLAT MONITOR · UP TO 1080p / 30 TARGET</span>
+  <span id="info">connecting...</span><span class="badge">LIVE MONITOR · UP TO 1080p / 30 TARGET</span>
   <span style="flex:1"></span>
   <button id="light">Screen light</button>
+  <button id="lighting">Lighting conditions</button>
   <button id="fs">Fullscreen</button>
 </div>
 <div id="wrap">
   <div id="stage">
     <img id="v" alt="">
-    <canvas id="c"></canvas>
     <div id="meter"><div id="meterFill"></div></div>
   </div>
 </div>
@@ -95,12 +93,6 @@
     <div class="rack"><button id="expA" class="mark">Set A</button><button id="expB" class="mark">Set B</button><select id="expTime"><option>1</option><option>2</option><option>3</option><option selected>5</option><option>8</option><option>12</option></select><button id="expPull">Pull A → B</button></div>
     <div class="row"><label>ISO</label><input id="iso" type="number" min="50" max="12800" step="50" style="width:90px"><button id="setIso">Set</button></div>
     <div class="row"><label>Shutter 1/</label><input id="shut" type="number" min="1" max="8000" style="width:90px"><button id="setShut">Set</button></div>
-  </div>
-  <div class="grp" id="lutBox">
-    <h3>LUT (this screen only)</h3>
-    <div class="row"><input id="lutFile" type="file" accept=".cube"></div>
-    <div class="row"><label>Strength</label><input id="lutAmt" type="range" min="0" max="100" value="100"></div>
-    <div class="row"><button id="lutOff">Remove LUT</button><small id="lutInfo">Not recorded, view only</small></div>
   </div>
 </div>
 <script>
@@ -142,7 +134,6 @@
     if (img.naturalWidth > 0) {
       $('stage').style.aspectRatio = (img.naturalWidth * sq) + ' / ' + img.naturalHeight;
       img.style.height = '100%'; img.style.objectFit = 'fill';
-      $('c').style.height = '100%';
     }
   }
   function poll() {
@@ -207,143 +198,6 @@
     var pct = Math.max(0, Math.min(100, (db + 60) / 60 * 100));
     $('meterFill').style.height = pct + '%';
   }, 60);
-
-  // ---- LUT (desktop browsers only) ----
-  var desktop = window.matchMedia('(pointer: fine)').matches && window.innerWidth >= 900;
-  if (desktop) $('lutBox').style.display = 'block';
-  var gl = null, prog = null, lutTex = null, frameTex = null, lutSize = 0, amt = 1, lutOn = false;
-  var cv = $('c');
-
-  function parseCube(txt) {
-    var size3 = 0, size1 = 0, rows = [], domainMin = [0,0,0], domainMax = [1,1,1];
-    var lines = txt.split(/\r?\n/);
-    for (var i = 0; i < lines.length; i++) {
-      var t = lines[i].trim();
-      if (!t || t[0] === '#') continue;
-      var p = t.split(/\s+/);
-      if (p[0] === 'TITLE') continue;
-      if (p[0] === 'LUT_3D_SIZE') { size3 = parseInt(p[1], 10); continue; }
-      if (p[0] === 'LUT_1D_SIZE') { size1 = parseInt(p[1], 10); continue; }
-      if (p[0] === 'DOMAIN_MIN' && p.length >= 4) { domainMin = p.slice(1,4).map(Number); continue; }
-      if (p[0] === 'DOMAIN_MAX' && p.length >= 4) { domainMax = p.slice(1,4).map(Number); continue; }
-      if (p.length >= 3 && p.slice(0,3).every(function(v){ return Number.isFinite(Number(v)); }))
-        rows.push([Number(p[0]), Number(p[1]), Number(p[2])]);
-    }
-    if (size3 > 1) {
-      var need3 = size3 * size3 * size3;
-      var offset = size1 > 1 ? size1 : 0;
-      if (rows.length < offset + need3) return null;
-      // Standard .cube 3D table ordering (red varies fastest) maps directly to WebGL's x-fastest volume.
-      return { size:size3, data:rows.slice(offset, offset + need3).flat() };
-    }
-    if (size1 > 1 && rows.length >= size1) {
-      // Expand a 1D per-channel LUT into a small 3D volume so the same GPU shader handles both formats.
-      var n = 32, data = new Array(n*n*n*3), one = rows.slice(0,size1);
-      function sample(channel, x) {
-        var q = Math.max(0,Math.min(size1-1,x*(size1-1))), a = Math.floor(q), b = Math.min(size1-1,a+1), f = q-a;
-        return one[a][channel]*(1-f) + one[b][channel]*f;
-      }
-      var k = 0;
-      for (var z=0; z<n; z++) for (var y=0; y<n; y++) for (var x=0; x<n; x++) {
-        data[k++] = sample(0,x/(n-1));
-        data[k++] = sample(1,y/(n-1));
-        data[k++] = sample(2,z/(n-1));
-      }
-      return { size:n, data:data };
-    }
-    return null;
-  }
-
-  function initGL() {
-    if (gl) return true;
-    gl = cv.getContext('webgl2', { premultipliedAlpha: false });
-    if (!gl) { $('lutInfo').textContent = 'WebGL2 not available in this browser'; return false; }
-    var vs = '#version 300 es\nin vec2 p; out vec2 uv; void main(){ uv = p*0.5+0.5; gl_Position = vec4(p,0.,1.); }';
-    var fs = '#version 300 es\nprecision highp float; precision highp sampler3D; in vec2 uv; out vec4 o;' +
-      'uniform sampler2D tex; uniform sampler3D lut; uniform float size; uniform float amt;' +
-      'void main(){ vec3 c = texture(tex, uv).rgb; vec3 l = texture(lut, c*(size-1.)/size + 0.5/size).rgb; o = vec4(mix(c, l, amt), 1.); }';
-    function sh(t, s) {
-      var x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x);
-      if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) { $('lutInfo').textContent = 'LUT shader error: ' + gl.getShaderInfoLog(x); throw new Error('LUT shader compile failed'); }
-      return x;
-    }
-    try {
-      prog = gl.createProgram();
-      gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs));
-      gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs));
-      gl.linkProgram(prog);
-      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
-      gl.useProgram(prog);
-    } catch (e) { $('lutInfo').textContent = 'LUT unavailable: ' + e.message; gl = null; return false; }
-    var vb = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, vb);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-    var loc = gl.getAttribLocation(prog, 'p');
-    gl.enableVertexAttribArray(loc);
-    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-    frameTex = gl.createTexture();
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, frameTex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.uniform1i(gl.getUniformLocation(prog, 'tex'), 0);
-    gl.uniform1i(gl.getUniformLocation(prog, 'lut'), 1);
-    return true;
-  }
-
-  function loadLut(txt) {
-    var l = parseCube(txt);
-    if (!l) { $('lutInfo').textContent = 'Unsupported .cube file: check LUT_3D_SIZE / LUT_1D_SIZE and data rows'; return; }
-    if (!initGL()) return;
-    var n = l.size, u8 = new Uint8Array(n * n * n * 3);
-    for (var i = 0; i < u8.length; i++) u8[i] = Math.max(0, Math.min(255, Math.round(l.data[i] * 255)));
-    gl.activeTexture(gl.TEXTURE1);
-    if (lutTex) gl.deleteTexture(lutTex);
-    lutTex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_3D, lutTex);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB8, n, n, n, 0, gl.RGB, gl.UNSIGNED_BYTE, u8);
-    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
-    gl.uniform1f(gl.getUniformLocation(prog, 'size'), n);
-    lutSize = n; lutOn = true;
-    cv.style.display = 'block'; img.style.visibility = 'hidden';
-    $('lutInfo').textContent = 'LUT ' + n + '^3 active · laptop preview only';
-  }
-
-  $('lutFile').onchange = function () {
-    var f = this.files[0]; if (!f) return;
-    var r = new FileReader();
-    r.onload = function () { loadLut(r.result); };
-    r.readAsText(f);
-  };
-  $('lutAmt').oninput = function () { amt = this.value / 100; };
-  $('lutOff').onclick = function () {
-    lutOn = false; cv.style.display = 'none'; img.style.visibility = 'visible';
-    $('lutInfo').textContent = 'Not recorded, view only';
-  };
-
-  function draw() {
-    if (lutOn && gl && img.naturalWidth > 0) {
-      if (cv.width !== img.naturalWidth || cv.height !== img.naturalHeight) { cv.width = img.naturalWidth; cv.height = img.naturalHeight; }
-      gl.viewport(0, 0, cv.width, cv.height);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, frameTex);
-      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-      try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, img); } catch (e) {}
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_3D, lutTex);
-      gl.uniform1f(gl.getUniformLocation(prog, 'amt'), amt);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    }
-    requestAnimationFrame(draw);
-  }
-  requestAnimationFrame(draw);
 })();
 </script>
 <div id="lightBox" style="display:none;position:fixed;inset:0;z-index:99;touch-action:manipulation">
@@ -351,7 +205,7 @@
     <div id="lightInfo" style="text-align:center;margin-bottom:8px"></div>
     <div>Temperature <input id="lightK" type="range" min="2500" max="9000" step="100" value="5600" style="width:100%"></div>
     <div>Brightness <input id="lightB" type="range" min="5" max="100" value="100" style="width:100%"></div>
-    <div style="text-align:center;margin-top:8px"><button id="lightX">Close</button> <span style="opacity:.7">tap the light to hide or show controls</span></div>
+    <div style="text-align:center;margin-top:8px"><button id="lightLt">Lighting conditions</button> <button id="lightX">Close</button> <span style="opacity:.7">tap the light to hide or show controls</span></div>
   </div>
 </div>
 <script>
@@ -384,7 +238,457 @@
   };
   K.oninput = B.oninput = paint;
   document.getElementById('lightX').onclick = close;
+  document.getElementById('lightLt').onclick = function () { close(); window.irisOpenLightingPicker(); };
   box.onclick = function (e) { if (e.target === box) panel.style.display = panel.style.display === 'none' ? 'block' : 'none'; };
+})();
+</script>
+<div id="ltPick" style="display:none;position:fixed;inset:0;z-index:100;background:#0b0b0f;overflow:auto">
+  <div style="max-width:1300px;margin:auto;padding:16px 18px 40px">
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px"><h2 style="margin:0;font-size:18px;color:var(--amber)">Lighting conditions</h2><span class="hint">Use this device's screen as a live light. Pick one:</span><span style="flex:1"></span><button id="ltPickX">Close</button></div>
+    <div id="ltGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px"></div>
+  </div>
+</div>
+<div id="ltBox" style="display:none;position:fixed;inset:0;z-index:99;background:#000;touch-action:manipulation">
+  <canvas id="ltCanvas" style="position:absolute;left:0;top:0;width:100%;height:100%"></canvas>
+  <div id="ltPanel" style="position:absolute;left:0;right:0;bottom:0;padding:14px 20px 26px;background:rgba(33,31,38,.85);color:#fff;font:14px sans-serif;text-align:center">
+    <div id="ltName" style="margin-bottom:10px;font-weight:700"></div>
+    <button id="ltPrev">◀</button> <button id="ltModes">Lighting conditions</button> <button id="ltNext">▶</button> <button id="ltClose">Close</button>
+    <div style="opacity:.7;margin-top:8px">tap the light to hide or show controls · use your screen's full brightness</div>
+  </div>
+</div>
+<script>
+/* Iris Cam lighting conditions: 15 live modes drawn from moving coloured lights (mirror of LightingEngine.kt). */
+var IrisLighting = (function () {
+  var NAMES = ['Thunder / Lightning', 'Campfire / Fireplace', 'TV Screen Glow', 'Emergency / Siren', 'Golden Hour / Sunset',
+    'Neon Cyberpunk', 'Bioluminescence', 'Welding / Industrial', 'Passing Headlights', 'Club / Party Strobe',
+    'Tactical Red', 'Aurora Borealis', 'Fireworks Flash', 'Sci-Fi Alien Glow', 'Moonlit Fog'];
+  var DESCS = [
+    'Stark, sudden, cool electric blue-white flashes with hard dramatic shadows',
+    'Deep, flickering warm amber and fiery orange glow from a hearth or camp',
+    'Shifting, flickering cool cyan, teal and pale blue bouncing onto the viewer',
+    'Rapidly alternating, high-intensity split red and blue strobe illumination',
+    'Deep, radiant honey-gold warm continuous glow with glowing rim-lit highlights',
+    'Saturated, vibrant pink and blue neon nightlife illumination',
+    'Glowing, ethereal aquatic cyan lighting casting mysterious oceanic tones',
+    'Blinding, erratic cool blue-white electric spark flash with harsh-contrast shadows',
+    'Sweeping, directional warm halogen and cool headlight beams passing by',
+    'Rapid pulsing multi-colour strobe effect with vibrant green, violet and party light',
+    'Monochromatic red glow, dramatic combat / darkroom / submarine atmosphere',
+    'Ethereal, gently pulsing spectral green and violet ambient glow',
+    'Explosive, vibrant bursts of multi-colour gold, red and blue pyrotechnic flashes',
+    'Eerie, radioactive vibrant acid green and phosphor glowing light',
+    'Desaturated, diffused pale silvery nocturnal light through misty atmospheric darkness'];
+
+  function hash(n) {
+    var x = (Math.imul(n, 374761393) + 668265263) | 0;
+    x = Math.imul(x ^ (x >>> 13), 1274126177);
+    x = x ^ (x >>> 16);
+    return (x & 0xFFFFFF) / 16777215;
+  }
+  function noise(x, seed) {
+    var i = Math.floor(x), f = x - i, s = f * f * (3 - 2 * f), k = seed * 7919;
+    var a = hash(i * 131 + k), b = hash((i + 1) * 131 + k);
+    return a + (b - a) * s;
+  }
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function rnd(a, b) { return a + Math.random() * (b - a); }
+
+  function Engine(mode) {
+    this.mode = mode;
+    this.base = [0, 0, 0];
+    this.lights = [];
+    this.s = {};          // per-mode state
+    this.t0 = -1;
+    this.last = 0;
+  }
+  Engine.prototype.add = function (x, y, r, cr, cg, cb, a, dot) {
+    if (a <= 0.003) return;
+    this.lights.push({ x: x, y: y, r: r, cr: cr, cg: cg, cb: cb, a: a > 1 ? 1 : a, dot: !!dot });
+  };
+  Engine.prototype.setBase = function (r, g, b) { this.base[0] = clamp(r, 0, 255); this.base[1] = clamp(g, 0, 255); this.base[2] = clamp(b, 0, 255); };
+
+  /** Advance to time t (seconds) and fill base + lights. */
+  Engine.prototype.update = function (t) {
+    if (this.t0 < 0) { this.t0 = t; this.last = t; }
+    var dt = Math.min(0.1, Math.max(0.001, t - this.last));
+    this.last = t;
+    var tt = t - this.t0;
+    this.lights.length = 0;
+    this['m' + this.mode](tt, dt, this.s);
+  };
+
+  var P = Engine.prototype;
+
+  // 0 THUNDER
+  P.m0 = function (t, dt, s) {
+    if (s.next === undefined) { s.next = 0.8; s.pulses = []; s.x = 0.7; s.scale = 1; }
+    if (t >= s.next) {
+      s.pulses = []; var n = 2 + Math.floor(Math.random() * 3), at = t;
+      s.scale = Math.random() < 0.3 ? 0.4 : 1;
+      for (var i = 0; i < n; i++) {
+        s.pulses.push({ t: at, a: (i === 0 || i === n - 1 ? 0.7 : 0.45) + Math.random() * 0.3 });
+        at += 0.05 + Math.random() * 0.12;
+      }
+      s.x = 0.15 + Math.random() * 0.7;
+      s.next = t + 2.2 + Math.random() * 6;
+    }
+    var env = 0, tail = 0;
+    for (var k = 0; k < s.pulses.length; k++) {
+      var p = s.pulses[k], age = t - p.t;
+      if (age < 0) continue;
+      var e = p.a * Math.exp(-age * 16) * Math.min(1, age / 0.012 + 0.15);
+      if (e > env) env = e;
+      tail = Math.max(tail, p.a * 0.35 * Math.exp(-age * 3.2));
+    }
+    env *= s.scale; tail *= s.scale;
+    this.setBase(3 + env * 120 + tail * 30, 5 + env * 140 + tail * 40, 11 + env * 190 + tail * 70);
+    this.add(0.2, 0.85, 1.0, 25, 50, 120, 0.22 + 0.08 * noise(t * 0.6, 1));
+    this.add(s.x, 0.12, 0.9, 205, 225, 255, env * 1.0);
+    this.add(s.x, 0.3, 1.4, 120, 160, 255, env * 0.6 + tail * 0.5);
+    this.add(1 - s.x, 0.7, 0.8, 90, 120, 230, tail * 0.5);
+  };
+
+  // 1 CAMPFIRE
+  P.m1 = function (t, dt, s) {
+    var f1 = clamp(0.62 + 0.38 * noise(t * 8, 1) + 0.12 * (noise(t * 23, 2) - 0.5), 0.2, 1);
+    var f2 = clamp(0.6 + 0.4 * noise(t * 9 + 7, 3), 0.2, 1);
+    var f3 = clamp(0.6 + 0.4 * noise(t * 11 + 3, 4), 0.2, 1);
+    var f4 = clamp(0.55 + 0.45 * noise(t * 14 + 1, 5), 0.2, 1);
+    this.setBase(18, 5, 0);
+    this.add(0.5 + 0.1 * (noise(t * 1.8, 6) - 0.5), 1.05, 0.95, 255, 100, 15, 0.9 * f1);
+    this.add(0.25 + 0.1 * (noise(t * 2.2, 7) - 0.5), 1.0, 0.7, 255, 150, 30, 0.65 * f2);
+    this.add(0.78 + 0.1 * (noise(t * 2.0, 8) - 0.5), 1.0, 0.7, 255, 60, 0, 0.65 * f3);
+    this.add(0.5 + 0.06 * (noise(t * 3.1, 9) - 0.5), 0.82, 0.45, 255, 190, 70, 0.5 * f4);
+    this.add(0.5, 0.15, 0.9, 90, 26, 0, 0.35 * f1);
+  };
+
+  // 2 TV SCREEN GLOW
+  var TVP = [[60, 200, 255], [0, 170, 190], [150, 215, 255], [30, 110, 200], [205, 240, 255], [10, 130, 150]];
+  P.m2 = function (t, dt, s) {
+    if (s.next === undefined) { s.next = 0; s.c = [60, 200, 255]; s.tc = s.c.slice(); s.i = 0.7; s.ti = 0.7; s.c2 = [0, 170, 190]; s.i2 = 0.4; s.x = 0.1; s.tx = 0.1; }
+    if (t >= s.next) {
+      s.tc = TVP[Math.floor(Math.random() * TVP.length)];
+      var q = Math.random();
+      s.ti = q < 0.14 ? 0.12 : (q < 0.3 ? 1 : 0.35 + Math.random() * 0.55);
+      s.tx = 0.02 + Math.random() * 0.2;
+      s.next = t + 0.1 + Math.random() * (Math.random() < 0.3 ? 1.5 : 0.5);
+      s.c2 = TVP[Math.floor(Math.random() * TVP.length)];
+    }
+    var k = 1 - Math.exp(-dt * 16), k2 = 1 - Math.exp(-dt * 4);
+    for (var i = 0; i < 3; i++) s.c[i] += (s.tc[i] - s.c[i]) * k;
+    s.i += (s.ti - s.i) * k; s.i2 += (s.ti * 0.7 - s.i2) * k2; s.x += (s.tx - s.x) * k2;
+    this.setBase(3 + s.i * 10, 6 + s.i * 22, 10 + s.i * 32);
+    this.add(s.x, 0.32, 1.1, s.c[0], s.c[1], s.c[2], 0.95 * s.i);
+    this.add(0.45, 1.0, 0.8, s.c2[0], s.c2[1], s.c2[2], 0.55 * s.i2);
+    this.add(0.9, 0.7, 0.6, 20, 80, 120, 0.2);
+  };
+
+  // 3 EMERGENCY / SIREN
+  function sirenEnv(p) {
+    var best = 0;
+    for (var k = 0; k < 3; k++) {
+      var a = p - k * 0.1;
+      if (a >= 0) { var e = Math.exp(-a * 22); if (e > best) best = e; }
+    }
+    return best;
+  }
+  P.m3 = function (t) {
+    var c = t % 1.0, red = c < 0.5 ? sirenEnv(c) : 0, blue = c >= 0.5 ? sirenEnv(c - 0.5) : 0;
+    this.setBase(5 + red * 60, 0, 8 + blue * 70);
+    this.add(0.0, 0.4, 1.0, 255, 20, 20, red);
+    this.add(0.2, 0.85, 0.7, 255, 40, 30, red * 0.55);
+    this.add(1.0, 0.4, 1.0, 30, 60, 255, blue);
+    this.add(0.8, 0.85, 0.7, 40, 90, 255, blue * 0.55);
+    this.add(0.5, 0.5, 1.0, 60, 0, 90, 0.2);
+  };
+
+  // 4 GOLDEN HOUR
+  P.m4 = function (t) {
+    var br = 0.93 + 0.07 * noise(t * 0.4, 1);
+    this.setBase(150, 70, 14);
+    this.add(0.9 + 0.03 * Math.sin(t * 0.3), 0.1, 0.9, 255, 190, 90, 0.8 * br);
+    this.add(0.78 + 0.04 * Math.sin(t * 0.21), 0.0, 0.6, 255, 228, 150, 0.6 * br);
+    this.add(0.2 + 0.05 * Math.sin(t * 0.17), 0.95, 0.8, 255, 120, 30, 0.55);
+    this.add(0.5 + 0.3 * Math.sin(t * 0.2), 0.5 + 0.2 * Math.cos(t * 0.17), 0.5, 255, 210, 130, 0.22);
+  };
+
+  // 5 NEON CYBERPUNK
+  P.m5 = function (t) {
+    this.setBase(8, 0, 18);
+    this.add(0.5 + 0.4 * Math.sin(t * 0.35), 0.3 + 0.25 * Math.sin(t * 0.5 + 1), 0.6, 255, 20, 140, 0.9);
+    this.add(0.5 + 0.4 * Math.cos(t * 0.3 + 2), 0.6 + 0.3 * Math.sin(t * 0.4), 0.6, 0, 210, 255, 0.85);
+    this.add(0.5 + 0.35 * Math.sin(t * 0.22 + 4), 0.5 + 0.4 * Math.cos(t * 0.27), 0.65, 130, 40, 255, 0.65);
+    var gate = noise(t * 1.3, 5) > 0.7, flick = gate && noise(t * 30, 4) > 0.5 ? 0.15 : 1;
+    this.add(0.92, 0.22, 0.45, 255, 60, 200, 0.8 * flick);
+    this.add(0.08, 0.72 + 0.05 * Math.sin(t * 0.7), 0.45, 0, 255, 230, 0.6 + 0.1 * noise(t * 4, 6));
+    this.add(0.5, 0.95, 0.5, 255, 40, 120, 0.3 + 0.2 * Math.sin(t * 0.9));
+  };
+
+  // 6 BIOLUMINESCENCE
+  var BIO = [[0, 255, 220], [0, 170, 255], [40, 255, 180], [0, 120, 200], [90, 255, 255]];
+  P.m6 = function (t, dt, s) {
+    if (s.next === undefined) { s.next = 0.3; s.sp = []; }
+    if (t >= s.next) {
+      s.sp.push({ x: rnd(0.1, 0.9), y: rnd(0.3, 0.95), t: t, life: rnd(2.2, 3.6), c: BIO[Math.floor(Math.random() * BIO.length)] });
+      if (s.sp.length > 8) s.sp.shift();
+      s.next = t + rnd(0.5, 1.8);
+    }
+    this.setBase(0, 22, 34);
+    this.add(0.5, -0.1, 1.2, 20, 110, 140, 0.5 + 0.15 * Math.sin(t * 0.5));
+    for (var i = 0; i < 5; i++) {
+      var c = BIO[i], q = Math.sin(t * 0.6 + i * 2);
+      this.add(0.5 + 0.45 * Math.sin(t * (0.13 + 0.05 * i) + i * 1.7), 0.5 + 0.45 * Math.cos(t * (0.11 + 0.04 * i) + i * 2.3),
+        0.4 + 0.12 * Math.sin(t * 0.4 + i), c[0], c[1], c[2], 0.22 + 0.2 * q * q);
+    }
+    for (var j = 0; j < s.sp.length; j++) {
+      var p = s.sp[j], u = (t - p.t) / p.life;
+      if (u < 0 || u > 1) continue;
+      this.add(p.x, p.y - 0.06 * (t - p.t), 0.2 + 0.15 * u, p.c[0], p.c[1], p.c[2], 0.8 * Math.sin(Math.PI * u));
+    }
+  };
+
+  // 7 WELDING
+  P.m7 = function (t, dt, s) {
+    if (s.on === undefined) { s.on = false; s.next = 0.5; s.sparks = []; s.glow = 0; s.acc = 0; }
+    if (t >= s.next) {
+      s.on = !s.on;
+      s.next = t + (s.on ? rnd(0.3, 1.5) : rnd(0.15, 0.7));
+    }
+    var I = 0;
+    if (s.on) {
+      I = 0.55 + 0.45 * noise(t * 60, 6);
+      if (Math.random() < 0.12) I = 1;
+      s.glow = I;
+      s.acc += dt * 45;
+      while (s.acc >= 1 && s.sparks.length < 30) {
+        s.acc -= 1;
+        var ang = rnd(-Math.PI * 0.95, -Math.PI * 0.05), sp = rnd(0.25, 0.7);
+        s.sparks.push({ x: 0.5, y: 0.62, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, a: 0 });
+      }
+    } else {
+      s.glow *= Math.exp(-dt * 10);
+      s.acc = 0;
+    }
+    for (var i = s.sparks.length - 1; i >= 0; i--) {
+      var p = s.sparks[i];
+      p.a += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 1.1 * dt;
+      if (p.a > 0.7 || p.y > 1.05) s.sparks.splice(i, 1);
+    }
+    var G = s.on ? I : s.glow;
+    this.setBase(6 + G * 40, 8 + G * 55, 14 + G * 110);
+    var cx = 0.5 + 0.03 * (noise(t * 9, 7) - 0.5);
+    this.add(cx, 0.6, 0.5 + 0.5 * G, 190, 215, 255, G);
+    this.add(cx, 0.62, 0.22, 255, 255, 255, G * G);
+    this.add(0.5, 0.5, 0.9, 70, 120, 255, 0.45 * G);
+    for (var k = 0; k < s.sparks.length; k++) {
+      var q = s.sparks[k];
+      this.add(q.x, q.y, 0.007, 255, 200, 120, 1 - q.a / 0.7, true);
+    }
+  };
+
+  // 8 PASSING HEADLIGHTS
+  P.m8 = function (t, dt, s) {
+    if (s.next === undefined) { s.next = 0.6; s.cars = []; }
+    if (t >= s.next) {
+      s.cars.push({ t: t, dir: Math.random() < 0.5 ? 1 : -1, dur: rnd(1.6, 3.4), warm: Math.random() < 0.55, y: rnd(0.5, 0.68) });
+      s.next = t + rnd(3, 7);
+    }
+    var glow = 0, gc = [0, 0, 0];
+    this.setBase(5, 7, 13);
+    this.add(0.08, 0.05, 0.6, 255, 190, 90, 0.25);
+    this.add(0.9, 0.1, 0.5, 200, 230, 255, 0.18);
+    for (var i = s.cars.length - 1; i >= 0; i--) {
+      var c = s.cars[i], u = (t - c.t) / c.dur;
+      if (u > 1) { s.cars.splice(i, 1); continue; }
+      var bell = Math.pow(Math.sin(Math.PI * u), 1.5);
+      var x = c.dir > 0 ? -0.4 + 1.8 * u : 1.4 - 1.8 * u;
+      var col = c.warm ? [255, 215, 140] : [190, 220, 255];
+      this.add(x, c.y, 0.8, col[0], col[1], col[2], 0.95 * bell);
+      this.add(x - c.dir * 0.12, c.y + 0.02, 0.35, 255, 255, 255, 0.55 * bell);
+      this.add(x, 0.88, 0.6, col[0], col[1], col[2], 0.4 * bell);
+      glow = Math.max(glow, bell);
+    }
+    this.setBase(5 + glow * 30, 7 + glow * 28, 13 + glow * 22);
+  };
+
+  // 9 CLUB / PARTY STROBE
+  var CLUB = [[0, 255, 110], [150, 60, 255], [255, 40, 200], [40, 120, 255], [255, 230, 60]];
+  P.m9 = function (t) {
+    var bp = t % 0.5, beat = Math.floor(t / 0.5), env = Math.exp(-bp * 6);
+    var cyc = t % 8, strobe = cyc > 6.8 && ((t * 12) % 1) < 0.3;
+    this.setBase(6, 0, 10);
+    for (var i = 0; i < 5; i++) {
+      var c = CLUB[(i + beat) % 5];
+      this.add(0.5 + 0.5 * Math.sin(t * (0.9 + 0.3 * i) + i * 1.3), 0.5 + 0.45 * Math.cos(t * (0.7 + 0.2 * i) + i * 0.9),
+        0.5, c[0], c[1], c[2], 0.5 + 0.4 * env);
+    }
+    var g = CLUB[beat % 5];
+    this.add(0.5, 0.5, 1.2, g[0], g[1], g[2], 0.3 * env);
+    if (strobe) this.add(0.5, 0.5, 2.0, 255, 255, 255, 1);
+  };
+
+  // 10 TACTICAL RED
+  P.m10 = function (t) {
+    var p = 0.5 + 0.5 * Math.sin(t * 2.6);
+    var fl = noise(t * 40, 8) > 0.92 ? 0.5 : 1;
+    this.setBase(28 + 20 * p, 0, 0);
+    this.add(0.5, 0.0, 1.0, 255, 15, 10, (0.35 + 0.65 * p) * fl);
+    this.add(0.05, 0.55, 0.7, 255, 30, 20, (0.3 + 0.3 * p) * fl);
+    this.add(0.95, 0.55, 0.7, 255, 30, 20, (0.3 + 0.3 * p) * fl);
+    this.add(0.5 + 0.55 * Math.sin(t * 2.6), 0.55 + 0.1 * Math.sin(t * 1.3), 0.5, 255, 60, 40, 0.55);
+  };
+
+  // 11 AURORA
+  P.m11 = function (t) {
+    this.setBase(2, 8, 16);
+    this.add(0.2 + 0.3 * Math.sin(t * 0.12), 0.15 + 0.1 * Math.sin(t * 0.2), 0.7, 70, 255, 150, 0.6 + 0.25 * Math.sin(t * 0.35));
+    this.add(0.7 + 0.25 * Math.sin(t * 0.09 + 2), 0.2 + 0.1 * Math.sin(t * 0.17 + 1), 0.7, 40, 230, 190, 0.5);
+    this.add(0.5 + 0.3 * Math.sin(t * 0.15 + 4), 0.05, 0.65, 150, 80, 230, 0.4 + 0.2 * Math.sin(t * 0.3 + 1));
+    this.add(0.4 + 0.2 * Math.sin(t * 0.1), 0.38 + 0.08 * Math.sin(t * 0.23), 0.5, 120, 255, 170, 0.3 * (0.5 + 0.5 * Math.sin(t * 0.5)));
+    this.add(0.5, 1.0, 0.8, 10, 30, 70, 0.4);
+  };
+
+  // 12 FIREWORKS
+  var FW = [[255, 200, 60], [255, 60, 60], [80, 140, 255], [80, 255, 120], [255, 90, 220], [255, 255, 255]];
+  P.m12 = function (t, dt, s) {
+    if (s.next === undefined) { s.next = 0.3; s.b = []; }
+    if (t >= s.next) {
+      var ba = [];
+      for (var i = 0; i < 10; i++) ba.push(rnd(0, Math.PI * 2));
+      s.b.push({ t: t, x: rnd(0.15, 0.85), y: rnd(0.12, 0.5), c: FW[Math.floor(Math.random() * FW.length)], ang: ba });
+      if (s.b.length > 4) s.b.shift();
+      s.next = t + rnd(0.4, 1.6);
+    }
+    var flashMax = 0, fc = [0, 0, 0];
+    this.setBase(4, 4, 10);
+    for (var j = 0; j < s.b.length; j++) {
+      var b = s.b[j], age = t - b.t;
+      if (age > 2.2) continue;
+      var f = age < 0.05 ? age / 0.05 : Math.exp(-(age - 0.05) * 3.2);
+      var r = 0.3 + 0.5 * (1 - Math.exp(-age * 4));
+      this.add(b.x, b.y, r, b.c[0], b.c[1], b.c[2], f);
+      this.add(b.x, b.y, 0.15, 255, 255, 255, f * 0.7);
+      if (f > flashMax) { flashMax = f; fc = b.c; }
+      var out = (1 - Math.exp(-age * 2.5)) * 0.35;
+      for (var k = 0; k < b.ang.length; k++) {
+        var a = b.ang[k], tw = 0.6 + 0.4 * Math.sin(age * 30 + k * 2);
+        this.add(b.x + Math.cos(a) * out, b.y + Math.sin(a) * out + 0.06 * age * age, 0.008, b.c[0], b.c[1], b.c[2], Math.max(0, 1 - age / 1.8) * tw, true);
+      }
+    }
+    this.setBase(4 + fc[0] * 0.2 * flashMax, 4 + fc[1] * 0.2 * flashMax, 10 + fc[2] * 0.2 * flashMax);
+  };
+
+  // 13 SCI-FI ALIEN GLOW
+  P.m13 = function (t) {
+    var g = 0.55 + 0.45 * noise(t * 1.7, 10);
+    var m = noise(t * 8, 12) > 0.88 ? 0.2 : 1;
+    this.setBase(0, 10, 3);
+    this.add(0.5 + 0.1 * Math.sin(t * 0.3), 0.35, 0.8, 130, 255, 40, 0.75 * g * m);
+    this.add(0.2, 0.8, 0.6, 0, 255, 120, 0.45 * (0.5 + 0.5 * Math.sin(t * 0.7 + 1)) * m);
+    this.add(0.85, 0.6, 0.55, 190, 255, 60, 0.4 * noise(t * 1.1, 11) * m);
+    this.add(0.5, ((t * 0.25) % 1.3) - 0.15, 0.4, 160, 255, 120, 0.45 * m);
+  };
+
+  // 14 MOONLIT FOG
+  P.m14 = function (t) {
+    this.setBase(14, 20, 30);
+    this.add(0.8, 0.05, 0.8, 190, 210, 240, 0.5 + 0.05 * Math.sin(t * 0.4));
+    for (var i = 0; i < 4; i++) {
+      this.add(0.5 + 0.5 * Math.sin(t * (0.05 + 0.02 * i) + i * 2), 0.45 + 0.4 * Math.cos(t * (0.04 + 0.015 * i) + i * 1.3),
+        0.55, 120, 140, 170, 0.25 + 0.12 * Math.sin(t * 0.2 + i));
+    }
+  };
+
+  /** Draw the current frame onto a 2D canvas context. */
+  function draw(ctx, w, h, eng) {
+    var b = eng.base;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = 'rgb(' + Math.round(b[0]) + ',' + Math.round(b[1]) + ',' + Math.round(b[2]) + ')';
+    ctx.fillRect(0, 0, w, h);
+    ctx.globalCompositeOperation = 'lighter';
+    var sc = Math.sqrt(w * h);
+    for (var i = 0; i < eng.lights.length; i++) {
+      var l = eng.lights[i], x = l.x * w, y = l.y * h, c = l.cr + ',' + l.cg + ',' + l.cb;
+      if (l.dot) {
+        ctx.fillStyle = 'rgba(' + c + ',' + l.a.toFixed(3) + ')';
+        ctx.beginPath(); ctx.arc(x, y, Math.max(1.5, l.r * sc), 0, 6.2832); ctx.fill();
+      } else {
+        var r = l.r * sc, g = ctx.createRadialGradient(x, y, 0, x, y, r);
+        g.addColorStop(0, 'rgba(' + c + ',' + l.a.toFixed(3) + ')');
+        g.addColorStop(0.35, 'rgba(' + c + ',' + (l.a * 0.5).toFixed(3) + ')');
+        g.addColorStop(0.7, 'rgba(' + c + ',' + (l.a * 0.15).toFixed(3) + ')');
+        g.addColorStop(1, 'rgba(' + c + ',0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(x - r, y - r, r * 2, r * 2);
+      }
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  return { NAMES: NAMES, DESCS: DESCS, Engine: Engine, draw: draw };
+})();
+
+(function () {
+  var pin = new URLSearchParams(location.search).get('pin') || '';
+  var box = document.getElementById('ltBox'), cv = document.getElementById('ltCanvas'), ctx = cv.getContext('2d');
+  var pick = document.getElementById('ltPick'), grid = document.getElementById('ltGrid'), panel = document.getElementById('ltPanel');
+  var nameEl = document.getElementById('ltName'), eng = null, cur = 0, raf = 0, wake = null;
+  var N = IrisLighting.NAMES;
+
+  function build() {
+    if (grid.childNodes.length) return;
+    for (var i = 0; i < N.length; i++) {
+      (function (i) {
+        var n = (i + 1 < 10 ? '0' : '') + (i + 1);
+        var c = document.createElement('div');
+        c.style.cssText = 'background:#1b1d22;border:1px solid #30333b;border-radius:14px;overflow:hidden;cursor:pointer';
+        c.innerHTML = '<img alt="" style="display:block;width:100%;aspect-ratio:480/335;object-fit:cover" src="/lighting?f=lt' + n + '.jpg&pin=' + encodeURIComponent(pin) + '">' +
+          '<div style="padding:10px 12px"><div style="font-weight:700;font-size:14px">' + (i + 1) + '. ' + N[i] + '</div>' +
+          '<div class="hint" style="margin-top:4px">' + IrisLighting.DESCS[i] + '</div></div>';
+        c.onclick = function () { start(i); };
+        grid.appendChild(c);
+      })(i);
+    }
+  }
+  function size() {
+    // soft light needs little resolution: draw at half size and let the browser scale it up
+    cv.width = Math.max(160, Math.round(window.innerWidth / 2)); cv.height = Math.max(160, Math.round(window.innerHeight / 2));
+  }
+  function loop(ts) {
+    if (!eng) return;
+    eng.update(ts / 1000);
+    IrisLighting.draw(ctx, cv.width, cv.height, eng);
+    raf = requestAnimationFrame(loop);
+  }
+  function setMode(i) {
+    cur = (i + N.length) % N.length;
+    eng = new IrisLighting.Engine(cur);
+    nameEl.textContent = (cur + 1) + '. ' + N[cur];
+  }
+  function start(i) {
+    pick.style.display = 'none';
+    setMode(i); size();
+    box.style.display = 'block'; panel.style.display = 'none';
+    if (box.requestFullscreen) box.requestFullscreen().catch(function () {});
+    if (navigator.wakeLock) navigator.wakeLock.request('screen').then(function (w) { wake = w; }).catch(function () {});
+    cancelAnimationFrame(raf); raf = requestAnimationFrame(loop);
+  }
+  function stop() {
+    eng = null; cancelAnimationFrame(raf);
+    box.style.display = 'none';
+    if (wake) { wake.release().catch(function () {}); wake = null; }
+    if (document.fullscreenElement) document.exitFullscreen().catch(function () {});
+  }
+  function openPick() { build(); pick.style.display = 'block'; }
+  window.irisOpenLightingPicker = openPick;
+  document.getElementById('lighting').onclick = openPick;
+  document.getElementById('ltPickX').onclick = function () { pick.style.display = 'none'; };
+  document.getElementById('ltModes').onclick = function () { stop(); openPick(); };
+  document.getElementById('ltPrev').onclick = function () { setMode(cur - 1); };
+  document.getElementById('ltNext').onclick = function () { setMode(cur + 1); };
+  document.getElementById('ltClose').onclick = stop;
+  box.onclick = function (e) { if (e.target === box || e.target === cv) panel.style.display = panel.style.display === 'none' ? 'block' : 'none'; };
+  window.addEventListener('resize', function () { if (eng) size(); });
 })();
 </script>
 </body>
