@@ -1573,7 +1573,7 @@ class CameraController(
         return null
     }
 
-    fun superSteadyActive(): Boolean = cfg.superSteady && superSteadyProblem() == null
+    fun superSteadyActive(): Boolean = false // removed for now
 
     /** Heavy: the app stabilizes with the gyro, so the camera's own stabilization must be off. */
     fun superSteadyGyro(): Boolean = superSteadyActive() && cfg.superSteadyHeavy
@@ -1675,6 +1675,7 @@ class CameraController(
      * preview statistics) has drifted by about half a stop from what it was; while a move runs nothing new starts.
      */
     private fun gaStep() {
+        if (aeLock) return // exposure lock holds the current values
         val now = SystemClock.elapsedRealtime()
         if (gaRampStart != 0L) {
             val t = ((now - gaRampStart) / 2000.0).coerceIn(0.0, 1.0)
@@ -2581,7 +2582,7 @@ class CameraController(
         // Keep the dark frame's shutter short; ISO carries the bracket where possible.
         val targets = doubleArrayOf(0.125, 1.0, 2.0, 8.0).map { e0.toDouble() * s0 * it }
         // Camera ID 0 is the physical Main 1x lens; ID 5 is the all-lenses logical switch.
-        val fastMain = cfg.fastMovingObjects && cfg.cameraId == "0"
+        val fastMain = cfg.fastMovingObjects
         val maxFrame = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) ?: er.upper
         val exposureLimit = min(er.upper, maxFrame)
         val smartIsoActive = cfg.photoExposureMode == 1 && !fastMain
@@ -2670,10 +2671,13 @@ class CameraController(
         val maxFrame = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) ?: er.upper
         // 1/250 s is the slowest allowed; AE metering drives the exposure faster down to the sensor minimum.
         val targetExposure = min(currentExposure, 4_000_000L).coerceIn(er.lower, min(er.upper, maxFrame))
-        val targetIso = (currentIso.toDouble() * currentExposure / targetExposure).roundToInt().coerceIn(isoRange.lower, isoRange.upper)
+        // ISO stays at 2000 or below; in dim light the shutter eases towards 1/125 instead.
+        val light = currentIso.toDouble() * currentExposure
+        val targetIso = (light / targetExposure).roundToInt().coerceIn(isoRange.lower, min(2000, isoRange.upper).coerceAtLeast(isoRange.lower))
+        val shutter = (light / targetIso).toLong().coerceIn(targetExposure, maxOf(targetExposure, min(8_000_000L, min(er.upper, maxFrame))))
         b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
-        b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, targetExposure)
-        b.set(CaptureRequest.SENSOR_FRAME_DURATION, targetExposure.coerceAtLeast(er.lower))
+        b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, shutter)
+        b.set(CaptureRequest.SENSOR_FRAME_DURATION, shutter.coerceAtLeast(er.lower))
         b.set(CaptureRequest.SENSOR_SENSITIVITY, targetIso)
         b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF)
     }
@@ -2722,7 +2726,7 @@ class CameraController(
                 b.addTarget(rd.surface)
                 applyPhotoControls(b, true)
                 if (bracket == null && plan == null && !photoManualExposure() && cfg.flashMode == 0) {
-                    if (cfg.fastMovingObjects && cfg.cameraId == "0") {
+                    if (cfg.fastMovingObjects) {
                         applyFastMotionExposure(b)
                     } else if (cfg.photoExposureMode == 1) {
                         applySmartIsoExposure(b)
@@ -3004,7 +3008,7 @@ class CameraController(
                 out.recycle()
             } else if (sh.jpegs.size > 1) {
                 // astro: several long frames added together (linear light) to make up the full exposure
-                val sum = FrameStack.sum(sh.jpegs) ?: throw IllegalStateException("Couldn't combine the frames")
+                val sum = FrameStack.sum(sh.jpegs, cfg.scene == 1) ?: throw IllegalStateException("Couldn't combine the frames")
                 val out = finishLook(rotateBy(sum, sh.rotDeg), sh)
                 saved = saveBitmap(out, "$base.jpg", sh.quality, sh)
                 out.recycle()
@@ -3134,7 +3138,7 @@ class CameraController(
                         ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_EXPOSURE_TIME, "%.9f".format(Locale.US, expNs / 1e9))
                     }
                     val iso = r?.get(CaptureResult.SENSOR_SENSITIVITY)
-                    if (iso != null) ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_ISO_SPEED_RATINGS, iso.toString())
+                    if (iso != null) ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, iso.toString())
                     val ap = r?.get(CaptureResult.LENS_APERTURE) ?: ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.firstOrNull()
                     if (ap != null) ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_F_NUMBER, "%.2f".format(Locale.US, ap))
                     val fl = r?.get(CaptureResult.LENS_FOCAL_LENGTH) ?: ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
@@ -3408,7 +3412,7 @@ class CameraController(
     }
 
     /** Tap to focus. nx, ny are 0..1 across the video image. lock = hold focus there. */
-    fun focusAt(nx: Float, ny: Float, lock: Boolean) {
+    fun focusAt(nx: Float, ny: Float, lock: Boolean, size: Float = 0.06f) {
         if (highSpeed || session == null) return
         if ((chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) <= 0) {
             ui.onMessage("Tap-to-focus isn't supported by this camera")
@@ -3447,7 +3451,7 @@ class CameraController(
         val top = a.top + (a.height() - chh) / 2
         val cx = left + (x * cw).toInt()
         val cy = top + (y * chh).toInt()
-        val half = (a.width() * 0.06f).toInt()
+        val half = (a.width() * size).toInt()
         val r = Rect(
             max(cx - half, a.left), max(cy - half, a.top),
             min(cx + half, a.right - 1), min(cy + half, a.bottom - 1)
@@ -3502,6 +3506,14 @@ class CameraController(
         val period = when (cfg.antiband) { 1 -> 10_000_000L; 2 -> 8_333_333L; else -> return ns }
         val most = maxOf(1L, (1_000_000_000L / cfg.fps.coerceAtLeast(1)) / period)
         return period * Math.round(ns.toDouble() / period).coerceIn(1L, most)
+    }
+
+    private var trackRegion: MeteringRectangle? = null
+    val tracking: Boolean get() = !manualFocus && trackRegion != null && afRegion === trackRegion
+
+    fun trackFocus(x: Float, y: Float, size: Float) {
+        focusAt(x, y, false, size)
+        trackRegion = afRegion
     }
 
     fun cancelRack() {

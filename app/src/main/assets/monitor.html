@@ -39,6 +39,18 @@
   .hint { color:var(--muted); font-size:11px; }
   #lutBox { display: none; }
   small { color: #888; }
+  /* phones */
+  @media (max-width: 900px), (max-height: 500px) {
+    #top { padding:8px 10px; gap:8px; font-size:12px; } .badge { display:none; }
+    #panel { padding:8px; gap:8px; } .grp { min-width:0; flex-basis:100%; padding:12px; }
+    button, select, input[type=number] { min-height:44px; font-size:14px; }
+    input[type=range] { height:36px; touch-action:pan-y; }
+  }
+  @media (orientation: portrait) and (max-width: 900px) { #wrap { position:sticky; top:52px; z-index:4; } #stage { max-height:45vh; } #v { max-height:45vh; object-fit:contain; } }
+  @media (orientation: landscape) and (max-height: 500px) {
+    body { display:grid; grid-template-columns:62vw 1fr; align-items:start; }
+    #top { grid-column:1 / -1; } #wrap { position:sticky; top:52px; } #panel { grid-column:2; }
+  }
 </style>
 </head>
 <body>

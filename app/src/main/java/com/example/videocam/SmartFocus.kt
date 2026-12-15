@@ -16,7 +16,9 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceLandmark
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.google.mlkit.vision.segmentation.Segmentation
 import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
@@ -37,13 +39,13 @@ class SmartFocus(
     }
 
     /** id >= 0 is a tracked face or the subject; box is 0..1 across the preview. */
-    private class Target(val id: Int, var label: String, var x: Float, var y: Float, var w: Float, var h: Float, val face: Boolean, var thumb: Bitmap? = null)
+    private class Target(val id: Int, var label: String, var x: Float, var y: Float, var w: Float, var h: Float, val face: Boolean, var thumb: Bitmap? = null) { var ex = x; var ey = y; var seen = 0L; var thumbAt = 0L }
 
     private val ctx = context
     private val host = root
     private val handler = Handler(Looper.getMainLooper())
     private val faces = FaceDetection.getClient(FaceDetectorOptions.Builder()
-        .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST).setMinFaceSize(0.05f).build())
+        .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE).setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL).enableTracking().setMinFaceSize(0.05f).build())
     private val person = Segmentation.getClient(SelfieSegmenterOptions.Builder()
         .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE).build())
     private val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
@@ -59,6 +61,16 @@ class SmartFocus(
     /** Remembers how far the user's slider correction was from the estimate, per target. */
     private val correction = HashMap<Int, Float>()
     private var estimate = 0f
+    private var wantTrack = false
+    private var aimX = -1f
+    private var aimY = -1f
+    private var aimedAt = 0L
+    private var lensScale = 1f
+    private var shown = ""
+    private var stillSince = 0L
+    private var lastPose = listOf<Float>()
+    private var frame: Bitmap? = null
+    private var pending = listOf<Pair<Float, Float>>()
 
     init { root.addView(column, FrameLayout.LayoutParams(dp(72), FrameLayout.LayoutParams.WRAP_CONTENT)) }
 
@@ -69,7 +81,10 @@ class SmartFocus(
         val mode = cfg().smartFocus
         if (mode == OFF || cam.minFocusDiopters <= 0f || !tv.isAvailable || tv.width <= 0) { reset(); return }
         // The person touched the slider or AF after a pull.
-        if (selected != NONE && !pulling) {
+        if (selected != NONE && !pulling && wantTrack) {
+            if (cam.tracking) follow()
+            else { wantTrack = false; if (!cam.manualFocus) { selected = NONE; render() } else sent = cam.focusFraction }
+        } else if (selected != NONE && !pulling) {
             if (!cam.manualFocus) { selected = NONE; render() }
             else if (abs(cam.focusFraction - sent) > 0.002f && estimate > 0.05f && selected >= 0) {
                 sent = cam.focusFraction
@@ -78,35 +93,84 @@ class SmartFocus(
         }
         place()
         val now = SystemClock.elapsedRealtime()
-        if (busy || pulling || now - lastScan < 500L) return
+        if (busy || pulling || now - lastScan < (if (now - stillSince > 3000L) 800L else if (wantTrack) 250L else 500L)) return
         lastScan = now
-        val w = 480
-        val bmp = try { tv.getBitmap(w, (w * tv.height / tv.width).coerceAtLeast(2)) } catch (_: Throwable) { null } ?: return
+        val w = 640
+        val h = (w * tv.height / tv.width).coerceAtLeast(2)
+        val bmp = frame?.takeIf { it.width == w && it.height == h } ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { frame = it }
+        try { tv.getBitmap(bmp) } catch (_: Throwable) { return }
         busy = true
         faces.process(InputImage.fromBitmap(bmp, 0))
             .addOnSuccessListener { found ->
-                val boxes = found.map { it.boundingBox }
                 when {
-                    mode == FACES -> { publishFaces(bmp, boxes); busy = false }
-                    mode == AUTO && boxes.size >= 2 -> { publishFaces(bmp, boxes); busy = false }
+                    mode == FACES -> { publishFaces(bmp, found); busy = false }
+                    mode == AUTO && found.size >= 2 -> { publishFaces(bmp, found); busy = false }
                     else -> findSubject(bmp)
                 }
             }
             .addOnFailureListener { busy = false }
     }
 
-    private fun publishFaces(bmp: Bitmap, boxes: List<Rect>) {
-        if (boxes.size > 3) { publish(emptyList()); return }
+    private fun publishFaces(bmp: Bitmap, found: List<Face>) {
+        if (found.size > 3) { publish(emptyList()); return }
+        val now = SystemClock.elapsedRealtime()
         val free = targets.filter { it.face }.toMutableList()
-        val list = boxes.sortedBy { it.centerX() }.map { b ->
-            val x = b.exactCenterX() / bmp.width
-            val y = b.exactCenterY() / bmp.height
-            val old = free.minByOrNull { hypot(it.x - x, it.y - y) }?.takeIf { hypot(it.x - x, it.y - y) < 0.2f }
+        val seenNow = ArrayList<Pair<Float, Float>>()
+        val list = found.filter { it.boundingBox.width() > bmp.width * 0.035f }.mapNotNull { face ->
+            val bx = face.boundingBox
+            val x = bx.exactCenterX() / bmp.width
+            val y = bx.exactCenterY() / bmp.height
+            val old = free.firstOrNull { it.id == face.trackingId }
+                ?: free.minByOrNull { hypot(it.x - x, it.y - y) }?.takeIf { hypot(it.x - x, it.y - y) < 0.15f }
             if (old != null) free.remove(old)
-            Target(old?.id ?: nextId++, "", x, y, b.width().toFloat() / bmp.width, b.height().toFloat() / bmp.height, true, crop(bmp, b))
+            // a new face must show up in two scans in a row, which drops one-off false detections
+            if (old == null) {
+                seenNow.add(x to y)
+                if (pending.none { hypot(it.first - x, it.second - y) < 0.12f }) return@mapNotNull null
+            }
+            Target(old?.id ?: face.trackingId ?: nextId++, "", x, y, bx.width().toFloat() / bmp.width, bx.height().toFloat() / bmp.height, true, old?.thumb).also { t ->
+                val eye = face.getLandmark(FaceLandmark.LEFT_EYE) ?: face.getLandmark(FaceLandmark.RIGHT_EYE)
+                t.ex = eye?.let { it.position.x / bmp.width } ?: x
+                t.ey = eye?.let { it.position.y / bmp.height } ?: (y - t.h * 0.12f)
+                if (old != null) { // damp detector jitter
+                    t.x = (x + old.x) / 2; t.y = (y + old.y) / 2
+                    t.ex = (t.ex + old.ex) / 2; t.ey = (t.ey + old.ey) / 2
+                }
+                t.seen = now
+                t.thumbAt = old?.thumbAt ?: 0L
+                if (t.thumb == null || now - t.thumbAt >= 4000L) { t.thumb = crop(bmp, bx); t.thumbAt = now }
+            }
         }
-        list.forEachIndexed { i, t -> t.label = "Face ${i + 1}" }
-        publish(list)
+        pending = seenNow
+        // keep a briefly lost face (blink, turned head) so focus doesn't jump to someone else
+        val held = free.filter { now - it.seen < 2000L }.take(3 - list.size)
+        val all = (list + held).sortedBy { it.x }
+        all.forEachIndexed { i, t ->
+            t.label = when { all.size == 1 -> "Face"; i == 0 -> "Left"; i == all.size - 1 -> "Right"; else -> "Middle" }
+        }
+        publish(all)
+    }
+
+    private fun follow() {
+        val t = targets.firstOrNull { it.id == selected } ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (abs(t.ex - aimX) > 0.02f || abs(t.ey - aimY) > 0.02f) aim(t)
+        else if (now - aimedAt > 1200L && cam.liveFocus > 0.05f) {
+            // what autofocus measured on this face calibrates the estimate for the others
+            estimate = dioptersFor(t)
+            if (estimate > 0.05f) {
+                lensScale = (cam.liveFocus / estimate).coerceIn(0.4f, 2.5f)
+                correction[t.id] = lensScale
+            }
+        }
+    }
+
+    /** Face autofocus region on the selected person's eye. */
+    private fun aim(t: Target) {
+        aimX = t.ex; aimY = t.ey
+        aimedAt = SystemClock.elapsedRealtime()
+        cam.trackFocus(t.ex, t.ey, (t.w * 0.3f).coerceIn(0.02f, 0.08f))
+        wantTrack = true
     }
 
     private fun findSubject(bmp: Bitmap) {
@@ -124,7 +188,7 @@ class SmartFocus(
                     publish(listOf(
                         Target(1_000_000, "Subject", box.exactCenterX() / bmp.width, box.exactCenterY() / bmp.height,
                             box.width().toFloat() / bmp.width, box.height().toFloat() / bmp.height, false, crop(bmp, box)),
-                        Target(LANDSCAPE, "Landscape", 0.5f, 0.3f, 0f, 0f, false, bmp)
+                        Target(LANDSCAPE, "Landscape", 0.5f, 0.3f, 0f, 0f, false, Bitmap.createScaledBitmap(bmp, 192, 192 * bmp.height / bmp.width, true))
                     ))
                 }
                 busy = false
@@ -146,6 +210,15 @@ class SmartFocus(
             return
         }
         lastSeen = now
+        val pose = list.flatMap { listOf(it.x, it.y, it.w) }
+        if (pose.size != lastPose.size || pose.indices.any { abs(pose[it] - lastPose[it]) > 0.025f }) {
+            stillSince = now
+            lastPose = pose
+        }
+        list.filter { !it.face }.forEach { t ->
+            val old = targets.firstOrNull { it.id == t.id }
+            if (old != null && now - old.thumbAt < 4000L) { t.thumb = old.thumb; t.thumbAt = old.thumbAt } else t.thumbAt = now
+        }
         targets = list
         render()
         // Focus the first choice automatically (largest face, or the subject).
@@ -156,6 +229,9 @@ class SmartFocus(
     }
 
     private fun render() {
+        val key = targets.joinToString { "${it.id}/${it.thumbAt}/${it.label}" } + selected
+        if (key == shown) return
+        shown = key
         column.removeAllViews()
         targets.forEach { t ->
             val box = LinearLayout(ctx).apply {
@@ -186,6 +262,7 @@ class SmartFocus(
     /** Estimated lens position in diopters from the size of the target in the picture. */
     private fun dioptersFor(t: Target): Float {
         if (t.id == LANDSCAPE) return 0f
+        if (cam.focalPerSensorWidth <= 0f) return cam.liveFocus
         val f = cam.focalPerSensorWidth * cam.zoom.coerceAtLeast(1f)
         val aspect = tv.height.toFloat() / tv.width
         val d = when {
@@ -199,12 +276,15 @@ class SmartFocus(
     private fun select(t: Target) {
         stopPull()
         cam.cancelRack()
+        wantTrack = false
         selected = t.id
         render()
         val from = if (cam.manualFocus) cam.focusFraction * cam.focusRangeDiopters else cam.liveFocus.coerceAtLeast(0f)
         estimate = dioptersFor(t)
-        val to = (estimate * (correction[t.id] ?: 1f)).coerceIn(0f, cam.minFocusDiopters)
-        val ms = cfg().smartFocusSec * 1000f
+        val to = (estimate * (correction[t.id] ?: if (t.face) lensScale else 1f)).coerceIn(0f, cam.minFocusDiopters)
+        // Photo mode: no timed pull, just focus.
+        if (cfg().mode == 1 && t.face) { aim(t); return }
+        val ms = if (cfg().mode == 1) 1f else cfg().smartFocusSec * 1000f
         val start = SystemClock.elapsedRealtime()
         pulling = true
         cam.setFocus(from / cam.focusRangeDiopters)
@@ -216,6 +296,7 @@ class SmartFocus(
                 cam.setFocus((from + (to - from) * p * p * (3 - 2 * p)) / cam.focusRangeDiopters)
                 sent = cam.focusFraction
                 if (p < 1f) handler.postDelayed(this, 33L)
+                else if (t.face) { pulling = false; aim(t) }
                 else if (t.id >= 0 && !cam.recording && correction[t.id] == null) refine(t) else pulling = false
             }
         }.also { handler.post(it) }
@@ -245,10 +326,11 @@ class SmartFocus(
         if (targets.isEmpty() && selected == NONE) return
         stopPull()
         val wasSelected = selected != NONE
+        wantTrack = false
         selected = NONE
         targets = emptyList()
         correction.clear()
         render()
-        if (wasSelected && cam.manualFocus) cam.setAutoFocus()
+        if (wasSelected && (cam.manualFocus || cam.tracking)) cam.setAutoFocus()
     }
 }

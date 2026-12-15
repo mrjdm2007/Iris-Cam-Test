@@ -20,7 +20,9 @@ object SysStats {
 
     @Volatile var cpu = 0
     @Volatile var gpu = 0
-    @Volatile var ram = 0
+    @Volatile var ram = 0 // this app, MB
+    private var ramAt = -5000L
+    @Volatile var temp = 0f // battery, Celsius
     @Volatile var gpuEstimated = true
 
     private var lastWall = 0L
@@ -96,6 +98,11 @@ object SysStats {
         lastProc = proc
         val mi = ActivityManager.MemoryInfo()
         (ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(mi)
-        ram = if (mi.totalMem > 0L) (100L * (mi.totalMem - mi.availMem) / mi.totalMem).toInt().coerceIn(0, 100) else 0
+        if (android.os.SystemClock.elapsedRealtime() - ramAt >= 5000L) {
+            ramAt = android.os.SystemClock.elapsedRealtime()
+            ram = (android.os.Debug.getPss() / 1024).toInt()
+        }
+        val bat = ctx.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+        temp = (bat?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10f
     }
 }

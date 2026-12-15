@@ -122,6 +122,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private lateinit var peakView: ImageView
     private lateinit var eyeView: EyeBoxView
     private lateinit var smartFocus: SmartFocus
+    private lateinit var shotGuides: ShotGuides
     private var pendingQ14Exit = false
     private val eyeFilter = EyeKalman()
     private var eyeStable = 0
@@ -171,6 +172,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private lateinit var slider: VerticalSlider
     private lateinit var zoomSlider: ZoomSlider
     private lateinit var expSlider: ZoomSlider
+    private lateinit var tFast: TextView
+    private lateinit var aeButton: android.widget.ImageView
     private lateinit var timecode: TextView
     private lateinit var statusText: TextView
     private lateinit var warn: TextView
@@ -337,7 +340,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
         store = Store(this)
         cfg = store.load("last") ?: Config()
         cfg.mode = 1 // the app always opens in photo mode
-        cfg.faceAf = true // eye / face autofocus is always on and obeys the focus-position gates
+        cfg.faceAf = false // starts 3 s after opening, to keep launch light
+        if (cfg.filterId != 0) getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("look_backup", cfg.filterId).apply()
+        cfg.filterId = 0
+        cfg.portraitVideo = false
+        cfg.portraitPhotoModeEnabled = false
+        cfg.superSteady = false
+        cfg.fastMovingObjects = false
         if (intent?.action == "android.media.action.VIDEO_CAMERA" || intent?.action == "android.media.action.VIDEO_CAPTURE") cfg.mode = 0
         Perf.cores = getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("perf_cores", 0)
         Perf.evGain = Math.pow(2.0, (cfg.evExtra / 2.2f).toDouble()).toFloat()
@@ -370,6 +379,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         rebuildSamplers()
         cam = CameraController(this, tv, cfg, store, this)
         smartFocus = SmartFocus(this, root, tv, slider, cam) { cfg }
+        shotGuides = ShotGuides(this, root, tv, recBtn, cam) { cfg }
         cam.locationProvider = { currentLocation() }
         // The 1× physical main camera is the default. Migrate the previous logical
         // multi-camera default so the lens-cycle button starts on the real 1× lens.
@@ -442,6 +452,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         setupGestures()
         refreshUi()
         registerThermal()
+        ui.postDelayed({ afReady = true; cfg.faceAf = true; applyLive() }, 3000L)
         root.viewTreeObserver.addOnGlobalLayoutListener(object : ViewTreeObserver.OnGlobalLayoutListener {
             override fun onGlobalLayout() {
                 if (root.width > 0) {
@@ -451,6 +462,24 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 }
             }
         })
+    }
+
+    private var afReady = false
+    private var videoDefaultDone = false
+    private var highIsoSince = 0L
+
+    /** Fast Moving Objects on another lens: if 1/250 s would need more than ISO 2000, go to the main lens. */
+    private fun fastLensGuard() {
+        val dim = cfg.mode == 1 && cfg.fastMovingObjects && cfg.cameraId != "0" && "0" in cam.cameraIds &&
+            cam.liveIso.toDouble() * cam.liveExpNs / 4_000_000.0 > 2000.0
+        val now = SystemClock.elapsedRealtime()
+        if (!dim) highIsoSince = 0L
+        else if (highIsoSince == 0L) highIsoSince = now
+        else if (now - highIsoSince > 1500L && !cam.recording && !cam.busy && cam.jobs == 0) {
+            highIsoSince = 0L
+            switchLens("0")
+            toast("Low light: switched to the main lens")
+        }
     }
 
     override fun onResume() {
@@ -1159,6 +1188,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == ShotGuides.PICK) {
+            if (resultCode == RESULT_OK) data?.data?.let { shotGuides.onPicked(it) }
+            return
+        }
         if (requestCode != reqCube || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         Thread {
@@ -1473,8 +1506,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         tLut = chip("LUT") { toggleLutPreview() }
         tPortrait = chip("PORTRAIT", { showPortraitBlurDialog() }) { togglePortraitButton() }
-        tTorch = chip("\u26A1") { if (cfg.mode == 1) cycleFlash() else cam.toggleTorch() }
-        tTorch.textSize = 18f
+        tTorch = chip("") { if (cfg.mode == 1) cycleFlash() else cam.toggleTorch() }
+        tTorch.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_flash, 0, 0, 0)
         // Focus peaking and false colour moved into the GRID menu; the chips stay (unattached) so state code is unchanged.
         tPeak = chip("PEAK") { }
         tFalse = chip("FALSE") { }
@@ -1483,6 +1516,18 @@ class MainActivity : Activity(), CameraController.Callbacks {
             applyLive()
         }
         toolsCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        tFast = chip("") {
+            if (!cam.manualSensor) toast("Fast Moving Objects needs manual exposure on this lens")
+            else {
+                cfg.fastMovingObjects = !cfg.fastMovingObjects
+                cfgDirty = true
+                applyLive()
+                refreshUi()
+                toast("Fast Moving Objects ${if (cfg.fastMovingObjects) "on" else "off"}")
+            }
+        }
+        tFast.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_fast, 0, 0, 0)
+        tFast.contentDescription = "Fast moving objects"
         listOf(tLut, tPortrait, t2x, tTorch, tTimer).forEachIndexed { index, item ->
             item.maxLines = 1
             if (item !== tTorch) item.textSize = 11f
@@ -1490,6 +1535,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val key = listOf("toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer")[index]
             drag(key, item, dp(70), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(8), dp(20 + index * 58), 0, 0)
         }
+        // shares the LUT slot: LUT shows in video, this one in photo
+        tFast.setPadding(dp(4), dp(6), dp(4), dp(6))
+        drag("toolFast", tFast, dp(70), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(8), dp(20), 0, 0)
 
         // ----- focus slider + focus tools (right) -----
         slider = VerticalSlider(this)
@@ -1619,7 +1667,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
             refreshUi()
         }
         expLabel.setOnClickListener { setRackTarget(1) }
-        val expStrip = strip(null, expSlider) // no EXPOSURE label: the slider gets the room
+        aeButton = android.widget.ImageView(this).apply {
+            setImageResource(R.drawable.ic_lock)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            contentDescription = "Exposure lock"
+            setOnClickListener { cam.toggleAeLock() }
+        }
+        val expStrip = strip(null, expSlider, aeButton) // no EXPOSURE label: the slider gets the room
 
         exposureSummary = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1979,6 +2033,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             portraitTools.forEachIndexed { i, key ->
                 val bottom = sy(0.218f) + dp((portraitTools.lastIndex - i) * 40)
                 setFrameLp(key, dp(70), WRAP, Gravity.START or Gravity.BOTTOM, dp(6), 0, 0, bottom)
+                if (key == "toolLut") setFrameLp("toolFast", dp(70), WRAP, Gravity.START or Gravity.BOTTOM, dp(6), 0, 0, bottom)
             }
             setFrameLp("focusSlider", dp(56), MATCH, Gravity.END, 0, sy(0.16f), dp(6), sy(0.275f))
             setFrameLp("focusTools", WRAP, WRAP, Gravity.END or Gravity.TOP, 0, sy(0.16f), dp(66), 0)
@@ -1998,6 +2053,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             listOf("toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer")
                 .forEachIndexed { i, key ->
                     setFrameLp(key, dp(70), WRAP, Gravity.START or Gravity.TOP, dp(8), sy(0.135f) + dp(i * 42), 0, 0)
+                    if (key == "toolLut") setFrameLp("toolFast", dp(70), WRAP, Gravity.START or Gravity.TOP, dp(8), sy(0.135f) + dp(i * 42), 0, 0)
                 }
             setFrameLp("focusSlider", dp(56), MATCH, Gravity.END, 0, sy(0.135f), dp(10), sy(0.034f))
             setFrameLp("focusTools", WRAP, WRAP, Gravity.END or Gravity.TOP, 0, sy(0.135f), dp(76), 0)
@@ -2118,6 +2174,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
      */
     private fun defaultTargets(portrait: Boolean): Map<String, IntArray> = if (portrait) mapOf(
         "toolLut" to intArrayOf(11, 1511, 199, 1606),
+        "toolFast" to intArrayOf(11, 1511, 199, 1606),
         "toolPortrait" to intArrayOf(10, 1620, 198, 1714),
         "tool2x" to intArrayOf(11, 1724, 199, 1819),
         "toolTorch" to intArrayOf(16, 1826, 204, 1925),
@@ -2135,6 +2192,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         "mode" to intArrayOf(766, 2001, 895, 2130)
     ) else mapOf(
         "toolLut" to intArrayOf(157, 259, 345, 355),
+        "toolFast" to intArrayOf(157, 259, 345, 355),
         "toolPortrait" to intArrayOf(157, 369, 345, 465),
         "tool2x" to intArrayOf(152, 481, 340, 577),
         "toolTorch" to intArrayOf(150, 588, 338, 688),
@@ -2317,7 +2375,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         part("CPU", SysStats.cpu)
         part(if (SysStats.gpuEstimated) "GPU~" else "GPU", SysStats.gpu)
-        part("RAM", SysStats.ram)
+        sb.append("RAM ${SysStats.ram}MB ")
+        val hot = SysStats.temp >= 43f || thermal >= 3
+        val start = sb.length
+        sb.append("${SysStats.temp.toInt()}°C").append(if (hot) " OVERHEATING" else if (SysStats.temp >= 39f || thermal >= 2) " HOT" else "")
+        sb.setSpan(android.text.style.ForegroundColorSpan(if (hot) Color.RED else if (SysStats.temp >= 39f) Color.YELLOW else Color.GREEN), start, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         statsView.text = sb
     }
 
@@ -2788,18 +2850,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
         cfg.portraitVideo = on
         cfg.portraitVideoSubject = false
         if (on && !was) {
-            cam.sizes.firstOrNull { it.height == 1080 && it.width * 9 == it.height * 16 }?.let {
-                cfg.width = it.width
-                cfg.height = it.height
-            }
-            cfg.outH = 0
+            selectVideoHeight(1440)
             cfg.fps = 30
         }
         cfgDirty = true
         store.save("last", cfg)
         if (cfg.mode == 0) streamChanged()
         refreshUi()
-        toast(if (on) "Portrait video on · 1080p 30 fps" else "Portrait video off")
+        toast(if (on) "Portrait video on · 1440p 30 fps" else "Portrait video off")
     }
 
     /** The PORTRAIT button above 1.4x: Portrait video in video mode, Portrait photo mode in photo mode. */
@@ -3245,10 +3303,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         sensorSettingsItem(),
         edgeItem(false),
         "Contrast by lens: ${runCatching { cam.cameraLabel(cfg.cameraId) }.getOrDefault(cfg.cameraId)} · ${(cfg.photoContrastByLens[cfg.cameraId] ?: cfg.photoContrast).coerceIn(0, 100)}%" to { showLensContrastPicker() },
-        "Fast moving objects: ${if (cfg.fastMovingObjects) "On" else "Off"} · Main lens only" to {
-            if (cfg.cameraId != "0") {
-                toast("Select the Main 1× lens to use Fast Moving Objects")
-            } else if (!cam.manualSensor) {
+        "Fast moving objects: ${if (cfg.fastMovingObjects) "On" else "Off"} · All lenses" to {
+            if (!cam.manualSensor) {
                 toast("Fast Moving Objects requires manual sensor exposure on this lens")
             } else {
                 cfg.fastMovingObjects = !cfg.fastMovingObjects
@@ -3364,7 +3420,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    private fun toolsItemsAll(): List<Pair<String, () -> Unit>> = listOf(
+    private fun toolsItemsAll() = toolsItemsRaw().filterNot { it.first.startsWith("Super steady") } +
+        shotGuides.menu { title, labels, pick -> choose(title, labels, pick) }
+
+    private fun toolsItemsRaw(): List<Pair<String, () -> Unit>> = listOf(
         "Super steady: ${if (!cfg.superSteady) "Off" else if (cfg.superSteadyHeavy) "Heavy" else "Subtle"}" to { pickSuperSteady() },
         "Super steady direction: ${if (cfg.superSteadyInvert) "Inverted" else "Normal"}" to {
             cfg.superSteadyInvert = !cfg.superSteadyInvert
@@ -3484,8 +3543,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val mfToolsVis = if (!photo && cam.manualFocus) View.VISIBLE else View.GONE
         listOf(aChip, bChip, rackChip, rackTimeChip).forEach { it.visibility = mfToolsVis }
         val flashBlocked = photo && cfg.photoExposureMode != 0
-        tTorch.text = if (flashBlocked) "\u26A1 N/A" else if (photo) "\u26A1 " + arrayOf("OFF", "ON", "AUTO")[cfg.flashMode.coerceIn(0, 2)] else "\u26A1"
+        tTorch.text = if (flashBlocked) "N/A" else if (photo) arrayOf("OFF", "ON", "AUTO")[cfg.flashMode.coerceIn(0, 2)] else ""
+        tTorch.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_flash, 0, 0, 0)
+        aeButton.setColorFilter(if (cam.aeLock) AMBER else Color.WHITE)
         tTorch.alpha = if (flashBlocked) 0.45f else 1f
+        ((tFast.parent as? View)?.takeIf { it !== (tTorch.parent) } ?: tFast).visibility = if (photo) View.VISIBLE else View.GONE
+        setActive(tFast, cfg.fastMovingObjects)
         tTorch.textSize = if (photo) 11f else 18f
         setRecLook(cam.recording)
 
@@ -4744,8 +4807,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 if (falseOn && !cam.recording) sampleFalseColor()
                 if (cfg.peak > 0) samplePeaking()
             }
-            sampleEyes()
-            smartFocus.tick()
+            if (afReady && !cam.analysisPaused) { sampleEyes(); smartFocus.tick() }
+            fastLensGuard()
+            shotGuides.tick()
+            if (!videoDefaultDone && cam.sizes.isNotEmpty()) {
+                videoDefaultDone = true
+                if (selectVideoHeight(1440)) { cfg.fps = 30; if (cfg.mode == 0) streamChanged() }
+            }
             sampleHistogram()
             if (n % 8 == 1) updateWarnings()
             if (n % 5 == 0 && cfgDirty) {
@@ -5286,6 +5354,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     override fun onPhotoSaved(uri: Uri?) {
+        uri?.let { shotGuides.onPhotoSaved(it) }
         loadLatestClip()
     }
 
