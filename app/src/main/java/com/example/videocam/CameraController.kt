@@ -1627,7 +1627,7 @@ class CameraController(
     private var gaTickPosted = false
 
     private fun gaStart() {
-        gaOn = cfg.gentleExposure && cfg.antiband in 1..2 && !cfg.manualExposure && !highSpeed && liveExpNs > 0L && liveIso > 0
+        gaOn = cfg.mode == 0 && cfg.gentleExposure && cfg.antiband in 1..2 && !cfg.manualExposure && !highSpeed && liveExpNs > 0L && liveIso > 0
         if (!gaOn) return
         gaApplied = Math.log(liveExpNs.toDouble() * liveIso)
         gaFrom = gaApplied
@@ -1678,7 +1678,7 @@ class CameraController(
         if (aeLock) return // exposure lock holds the current values
         val now = SystemClock.elapsedRealtime()
         if (gaRampStart != 0L) {
-            val t = ((now - gaRampStart) / 2000.0).coerceIn(0.0, 1.0)
+            val t = ((now - gaRampStart) / 1000.0).coerceIn(0.0, 1.0)
             val e = t * t * (3.0 - 2.0 * t)
             gaApplied = gaFrom + (gaTo - gaFrom) * e
             if (t >= 1.0) {
@@ -1695,7 +1695,8 @@ class CameraController(
         // 1) the exposure slider (compensation) moved: go there in one 3 s move
         val evNow = cfg.ev * evStepEv
         if (Math.abs(evNow - gaEvRef) > 0.01f) {
-            gaBeginMove(gaApplied + (evNow - gaEvRef) * Math.log(2.0))
+            gaApplied += (evNow - gaEvRef) * Math.log(2.0) // the slider is applied at once
+            gaMeasureAt = now + 600L
             gaEvRef = evNow
             gaRefReset = true
             return
@@ -1734,8 +1735,7 @@ class CameraController(
         }
         // The sensor applies ISO in coarse steps. Send ISO on a 1/6 EV grid and make up the small remainder with a
         // matching digital gain in the GL pass, so the picture brightens in a continuous glide instead of in steps.
-        val grid = Math.round(Math.log(iso / 100.0) / Math.log(2.0) * 6.0) / 6.0
-        val isoQ = (100.0 * Math.pow(2.0, grid)).coerceIn(minIso, maxIso)
+        val isoQ = (Math.round(iso / 5.0) * 5.0).coerceIn(minIso, maxIso)
         Perf.gentleGain = Math.pow(iso / isoQ, 1.0 / 2.2).toFloat().coerceIn(0.85f, 1.18f)
         iso = isoQ
         var nsL = ns.toLong()
@@ -1769,15 +1769,17 @@ class CameraController(
     }
 
     private fun rampValue(r: Ramp, now: Long): Double {
-        val t = ((now - r.t0) / 3000.0).coerceIn(0.0, 1.0)
+        val t = ((now - r.t0) / 1000.0).coerceIn(0.0, 1.0)
         if (t >= 1.0) return r.to
         val s = t * t * (3.0 - 2.0 * t) // smoothstep: eases in and out
         return r.from + (r.to - r.from) * s
     }
 
     /** Value to send now for [target]: jumps become 3-second glides while Gentle Exposure Shift is on. */
+    @Volatile var snapUntil = 0L // while the person drags exposure, nothing glides
+
     private fun ramp(r: Ramp, target: Double): Double {
-        if (!cfg.gentleExposure || cfg.mode != 0 || highSpeed) {
+        if (!cfg.gentleExposure || cfg.mode != 0 || highSpeed || SystemClock.elapsedRealtime() < snapUntil) {
             r.started = false
             return target
         }

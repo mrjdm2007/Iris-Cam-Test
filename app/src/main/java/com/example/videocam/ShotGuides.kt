@@ -22,7 +22,7 @@ import kotlin.concurrent.thread
 
 /** Snapshot while recording, Double exposure, and the Match Cut Guide (a faded reference frame). */
 class ShotGuides(
-    private val act: Activity, private val root: FrameLayout, private val tv: TextureView, private val recButton: View,
+    private val act: Activity, private val root: FrameLayout, private val tv: TextureView, private val anchor: View,
     private val cam: CameraController, private val cfg: () -> Config
 ) {
     companion object { const val PICK = 7341 }
@@ -32,8 +32,9 @@ class ShotGuides(
     private val guide = layer()
     private val ghost = layer()
     private val snap = ImageView(act).apply {
-        setImageResource(android.R.drawable.ic_menu_camera)
-        setBackgroundColor(0x99000000.toInt())
+        setImageResource(R.drawable.ic_snap)
+        setBackgroundResource(R.drawable.bg_snap)
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
         contentDescription = "Snapshot"
         visibility = View.GONE
         setOnClickListener { snapshot() }
@@ -68,10 +69,10 @@ class ShotGuides(
         show(ghost, !video && first != null)
         snap.visibility = if (cam.recording) View.VISIBLE else View.GONE
         if (cam.recording) {
-            val top = IntArray(2); val base = IntArray(2)
-            recButton.getLocationInWindow(top); root.getLocationInWindow(base)
-            snap.x = (top[0] - base[0] + (recButton.width - snap.width) / 2).toFloat()
-            snap.y = (top[1] - base[1] - snap.height - 12).coerceAtLeast(0).toFloat()
+            val at = IntArray(2); val base = IntArray(2)
+            anchor.getLocationInWindow(at); root.getLocationInWindow(base)
+            snap.x = at[0] - base[0] + (anchor.width - snap.width) / 2f
+            snap.y = (at[1] - base[1] - snap.height - 14f).coerceAtLeast(0f)
         }
     }
 
@@ -159,9 +160,10 @@ class ShotGuides(
     // ----- Snapshot -----
     private fun snapshot() {
         val bmp = try { tv.getBitmap(tv.width, tv.height) } catch (_: Throwable) { null } ?: return
+        val shot = bmp
         thread {
-            val ok = runCatching { save(bmp, "IRIS_SNAP") }.isSuccess
-            bmp.recycle()
+            val ok = runCatching { save(shot, "IRIS_SNAP") }.isSuccess
+            shot.recycle()
             act.runOnUiThread { toast(if (ok) "Snapshot saved" else "Snapshot failed") }
         }
     }

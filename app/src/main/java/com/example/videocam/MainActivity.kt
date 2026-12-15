@@ -340,6 +340,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         store = Store(this)
         cfg = store.load("last") ?: Config()
         cfg.mode = 1 // the app always opens in photo mode
+        cfg.portrait = true
+        cfg.ratio = 0
         cfg.faceAf = false // starts 3 s after opening, to keep launch light
         if (cfg.filterId != 0) getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("look_backup", cfg.filterId).apply()
         cfg.filterId = 0
@@ -379,7 +381,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         rebuildSamplers()
         cam = CameraController(this, tv, cfg, store, this)
         smartFocus = SmartFocus(this, root, tv, slider, cam) { cfg }
-        shotGuides = ShotGuides(this, root, tv, recBtn, cam) { cfg }
+        shotGuides = ShotGuides(this, root, tv, thumb, cam) { cfg }
         cam.locationProvider = { currentLocation() }
         // The 1× physical main camera is the default. Migrate the previous logical
         // multi-camera default so the lens-cycle button starts on the real 1× lens.
@@ -1450,6 +1452,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         top.addView(meter, LinearLayout.LayoutParams(dp(70), dp(8)).apply { setMargins(0, 0, dp(8), 0) })
         chipRow = row(formatChip, imageChip, filtersChip, gridChip, toolsChip)
         top.addView(chipRow, LinearLayout.LayoutParams(0, WRAP, 1f))
+        statusText.isSingleLine = true
         top.addView(statusText, LinearLayout.LayoutParams(WRAP, WRAP).apply { setMargins(dp(8), 0, 0, 0) })
         topBar = top
         root.addView(top, lp(MATCH, WRAP, Gravity.TOP))
@@ -1507,7 +1510,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
         tLut = chip("LUT") { toggleLutPreview() }
         tPortrait = chip("PORTRAIT", { showPortraitBlurDialog() }) { togglePortraitButton() }
         tTorch = chip("") { if (cfg.mode == 1) cycleFlash() else cam.toggleTorch() }
-        tTorch.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_flash, 0, 0, 0)
         // Focus peaking and false colour moved into the GRID menu; the chips stay (unattached) so state code is unchanged.
         tPeak = chip("PEAK") { }
         tFalse = chip("FALSE") { }
@@ -1526,7 +1528,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 toast("Fast Moving Objects ${if (cfg.fastMovingObjects) "on" else "off"}")
             }
         }
-        tFast.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_fast, 0, 0, 0)
+        tFast.text = iconText(R.drawable.ic_fast, "")
         tFast.contentDescription = "Fast moving objects"
         listOf(tLut, tPortrait, t2x, tTorch, tTimer).forEachIndexed { index, item ->
             item.maxLines = 1
@@ -2179,7 +2181,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         "tool2x" to intArrayOf(11, 1724, 199, 1819),
         "toolTorch" to intArrayOf(16, 1826, 204, 1925),
         "toolTimer" to intArrayOf(16, 1944, 204, 2039),
-        "histogram" to intArrayOf(32, 580, 315, 710),
+        "histogram" to intArrayOf(32, 720, 315, 850),
         "focusSlider" to intArrayOf(997, 615, 1147, 2003),
         "focusLock" to intArrayOf(997, 2015, 1147, 2095),
         "focusTools" to intArrayOf(938, 463, 1149, 560),
@@ -2926,9 +2928,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // The previous layout schema stored overlapping panel coordinates. Rebase those
         // coordinates once so the new Material control dock starts from a clean layout.
         val prefs = layoutPrefs()
-        if (prefs.getInt("layout_schema", 0) < 6) {
+        if (prefs.getInt("layout_schema", 0) < 7) {
             // schema 4: new default layout (the reference portrait / landscape screenshots)
-            prefs.edit().clear().putInt("layout_schema", 6).apply()
+            prefs.edit().clear().putInt("layout_schema", 7).apply()
         }
         frames.forEach { f ->
             f.setPanelSizePercent(prefs.getInt("size_${f.key}", 50))
@@ -3420,8 +3422,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    private fun toolsItemsAll() = toolsItemsRaw().filterNot { it.first.startsWith("Super steady") } +
-        shotGuides.menu { title, labels, pick -> choose(title, labels, pick) }
+    private fun toolsItemsAll() = toolsItemsRaw().filterNot { it.first.startsWith("Super steady") || (cfg.mode == 1 && it.first.startsWith("Gentle exposure")) } +
+        shotGuides.menu { title, labels, pick -> choose(title, labels, pick) } +
+        listOf<Pair<String, () -> Unit>>("Screen Light" to {
+            if (cam.recording || cam.busy) toast("Finish recording or saving first")
+            else startActivity(Intent(this, LightActivity::class.java))
+        })
 
     private fun toolsItemsRaw(): List<Pair<String, () -> Unit>> = listOf(
         "Super steady: ${if (!cfg.superSteady) "Off" else if (cfg.superSteadyHeavy) "Heavy" else "Subtle"}" to { pickSuperSteady() },
@@ -3544,7 +3550,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         listOf(aChip, bChip, rackChip, rackTimeChip).forEach { it.visibility = mfToolsVis }
         val flashBlocked = photo && cfg.photoExposureMode != 0
         tTorch.text = if (flashBlocked) "N/A" else if (photo) arrayOf("OFF", "ON", "AUTO")[cfg.flashMode.coerceIn(0, 2)] else ""
-        tTorch.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_flash, 0, 0, 0)
+        tTorch.text = iconText(R.drawable.ic_flash, tTorch.text.toString())
         aeButton.setColorFilter(if (cam.aeLock) AMBER else Color.WHITE)
         tTorch.alpha = if (flashBlocked) 0.45f else 1f
         ((tFast.parent as? View)?.takeIf { it !== (tTorch.parent) } ?: tFast).visibility = if (photo) View.VISIBLE else View.GONE
@@ -4228,9 +4234,19 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun photoExposureModeLabel(): String = when (cfg.photoExposureMode) { 1 -> "SMART"; 2 -> "MANUAL"; else -> "AUTO" }
 
+    /** An icon (and optional word) that sits centred in a chip. */
+    private fun iconText(res: Int, label: String): CharSequence {
+        val d = getDrawable(res)!!.mutate()
+        d.setBounds(0, 0, dp(18), dp(18))
+        val text = android.text.SpannableString(if (label.isEmpty()) " " else "  $label")
+        text.setSpan(android.text.style.ImageSpan(d, if (android.os.Build.VERSION.SDK_INT >= 29) 2 else 0), 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return text
+    }
+
     private fun applyExposureValue(v: Float) {
+        cam.snapUntil = SystemClock.elapsedRealtime() + 600L
         if (manualExposureActive()) {
-            val ni = v.roundToInt().coerceIn(cam.isoRange.lower, cam.isoRange.upper)
+            val ni = ((v / 5f).roundToInt() * 5).coerceIn(cam.isoRange.lower, cam.isoRange.upper)
             if (ni == cfg.iso) return
             cfg.iso = ni
         } else {
