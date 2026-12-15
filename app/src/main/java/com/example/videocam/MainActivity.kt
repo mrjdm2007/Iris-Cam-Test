@@ -859,7 +859,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun showLooksDialog() {
         val groups = listOf(
-            "Natural" to listOf(0),
             "Inspired" to listOf(27, 31, 29, 28),
             "Cinema LUT" to (listOf(33, 34, 35) + if (CineLut.has(CineLut.CUSTOM_ID)) listOf(CineLut.CUSTOM_ID) else emptyList()),
             "Cinematic" to listOf(2, 3, 4, 5, 6, 7, 8, 9)
@@ -2181,15 +2180,15 @@ class MainActivity : Activity(), CameraController.Callbacks {
         "tool2x" to intArrayOf(11, 1724, 199, 1819),
         "toolTorch" to intArrayOf(16, 1826, 204, 1925),
         "toolTimer" to intArrayOf(16, 1944, 204, 2039),
-        "histogram" to intArrayOf(32, 720, 315, 850),
+        "histogram" to intArrayOf(32, 570, 315, 700),
         "focusSlider" to intArrayOf(997, 615, 1147, 2003),
         "focusLock" to intArrayOf(997, 2015, 1147, 2095),
         "focusTools" to intArrayOf(938, 463, 1149, 560),
-        "readouts" to intArrayOf(36, 453, 655, 560),
+        "readouts" to intArrayOf(36, 440, 655, 547),
         "zoomPanel" to intArrayOf(23, 2090, 760, 2254),
         "exposurePanel" to intArrayOf(12, 2277, 549, 2442),
         "rackPanel" to intArrayOf(760, 1750, 960, 1940),
-        "rec" to intArrayOf(612, 2290, 784, 2462),
+        "rec" to intArrayOf(700, 2290, 872, 2462),
         "thumb" to intArrayOf(899, 2357, 1040, 2497),
         "mode" to intArrayOf(766, 2001, 895, 2130)
     ) else mapOf(
@@ -2231,7 +2230,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             // These panels change width with the mode (photo readouts are wider): keep their left/top edge
             // where the reference puts it so they only grow to the right. In photo mode the readouts sit
             // below the AF button instead of on top of it.
-            val top = if (f.key == "readouts" && portrait && cfg.mode == 1) 590 else t[1]
+            val top = if (f.key == "readouts" && portrait && cfg.mode == 1) 440 else t[1]
             // the panel scales around its centre, so compensate to keep its visible left/top edge on the target
             val sc = f.scaleX
             f.x = t[0] * sx - loc[0] - f.width * (1f - sc) / 2f
@@ -2928,9 +2927,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // The previous layout schema stored overlapping panel coordinates. Rebase those
         // coordinates once so the new Material control dock starts from a clean layout.
         val prefs = layoutPrefs()
-        if (prefs.getInt("layout_schema", 0) < 7) {
+        if (prefs.getInt("layout_schema", 0) < 8) {
             // schema 4: new default layout (the reference portrait / landscape screenshots)
-            prefs.edit().clear().putInt("layout_schema", 7).apply()
+            prefs.edit().clear().putInt("layout_schema", 8).apply()
         }
         frames.forEach { f ->
             f.setPanelSizePercent(prefs.getInt("size_${f.key}", 50))
@@ -3038,7 +3037,18 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     )
 
-    private fun imageItems(): List<Pair<String, () -> Unit>> =
+    private val photoOnly = listOf("Fast moving objects", "Double exposure")
+    private val videoOnly = listOf(
+        "Video saturation", "Portrait video", "Stabilization", "Super steady", "Sensor output settings", "Match Cut Guide",
+        "Dolly zoom", "Gentle exposure", "Focus pull time", "Auto LUT strength", "Preview quality", "2x method", "Autofocus:"
+    )
+
+    /** Keeps what the current mode can use; options common to both stay. */
+    private fun forMode(items: List<Pair<String, () -> Unit>>) = items.filterNot { (name, _) ->
+        (if (cfg.mode == 1) videoOnly else photoOnly).any { name.startsWith(it) }
+    }
+
+    private fun imageItems(): List<Pair<String, () -> Unit>> = forMode(
         (if (cfg.mode == 1) photoImageItems() else videoImageItems()) + listOf<Pair<String, () -> Unit>>(
             "Smart focus pull: ${SmartFocus.MODES[cfg.smartFocus.coerceIn(0, 3)]}" to {
                 choose("Smart focus pull", SmartFocus.MODES) {
@@ -3053,12 +3063,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     cfgDirty = true
                 }
             }
-        )
+        ))
 
     /** Dedicated Looks category. Spatial effects are rendered into saved stills and recorded video; the live preview keeps its normal colour-matrix path. */
     private fun filterItems(): List<Pair<String, () -> Unit>> {
         val presets = listOf(
-            "Natural" to 0,
             "Film Stocks · Kodak 2383" to 2,
             "Film Stocks · Kodak 250D" to 3,
             "Film Stocks · Kodak 500T" to 4,
@@ -3305,7 +3314,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         sensorSettingsItem(),
         edgeItem(false),
         "Contrast by lens: ${runCatching { cam.cameraLabel(cfg.cameraId) }.getOrDefault(cfg.cameraId)} · ${(cfg.photoContrastByLens[cfg.cameraId] ?: cfg.photoContrast).coerceIn(0, 100)}%" to { showLensContrastPicker() },
-        "Fast moving objects: ${if (cfg.fastMovingObjects) "On" else "Off"} · All lenses" to {
+        "Fast moving objects: ${if (cfg.fastMovingObjects) "On" else "Off"}" to {
             if (!cam.manualSensor) {
                 toast("Fast Moving Objects requires manual sensor exposure on this lens")
             } else {
@@ -3413,14 +3422,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     )
 
-    private fun toolsItems(): List<Pair<String, () -> Unit>> {
-        val all = toolsItemsAll()
-        if (cfg.mode != 1) return all
-        return all.filterNot {
-            it.first.startsWith("Preview quality") || it.first.startsWith("2x method") ||
-                it.first.startsWith("Autofocus:")
-        }
-    }
+    private fun toolsItems(): List<Pair<String, () -> Unit>> = forMode(toolsItemsAll())
 
     private fun toolsItemsAll() = toolsItemsRaw().filterNot { it.first.startsWith("Super steady") || (cfg.mode == 1 && it.first.startsWith("Gentle exposure")) } +
         shotGuides.menu { title, labels, pick -> choose(title, labels, pick) } +
@@ -4246,7 +4248,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun applyExposureValue(v: Float) {
         cam.snapUntil = SystemClock.elapsedRealtime() + 600L
         if (manualExposureActive()) {
-            val ni = ((v / 5f).roundToInt() * 5).coerceIn(cam.isoRange.lower, cam.isoRange.upper)
+            val ni = ((v / 2f).roundToInt() * 2).coerceIn(cam.isoRange.lower, cam.isoRange.upper)
             if (ni == cfg.iso) return
             cfg.iso = ni
         } else {
@@ -5023,12 +5025,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setPadding(dp(20), dp(8), dp(20), dp(4))
         }
         TextView(this).apply {
-            text = "Laptop camera monitor · PIN ${m.pin}\n\nConnect your Mac and phone to the same Wi-Fi network, then open the URL below in your browser."
+            text = "Laptop camera monitor\n\nAnyone on this Wi-Fi network can open the link and watch. Connect your Mac and phone to the same Wi-Fi network, then open the URL below in your browser."
             setTextColor(Color.WHITE)
             textSize = 13f
         }.also { content.addView(it) }
         if (ip != null) {
-            addCopyRow(content, "Wi-Fi monitor URL", "http://$ip:${m.port}/?pin=${m.pin}")
+            addCopyRow(content, "Wi-Fi monitor URL", "http://$ip:${m.port}/")
         } else {
             TextView(this).apply {
                 text = "Wi-Fi address unavailable. Connect both devices to the same network."
@@ -5067,8 +5069,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
             toast("Connect to Wi-Fi before starting the laptop monitor")
             return
         }
-        val pin = (1000 + java.util.Random().nextInt(9000)).toString()
-        val m = MonitorServer(monitorHost, pin)
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Anyone can join")
+            .setMessage("The monitor has no PIN. Anyone connected to this Wi-Fi network who opens the link can watch your camera. Turn it on only on a network you trust.")
+            .setPositiveButton("Turn on") { _, _ -> startMonitorNow(wifiIp) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun startMonitorNow(wifiIp: String) {
+        val m = MonitorServer(monitorHost, "")
         if (!m.start(InetAddress.getByName(wifiIp))) {
             toast("Couldn't start the Wi-Fi monitor")
             return

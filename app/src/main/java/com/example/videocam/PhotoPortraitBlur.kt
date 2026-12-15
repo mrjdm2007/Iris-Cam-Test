@@ -18,6 +18,25 @@ object PhotoPortraitBlur {
         SubjectSegmentation.getClient(SubjectSegmenterOptions.Builder().enableForegroundConfidenceMask().build())
     }
 
+    /** Two box-blur passes over the subject mask, so the outline fades instead of looking cut out. */
+    private fun feather(m: FloatArray, w: Int, h: Int) {
+        val r = maxOf(2, maxOf(w, h) / 120)
+        val line = FloatArray(maxOf(w, h))
+        fun pass(start: Int, step: Int, n: Int) {
+            for (i in 0 until n) line[i] = m[start + i * step]
+            var sum = 0f
+            for (k in -r..r) sum += line[k.coerceIn(0, n - 1)]
+            for (i in 0 until n) {
+                m[start + i * step] = sum / (2 * r + 1)
+                sum += line[(i + r + 1).coerceAtMost(n - 1)] - line[(i - r).coerceAtLeast(0)]
+            }
+        }
+        repeat(2) {
+            for (y in 0 until h) pass(y * w, 1, w)
+            for (x in 0 until w) pass(x, w, h)
+        }
+    }
+
     fun apply(source: Bitmap, percent: Int, detectedFaceCount: Int = 0, pre: CutoutCache.Cutout? = null): Bitmap? {
         val manual = percent.coerceIn(0, 200) != 40
         if (source.width < 2 || source.height < 2) return source.copy(Bitmap.Config.ARGB_8888, true)
@@ -31,7 +50,7 @@ object PhotoPortraitBlur {
         try {
             val mask: FloatArray
             if (pre != null) {
-                mask = pre.mask
+                mask = pre.mask.copyOf()
             } else {
                 val result = Tasks.await(segmenter.process(InputImage.fromBitmap(small, 0)), 60, TimeUnit.SECONDS)
                 val buf = result.foregroundConfidenceMask?.duplicate() ?: return null
@@ -52,8 +71,9 @@ object PhotoPortraitBlur {
             if (amount == 0) return source.copy(Bitmap.Config.ARGB_8888, true)
 
             // Prefer a full-resolution GPU blur; retain the original CPU resize fallback.
-            val downsample = (100 - (amount * 0.72f)).roundToInt().coerceIn(6, 100)
-            val radius = (1f + amount * 0.072f).coerceIn(1f, 16f)
+            feather(mask, sw, sh)
+            val downsample = (100 - (amount * 0.36f)).roundToInt().coerceIn(6, 100)
+            val radius = (1f + amount * 0.036f).coerceIn(1f, 16f)
             val gpuBlur = runCatching { PhotoGpuProcessor.gaussianBlur(source, radius) }.getOrNull()
             val blur = gpuBlur ?: run {
                 val bw = max(1, source.width * downsample / 100)

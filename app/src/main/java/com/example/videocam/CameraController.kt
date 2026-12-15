@@ -1425,7 +1425,7 @@ class CameraController(
                 val wanted = ns
                 ns = Math.exp(ramp(rampNs, Math.log(ns.toDouble()))).toLong()
                 if (abs(ns - wanted) > wanted / 100) ns = flickerSafe(ns)
-                isoNow = Math.exp(ramp(rampIso, Math.log(isoNow.toDouble()))).roundToInt()
+                isoNow = Math.round(Math.exp(ramp(rampIso, Math.log(isoNow.toDouble()))) / 2.0).toInt() * 2
                 chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.let { ns = ns.coerceIn(it.lower, it.upper) }
                 isoNow = isoNow.coerceIn(isoRange.lower, isoRange.upper)
             }
@@ -1468,7 +1468,7 @@ class CameraController(
             if (cfg.nrOff || (cfg.sensorOutput && cfg.sensorDisableNr) || portraitLean() || portraitHeavy()) listOf(CameraMetadata.NOISE_REDUCTION_MODE_OFF, CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL)
             else listOf(CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY, CameraMetadata.NOISE_REDUCTION_MODE_FAST)
         )
-        applyEdgeMode(b, if (cfg.sensorOutput) 0 else cfg.edgeLevel)
+        applyEdgeMode(b, if (cfg.sensorOutput) 0 else if (zoom > 5f && cfg.edgeLevel == 0) 1 else cfg.edgeLevel)
         applySensorOutputRequest(b)
         if (portraitHeavy()) {
             // 1080p 60 portrait: chromatic aberration correction is switched off to save processing time
@@ -1652,7 +1652,7 @@ class CameraController(
                 updateRepeating()
                 gaScheduleTick()
             }
-        }, 50L)
+        }, 33L)
     }
 
     private fun gaBeginMove(toLn: Double) {
@@ -1678,13 +1678,13 @@ class CameraController(
         if (aeLock) return // exposure lock holds the current values
         val now = SystemClock.elapsedRealtime()
         if (gaRampStart != 0L) {
-            val t = ((now - gaRampStart) / 1000.0).coerceIn(0.0, 1.0)
+            val t = ((now - gaRampStart) / 500.0).coerceIn(0.0, 1.0)
             val e = t * t * (3.0 - 2.0 * t)
             gaApplied = gaFrom + (gaTo - gaFrom) * e
             if (t >= 1.0) {
                 gaRampStart = 0L
                 gaApplied = gaTo
-                gaMeasureAt = now + 600L // let the new exposure show in the statistics before measuring again
+                gaMeasureAt = now + 250L // let the new exposure show in the statistics before measuring again
                 if (gaRefReset) {
                     gaRefLuma = -1f // after a slider move the new brightness becomes the reference
                     gaRefReset = false
@@ -1712,7 +1712,7 @@ class CameraController(
         }
         // brightness is display-referred, so convert the ratio to linear light (about gamma 2.2) in stops
         val errStops = 2.2 * Math.log((gaRefLuma / luma).toDouble()) / Math.log(2.0)
-        if (Math.abs(errStops) >= 0.5) gaBeginMove(gaApplied + errStops.coerceIn(-3.0, 3.0) * Math.log(2.0))
+        if (Math.abs(errStops) >= 0.3) gaBeginMove(gaApplied + errStops.coerceIn(-3.0, 3.0) * Math.log(2.0))
     }
 
     /** Exposure time and ISO for the current glide value: ISO moves first, the shutter only once ISO hits its limit. */
@@ -1735,7 +1735,7 @@ class CameraController(
         }
         // The sensor applies ISO in coarse steps. Send ISO on a 1/6 EV grid and make up the small remainder with a
         // matching digital gain in the GL pass, so the picture brightens in a continuous glide instead of in steps.
-        val isoQ = (Math.round(iso / 5.0) * 5.0).coerceIn(minIso, maxIso)
+        val isoQ = (Math.round(iso / 2.0) * 2.0).coerceIn(minIso, maxIso)
         Perf.gentleGain = Math.pow(iso / isoQ, 1.0 / 2.2).toFloat().coerceIn(0.85f, 1.18f)
         iso = isoQ
         var nsL = ns.toLong()
@@ -1769,7 +1769,7 @@ class CameraController(
     }
 
     private fun rampValue(r: Ramp, now: Long): Double {
-        val t = ((now - r.t0) / 1000.0).coerceIn(0.0, 1.0)
+        val t = ((now - r.t0) / 500.0).coerceIn(0.0, 1.0)
         if (t >= 1.0) return r.to
         val s = t * t * (3.0 - 2.0 * t) // smoothstep: eases in and out
         return r.from + (r.to - r.from) * s
@@ -2038,15 +2038,14 @@ class CameraController(
         val clip = grade.clipFraction
         if (clip < 0f) return // no statistics (the GPU preview is off)
         val unit = Math.max(1, Math.round(0.33f / evStepEv)) // hardware steps per ~1/3 EV
-        val maxDown = -Math.round(3f / evStepEv)
+        val maxDown = -Math.round(0.67f / evStepEv)
         var off = highlightOffset
         when {
-            clip > 0.15f -> { off -= 3 * unit; hlCalmCount = 0; hlLastReduce = now }
-            clip > 0.06f -> { off -= 2 * unit; hlCalmCount = 0; hlLastReduce = now }
-            clip > 0.015f -> { off -= unit; hlCalmCount = 0; hlLastReduce = now }
-            clip < 0.002f && off < 0 -> {
+            // only a large blown area counts; a lamp or small window is left to clip
+            clip > 0.12f -> { off -= unit; hlCalmCount = 0; hlLastReduce = now }
+            clip < 0.05f && off < 0 -> {
                 hlCalmCount++
-                if (hlCalmCount >= 4 && now - hlLastReduce > 5000L) {
+                if (hlCalmCount >= 2 && now - hlLastReduce > 1500L) {
                     off += unit
                     hlCalmCount = 0
                 }

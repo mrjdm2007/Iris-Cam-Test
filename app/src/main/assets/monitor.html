@@ -58,6 +58,7 @@
   <span class="brand">IRIS CAM</span><span id="rec"></span><span id="tc">--:--:--</span>
   <span id="info">connecting...</span><span class="badge">FLAT MONITOR · UP TO 1080p / 30 TARGET</span>
   <span style="flex:1"></span>
+  <button id="light">Screen light</button>
   <button id="fs">Fullscreen</button>
 </div>
 <div id="wrap">
@@ -343,6 +344,47 @@
     requestAnimationFrame(draw);
   }
   requestAnimationFrame(draw);
+})();
+</script>
+<div id="lightBox" style="display:none;position:fixed;inset:0;z-index:99;touch-action:manipulation">
+  <div id="lightPanel" style="position:absolute;left:0;right:0;bottom:0;padding:16px 20px 28px;background:rgba(33,31,38,.85);color:#fff;font:14px sans-serif">
+    <div id="lightInfo" style="text-align:center;margin-bottom:8px"></div>
+    <div>Temperature <input id="lightK" type="range" min="2500" max="9000" step="100" value="5600" style="width:100%"></div>
+    <div>Brightness <input id="lightB" type="range" min="5" max="100" value="100" style="width:100%"></div>
+    <div style="text-align:center;margin-top:8px"><button id="lightX">Close</button> <span style="opacity:.7">tap the light to hide or show controls</span></div>
+  </div>
+</div>
+<script>
+(function () {
+  var box = document.getElementById('lightBox'), K = document.getElementById('lightK'), B = document.getElementById('lightB');
+  var panel = document.getElementById('lightPanel'), info = document.getElementById('lightInfo'), wake = null;
+  function rgb(k) {
+    var t = k / 100, r, g, b;
+    r = t <= 66 ? 255 : 329.7 * Math.pow(t - 60, -0.1332);
+    g = t <= 66 ? 99.47 * Math.log(t) - 161.12 : 288.12 * Math.pow(t - 60, -0.0755);
+    b = t >= 66 ? 255 : 138.52 * Math.log(t - 10) - 305.04;
+    return [r, g, b].map(function (v) { return Math.max(0, Math.min(255, Math.round(v))); });
+  }
+  function paint() {
+    var c = rgb(+K.value), f = +B.value / 100;
+    box.style.background = 'rgb(' + c.map(function (v) { return Math.round(v * f); }).join(',') + ')';
+    info.textContent = K.value + ' K · ' + B.value + '%';
+    try { localStorage.setItem('irisLight', K.value + ',' + B.value); } catch (e) {}
+  }
+  function close() {
+    box.style.display = 'none';
+    if (wake) { wake.release().catch(function () {}); wake = null; }
+    if (document.fullscreenElement) document.exitFullscreen().catch(function () {});
+  }
+  document.getElementById('light').onclick = function () {
+    try { var s = (localStorage.getItem('irisLight') || '').split(','); if (s.length == 2) { K.value = s[0]; B.value = s[1]; } } catch (e) {}
+    box.style.display = 'block'; panel.style.display = 'block'; paint();
+    if (box.requestFullscreen) box.requestFullscreen().catch(function () {});
+    if (navigator.wakeLock) navigator.wakeLock.request('screen').then(function (w) { wake = w; }).catch(function () {});
+  };
+  K.oninput = B.oninput = paint;
+  document.getElementById('lightX').onclick = close;
+  box.onclick = function (e) { if (e.target === box) panel.style.display = panel.style.display === 'none' ? 'block' : 'none'; };
 })();
 </script>
 </body>

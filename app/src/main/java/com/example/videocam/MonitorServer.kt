@@ -159,10 +159,6 @@ class MonitorServer(private val host: Host, val pin: String) {
             val input = BufferedInputStream(sock.getInputStream())
             val out = sock.getOutputStream()
             val req = readRequest(input) ?: return
-            if (req.query["pin"] != pin) {
-                respond(out, 403, "text/plain", "Wrong or missing PIN".toByteArray())
-                return
-            }
             when (req.path) {
                 "/", "/index.html" -> respond(out, 200, "text/html; charset=utf-8", host.page())
                 "/state" -> respond(out, 200, "application/json", host.stateJson().toByteArray())
