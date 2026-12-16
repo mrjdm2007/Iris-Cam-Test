@@ -257,11 +257,15 @@
   </div>
 </div>
 <script>
-/* Iris Cam lighting conditions: 15 live modes drawn from moving coloured lights (mirror of LightingEngine.kt). */
+/* Iris Cam lighting conditions: 30 live modes that loop every 15 seconds (mirror of LightingEngine.kt).
+   Everything is a pure function of the time inside the loop, drawn at low resolution, so it is light on the GPU. */
 var IrisLighting = (function () {
+  var L = 15;
   var NAMES = ['Thunder / Lightning', 'Campfire / Fireplace', 'TV Screen Glow', 'Emergency / Siren', 'Golden Hour / Sunset',
-    'Neon Cyberpunk', 'Bioluminescence', 'Welding / Industrial', 'Passing Headlights', 'Club / Party Strobe',
-    'Tactical Red', 'Aurora Borealis', 'Fireworks Flash', 'Sci-Fi Alien Glow', 'Moonlit Fog'];
+    'Neon Cyberpunk', 'Bioluminescence', 'Welding / Industrial', 'Passing Headlights', 'Tactical Red', 'Aurora Borealis', 'Sci-Fi Alien Glow',
+    'Soft Daylight Key', 'Warm Tungsten', 'Window Light', 'Overcast Softbox', 'Beauty Glow', 'Teal & Orange Cinema',
+    'Dual Rim Blue / Amber', 'Candlelight', 'Blue Hour Dusk', 'Slow Colour Cycle',
+    'Moonlight', 'Concert Wash', 'Festival Diya Glow', 'Rainy Window', 'Sunrise Dawn', 'Night Drive', 'Pool Caustics', 'Magenta Sunset'];
   var DESCS = [
     'Stark, sudden, cool electric blue-white flashes with hard dramatic shadows',
     'Deep, flickering warm amber and fiery orange glow from a hearth or camp',
@@ -272,12 +276,28 @@ var IrisLighting = (function () {
     'Glowing, ethereal aquatic cyan lighting casting mysterious oceanic tones',
     'Blinding, erratic cool blue-white electric spark flash with harsh-contrast shadows',
     'Sweeping, directional warm halogen and cool headlight beams passing by',
-    'Rapid pulsing multi-colour strobe effect with vibrant green, violet and party light',
     'Monochromatic red glow, dramatic combat / darkroom / submarine atmosphere',
     'Ethereal, gently pulsing spectral green and violet ambient glow',
-    'Explosive, vibrant bursts of multi-colour gold, red and blue pyrotechnic flashes',
     'Eerie, radioactive vibrant acid green and phosphor glowing light',
-    'Desaturated, diffused pale silvery nocturnal light through misty atmospheric darkness'];
+    'Clean neutral 5600 K daylight wash: a bright, even key for faces, products and interviews',
+    'Cosy 3200 K tungsten bulb warmth with a barely visible lamp hum',
+    'Soft directional window light from one side with slow cloud drift and gentle falloff',
+    'Cool 6500 K overcast softbox from above: flat, clean and very forgiving',
+    'Flattering soft pink-white glow that smooths skin and lifts the eyes',
+    'Cinema split: cool teal on one side, warm orange on the other, slowly drifting',
+    'Saturated blue and amber edge lights from opposite sides for separation and mood',
+    'Soft, gently flickering warm candle light with a golden glow',
+    'Cool twilight sky above with a warm afterglow low on the horizon',
+    'Smooth, slow hue rotation for coloured backgrounds, products and music videos',
+    'Clean cool moonlight key with a soft silver-blue fill: a night look without the murk',
+    'Slow drifting magenta, blue and violet stage wash with a soft beat, no strobing',
+    'Warm golden diya glow with twinkling sparks, festive and flattering',
+    'Cool rainy-window light with sliding droplet highlights and warm bokeh from the street',
+    'Soft sunrise gradient from deep blue sky through rose to warm gold',
+    'Orange street lamps and cool headlights sweeping across the face on a night drive',
+    'Bright aqua light with shimmering pool-water caustics',
+    'Purple, magenta and orange sunset sky with a low glowing sun'];
+  var N = NAMES.length;
 
   function hash(n) {
     var x = (Math.imul(n, 374761393) + 668265263) | 0;
@@ -285,347 +305,410 @@ var IrisLighting = (function () {
     x = x ^ (x >>> 16);
     return (x & 0xFFFFFF) / 16777215;
   }
-  function noise(x, seed) {
-    var i = Math.floor(x), f = x - i, s = f * f * (3 - 2 * f), k = seed * 7919;
-    var a = hash(i * 131 + k), b = hash((i + 1) * 131 + k);
+  /** value noise that repeats exactly every 15 s (f = roughly how many wobbles per second) */
+  function nz(t, f, seed) {
+    var n = Math.max(2, Math.round(f * L)), x = t / L * n, i = Math.floor(x), fr = x - i, s = fr * fr * (3 - 2 * fr), k = seed * 7919;
+    var a = hash((i % n) * 131 + k), b = hash(((i + 1) % n) * 131 + k);
     return a + (b - a) * s;
   }
+  function S(t, k, ph) { return Math.sin(6.283185307 * k * t / L + (ph || 0)); }
+  function C(t, k, ph) { return Math.cos(6.283185307 * k * t / L + (ph || 0)); }
   function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
-  function rnd(a, b) { return a + Math.random() * (b - a); }
+  function rng(seed) { var s = seed >>> 0; return function () { s = (s + 0x6D2B79F5) | 0; var t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+  function mod(a, m) { return ((a % m) + m) % m; }
 
   function Engine(mode) {
-    this.mode = mode;
-    this.base = [0, 0, 0];
-    this.lights = [];
-    this.s = {};          // per-mode state
-    this.t0 = -1;
-    this.last = 0;
+    this.mode = mode; this.base = [0, 0, 0]; this.lights = [];
+    var r = this.r = rng(1000 + mode * 77), self = this;
+    function rr(a, b) { return a + r() * (b - a); }
+    // pre-planned random events for the 15 s loop
+    if (mode === 0) {
+      var t = 0.8; this.strikes = [];
+      while (t < 12.5) {
+        var n = 2 + Math.floor(r() * 3), at = 0, ps = [];
+        for (var i = 0; i < n; i++) { ps.push([at, (i === 0 || i === n - 1 ? 0.7 : 0.45) + r() * 0.3]); at += 0.05 + r() * 0.12; }
+        this.strikes.push({ t: t, ps: ps, x: 0.15 + r() * 0.7, sc: r() < 0.3 ? 0.4 : 1 });
+        t += 2.6 + r() * 3.2;
+      }
+    } else if (mode === 2) {
+      this.scenes = []; var tt = 0;
+      while (tt < L) {
+        var q = r();
+        this.scenes.push({ t: tt, c: Math.floor(r() * 6), c2: Math.floor(r() * 6), i: q < 0.14 ? 0.12 : (q < 0.3 ? 1 : 0.35 + r() * 0.55), x: 0.02 + r() * 0.2 });
+        tt += 0.1 + r() * (r() < 0.3 ? 1.5 : 0.5);
+      }
+    } else if (mode === 6) {
+      this.pl = [];
+      for (var j = 0; j < 9; j++) this.pl.push({ t: j * 1.667 + rr(0, 0.6), x: rr(0.1, 0.9), y: rr(0.3, 0.95), life: rr(2.2, 3.6), c: Math.floor(r() * 5) });
+    } else if (mode === 7) {
+      this.arcs = []; this.sp = []; var u = 0.5;
+      while (u < 14.4) {
+        var d = rr(0.3, 1.5); if (u + d > 14.6) d = 14.6 - u; if (d < 0.1) break;
+        this.arcs.push([u, u + d]);
+        for (var s = u; s < u + d; s += 1 / 45) this.sp.push({ t: s, a: rr(-Math.PI * 0.95, -Math.PI * 0.05), v: rr(0.25, 0.7) });
+        u += d + rr(0.15, 0.7);
+      }
+    } else if (mode === 8) {
+      this.cars = []; for (var k = 0; k < 4; k++) this.cars.push({ t: 0.6 + k * 3.75 + rr(-0.4, 0.4), dir: r() < 0.5 ? 1 : -1, dur: rr(1.6, 3.4), warm: r() < 0.55, y: rr(0.5, 0.68) });
+    } else if (mode === 24) {
+      this.tw = []; for (var m = 0; m < 14; m++) this.tw.push({ x: rr(0.05, 0.95), y: rr(0.05, 0.9), k: 2 + (m % 4), ph: rr(0, 6.28) });
+    }
   }
   Engine.prototype.add = function (x, y, r, cr, cg, cb, a, dot) {
     if (a <= 0.003) return;
-    this.lights.push({ x: x, y: y, r: r, cr: cr, cg: cg, cb: cb, a: a > 1 ? 1 : a, dot: !!dot });
+    this.lights.push({ x: x, y: y, r: r, cr: cr | 0, cg: cg | 0, cb: cb | 0, a: a > 1 ? 1 : a, dot: !!dot });
   };
   Engine.prototype.setBase = function (r, g, b) { this.base[0] = clamp(r, 0, 255); this.base[1] = clamp(g, 0, 255); this.base[2] = clamp(b, 0, 255); };
-
-  /** Advance to time t (seconds) and fill base + lights. */
-  Engine.prototype.update = function (t) {
-    if (this.t0 < 0) { this.t0 = t; this.last = t; }
-    var dt = Math.min(0.1, Math.max(0.001, t - this.last));
-    this.last = t;
-    var tt = t - this.t0;
+  Engine.prototype.update = function (now) {
     this.lights.length = 0;
-    this['m' + this.mode](tt, dt, this.s);
+    this['m' + this.mode](mod(now, L));
   };
-
   var P = Engine.prototype;
 
   // 0 THUNDER
-  P.m0 = function (t, dt, s) {
-    if (s.next === undefined) { s.next = 0.8; s.pulses = []; s.x = 0.7; s.scale = 1; }
-    if (t >= s.next) {
-      s.pulses = []; var n = 2 + Math.floor(Math.random() * 3), at = t;
-      s.scale = Math.random() < 0.3 ? 0.4 : 1;
-      for (var i = 0; i < n; i++) {
-        s.pulses.push({ t: at, a: (i === 0 || i === n - 1 ? 0.7 : 0.45) + Math.random() * 0.3 });
-        at += 0.05 + Math.random() * 0.12;
+  P.m0 = function (t) {
+    var env = 0, tail = 0, x = 0.7, ax = 0;
+    for (var i = 0; i < this.strikes.length; i++) {
+      var s = this.strikes[i];
+      for (var k = 0; k < s.ps.length; k++) {
+        var age = t - s.t - s.ps[k][0]; if (age < 0) continue;
+        var e = s.ps[k][1] * Math.exp(-age * 16) * Math.min(1, age / 0.012 + 0.15) * s.sc;
+        if (e > env) { env = e; x = s.x; }
+        tail = Math.max(tail, s.ps[k][1] * 0.35 * s.sc * Math.exp(-age * 3.2));
       }
-      s.x = 0.15 + Math.random() * 0.7;
-      s.next = t + 2.2 + Math.random() * 6;
     }
-    var env = 0, tail = 0;
-    for (var k = 0; k < s.pulses.length; k++) {
-      var p = s.pulses[k], age = t - p.t;
-      if (age < 0) continue;
-      var e = p.a * Math.exp(-age * 16) * Math.min(1, age / 0.012 + 0.15);
-      if (e > env) env = e;
-      tail = Math.max(tail, p.a * 0.35 * Math.exp(-age * 3.2));
-    }
-    env *= s.scale; tail *= s.scale;
-    this.setBase(3 + env * 120 + tail * 30, 5 + env * 140 + tail * 40, 11 + env * 190 + tail * 70);
-    this.add(0.2, 0.85, 1.0, 25, 50, 120, 0.22 + 0.08 * noise(t * 0.6, 1));
-    this.add(s.x, 0.12, 0.9, 205, 225, 255, env * 1.0);
-    this.add(s.x, 0.3, 1.4, 120, 160, 255, env * 0.6 + tail * 0.5);
-    this.add(1 - s.x, 0.7, 0.8, 90, 120, 230, tail * 0.5);
+    this.setBase(40 + env * 180 + tail * 40, 58 + env * 160 + tail * 40, 120 + env * 125 + tail * 40);
+    this.add(0.2, 0.85, 1.0, 60, 100, 220, 0.4 + 0.1 * nz(t, 0.6, 1));
+    this.add(x, 0.12, 0.9, 205, 225, 255, env);
+    this.add(x, 0.3, 1.4, 120, 160, 255, env * 0.6 + tail * 0.5);
+    this.add(1 - x, 0.7, 0.8, 90, 120, 230, tail * 0.5);
   };
-
   // 1 CAMPFIRE
-  P.m1 = function (t, dt, s) {
-    var f1 = clamp(0.62 + 0.38 * noise(t * 8, 1) + 0.12 * (noise(t * 23, 2) - 0.5), 0.2, 1);
-    var f2 = clamp(0.6 + 0.4 * noise(t * 9 + 7, 3), 0.2, 1);
-    var f3 = clamp(0.6 + 0.4 * noise(t * 11 + 3, 4), 0.2, 1);
-    var f4 = clamp(0.55 + 0.45 * noise(t * 14 + 1, 5), 0.2, 1);
-    this.setBase(18, 5, 0);
-    this.add(0.5 + 0.1 * (noise(t * 1.8, 6) - 0.5), 1.05, 0.95, 255, 100, 15, 0.9 * f1);
-    this.add(0.25 + 0.1 * (noise(t * 2.2, 7) - 0.5), 1.0, 0.7, 255, 150, 30, 0.65 * f2);
-    this.add(0.78 + 0.1 * (noise(t * 2.0, 8) - 0.5), 1.0, 0.7, 255, 60, 0, 0.65 * f3);
-    this.add(0.5 + 0.06 * (noise(t * 3.1, 9) - 0.5), 0.82, 0.45, 255, 190, 70, 0.5 * f4);
-    this.add(0.5, 0.15, 0.9, 90, 26, 0, 0.35 * f1);
+  P.m1 = function (t) {
+    var f1 = clamp(0.62 + 0.38 * nz(t, 8, 1) + 0.12 * (nz(t, 23, 2) - 0.5), 0.2, 1), f2 = clamp(0.6 + 0.4 * nz(t, 9, 3), 0.2, 1),
+      f3 = clamp(0.6 + 0.4 * nz(t, 11, 4), 0.2, 1), f4 = clamp(0.55 + 0.45 * nz(t, 14, 5), 0.2, 1);
+    this.setBase(115, 36, 2);
+    this.add(0.5 + 0.1 * (nz(t, 1.8, 6) - 0.5), 1.05, 0.95, 255, 100, 15, 0.9 * f1);
+    this.add(0.25 + 0.1 * (nz(t, 2.2, 7) - 0.5), 1.0, 0.7, 255, 150, 30, 0.65 * f2);
+    this.add(0.78 + 0.1 * (nz(t, 2.0, 8) - 0.5), 1.0, 0.7, 255, 60, 0, 0.65 * f3);
+    this.add(0.5 + 0.06 * (nz(t, 3.1, 9) - 0.5), 0.82, 0.45, 255, 190, 70, 0.5 * f4);
+    this.add(0.5, 0.15, 0.9, 200, 70, 5, 0.5 * f1);
   };
-
-  // 2 TV SCREEN GLOW
+  // 2 TV
   var TVP = [[60, 200, 255], [0, 170, 190], [150, 215, 255], [30, 110, 200], [205, 240, 255], [10, 130, 150]];
-  P.m2 = function (t, dt, s) {
-    if (s.next === undefined) { s.next = 0; s.c = [60, 200, 255]; s.tc = s.c.slice(); s.i = 0.7; s.ti = 0.7; s.c2 = [0, 170, 190]; s.i2 = 0.4; s.x = 0.1; s.tx = 0.1; }
-    if (t >= s.next) {
-      s.tc = TVP[Math.floor(Math.random() * TVP.length)];
-      var q = Math.random();
-      s.ti = q < 0.14 ? 0.12 : (q < 0.3 ? 1 : 0.35 + Math.random() * 0.55);
-      s.tx = 0.02 + Math.random() * 0.2;
-      s.next = t + 0.1 + Math.random() * (Math.random() < 0.3 ? 1.5 : 0.5);
-      s.c2 = TVP[Math.floor(Math.random() * TVP.length)];
-    }
-    var k = 1 - Math.exp(-dt * 16), k2 = 1 - Math.exp(-dt * 4);
-    for (var i = 0; i < 3; i++) s.c[i] += (s.tc[i] - s.c[i]) * k;
-    s.i += (s.ti - s.i) * k; s.i2 += (s.ti * 0.7 - s.i2) * k2; s.x += (s.tx - s.x) * k2;
-    this.setBase(3 + s.i * 10, 6 + s.i * 22, 10 + s.i * 32);
-    this.add(s.x, 0.32, 1.1, s.c[0], s.c[1], s.c[2], 0.95 * s.i);
-    this.add(0.45, 1.0, 0.8, s.c2[0], s.c2[1], s.c2[2], 0.55 * s.i2);
+  P.m2 = function (t) {
+    var sc = this.scenes, i = sc.length - 1;
+    while (i > 0 && sc[i].t > t) i--;
+    var cur = sc[i], prev = sc[(i + sc.length - 1) % sc.length], e = t - cur.t, k = 1 - Math.exp(-e * 16), k2 = 1 - Math.exp(-e * 4);
+    var cc = TVP[cur.c], pc = TVP[prev.c], col = [pc[0] + (cc[0] - pc[0]) * k, pc[1] + (cc[1] - pc[1]) * k, pc[2] + (cc[2] - pc[2]) * k];
+    var ci = prev.i + (cur.i - prev.i) * k, ci2 = prev.i * 0.7 + (cur.i * 0.7 - prev.i * 0.7) * k2, cx = prev.x + (cur.x - prev.x) * k2;
+    var c2 = TVP[cur.c2];
+    this.setBase(15 + ci * 25, 62 + ci * 45, 105 + ci * 65);
+    this.add(cx, 0.32, 1.1, col[0], col[1], col[2], 0.95 * ci);
+    this.add(0.45, 1.0, 0.8, c2[0], c2[1], c2[2], 0.55 * ci2);
     this.add(0.9, 0.7, 0.6, 20, 80, 120, 0.2);
   };
-
-  // 3 EMERGENCY / SIREN
-  function sirenEnv(p) {
-    var best = 0;
-    for (var k = 0; k < 3; k++) {
-      var a = p - k * 0.1;
-      if (a >= 0) { var e = Math.exp(-a * 22); if (e > best) best = e; }
-    }
-    return best;
-  }
+  // 3 SIREN
+  function sirenEnv(p) { var b = 0; for (var k = 0; k < 3; k++) { var a = p - k * 0.1; if (a >= 0) { var e = Math.exp(-a * 22); if (e > b) b = e; } } return b; }
   P.m3 = function (t) {
     var c = t % 1.0, red = c < 0.5 ? sirenEnv(c) : 0, blue = c >= 0.5 ? sirenEnv(c - 0.5) : 0;
-    this.setBase(5 + red * 60, 0, 8 + blue * 70);
+    this.setBase(75 + red * 110, 0, 95 + blue * 110);
     this.add(0.0, 0.4, 1.0, 255, 20, 20, red);
     this.add(0.2, 0.85, 0.7, 255, 40, 30, red * 0.55);
     this.add(1.0, 0.4, 1.0, 30, 60, 255, blue);
     this.add(0.8, 0.85, 0.7, 40, 90, 255, blue * 0.55);
-    this.add(0.5, 0.5, 1.0, 60, 0, 90, 0.2);
+    this.add(0.5, 0.5, 1.0, 120, 0, 160, 0.3);
   };
-
   // 4 GOLDEN HOUR
   P.m4 = function (t) {
-    var br = 0.93 + 0.07 * noise(t * 0.4, 1);
+    var br = 0.93 + 0.07 * nz(t, 0.4, 1);
     this.setBase(150, 70, 14);
-    this.add(0.9 + 0.03 * Math.sin(t * 0.3), 0.1, 0.9, 255, 190, 90, 0.8 * br);
-    this.add(0.78 + 0.04 * Math.sin(t * 0.21), 0.0, 0.6, 255, 228, 150, 0.6 * br);
-    this.add(0.2 + 0.05 * Math.sin(t * 0.17), 0.95, 0.8, 255, 120, 30, 0.55);
-    this.add(0.5 + 0.3 * Math.sin(t * 0.2), 0.5 + 0.2 * Math.cos(t * 0.17), 0.5, 255, 210, 130, 0.22);
+    this.add(0.9 + 0.03 * S(t, 1), 0.1, 0.9, 255, 190, 90, 0.8 * br);
+    this.add(0.78 + 0.04 * S(t, 1, 2), 0.0, 0.6, 255, 228, 150, 0.6 * br);
+    this.add(0.2 + 0.05 * S(t, 1, 4), 0.95, 0.8, 255, 120, 30, 0.55);
+    this.add(0.5 + 0.3 * S(t, 1), 0.5 + 0.2 * C(t, 1, 1), 0.5, 255, 210, 130, 0.22);
   };
-
-  // 5 NEON CYBERPUNK
+  // 5 NEON
   P.m5 = function (t) {
-    this.setBase(8, 0, 18);
-    this.add(0.5 + 0.4 * Math.sin(t * 0.35), 0.3 + 0.25 * Math.sin(t * 0.5 + 1), 0.6, 255, 20, 140, 0.9);
-    this.add(0.5 + 0.4 * Math.cos(t * 0.3 + 2), 0.6 + 0.3 * Math.sin(t * 0.4), 0.6, 0, 210, 255, 0.85);
-    this.add(0.5 + 0.35 * Math.sin(t * 0.22 + 4), 0.5 + 0.4 * Math.cos(t * 0.27), 0.65, 130, 40, 255, 0.65);
-    var gate = noise(t * 1.3, 5) > 0.7, flick = gate && noise(t * 30, 4) > 0.5 ? 0.15 : 1;
+    this.setBase(70, 8, 105);
+    this.add(0.5 + 0.4 * S(t, 2), 0.3 + 0.25 * S(t, 3, 1), 0.6, 255, 20, 140, 0.9);
+    this.add(0.5 + 0.4 * C(t, 2, 2), 0.6 + 0.3 * S(t, 3), 0.6, 0, 210, 255, 0.85);
+    this.add(0.5 + 0.35 * S(t, 1, 4), 0.5 + 0.4 * C(t, 2), 0.65, 130, 40, 255, 0.65);
+    var flick = (nz(t, 1.3, 5) > 0.7 && nz(t, 30, 4) > 0.5) ? 0.15 : 1;
     this.add(0.92, 0.22, 0.45, 255, 60, 200, 0.8 * flick);
-    this.add(0.08, 0.72 + 0.05 * Math.sin(t * 0.7), 0.45, 0, 255, 230, 0.6 + 0.1 * noise(t * 4, 6));
-    this.add(0.5, 0.95, 0.5, 255, 40, 120, 0.3 + 0.2 * Math.sin(t * 0.9));
+    this.add(0.08, 0.72 + 0.05 * S(t, 3), 0.45, 0, 255, 230, 0.6 + 0.1 * nz(t, 4, 6));
+    this.add(0.5, 0.95, 0.5, 255, 40, 120, 0.3 + 0.2 * S(t, 4));
   };
-
   // 6 BIOLUMINESCENCE
   var BIO = [[0, 255, 220], [0, 170, 255], [40, 255, 180], [0, 120, 200], [90, 255, 255]];
-  P.m6 = function (t, dt, s) {
-    if (s.next === undefined) { s.next = 0.3; s.sp = []; }
-    if (t >= s.next) {
-      s.sp.push({ x: rnd(0.1, 0.9), y: rnd(0.3, 0.95), t: t, life: rnd(2.2, 3.6), c: BIO[Math.floor(Math.random() * BIO.length)] });
-      if (s.sp.length > 8) s.sp.shift();
-      s.next = t + rnd(0.5, 1.8);
-    }
-    this.setBase(0, 22, 34);
-    this.add(0.5, -0.1, 1.2, 20, 110, 140, 0.5 + 0.15 * Math.sin(t * 0.5));
+  P.m6 = function (t) {
+    this.setBase(0, 85, 110);
+    this.add(0.5, -0.1, 1.2, 20, 110, 140, 0.5 + 0.15 * S(t, 2));
     for (var i = 0; i < 5; i++) {
-      var c = BIO[i], q = Math.sin(t * 0.6 + i * 2);
-      this.add(0.5 + 0.45 * Math.sin(t * (0.13 + 0.05 * i) + i * 1.7), 0.5 + 0.45 * Math.cos(t * (0.11 + 0.04 * i) + i * 2.3),
-        0.4 + 0.12 * Math.sin(t * 0.4 + i), c[0], c[1], c[2], 0.22 + 0.2 * q * q);
+      var c = BIO[i], q = S(t, 4 + (i % 3), i * 2);
+      this.add(0.5 + 0.45 * S(t, 1 + (i % 2), i * 1.7), 0.5 + 0.45 * C(t, 1 + ((i + 1) % 2), i * 2.3), 0.4 + 0.12 * S(t, 2, i), c[0], c[1], c[2], 0.22 + 0.2 * q * q);
     }
-    for (var j = 0; j < s.sp.length; j++) {
-      var p = s.sp[j], u = (t - p.t) / p.life;
-      if (u < 0 || u > 1) continue;
-      this.add(p.x, p.y - 0.06 * (t - p.t), 0.2 + 0.15 * u, p.c[0], p.c[1], p.c[2], 0.8 * Math.sin(Math.PI * u));
+    for (var j = 0; j < this.pl.length; j++) {
+      var p = this.pl[j], age = mod(t - p.t, L), u = age / p.life; if (u > 1) continue;
+      var c2 = BIO[p.c];
+      this.add(p.x, p.y - 0.06 * age, 0.2 + 0.15 * u, c2[0], c2[1], c2[2], 0.8 * Math.sin(Math.PI * u));
     }
   };
-
   // 7 WELDING
-  P.m7 = function (t, dt, s) {
-    if (s.on === undefined) { s.on = false; s.next = 0.5; s.sparks = []; s.glow = 0; s.acc = 0; }
-    if (t >= s.next) {
-      s.on = !s.on;
-      s.next = t + (s.on ? rnd(0.3, 1.5) : rnd(0.15, 0.7));
+  P.m7 = function (t) {
+    var on = false, G = 0, i, a = this.arcs;
+    for (i = 0; i < a.length; i++) {
+      if (t >= a[i][0] && t < a[i][1]) { on = true; break; }
+      if (t >= a[i][1]) G = Math.max(G, Math.exp(-(t - a[i][1]) * 10));
     }
     var I = 0;
-    if (s.on) {
-      I = 0.55 + 0.45 * noise(t * 60, 6);
-      if (Math.random() < 0.12) I = 1;
-      s.glow = I;
-      s.acc += dt * 45;
-      while (s.acc >= 1 && s.sparks.length < 30) {
-        s.acc -= 1;
-        var ang = rnd(-Math.PI * 0.95, -Math.PI * 0.05), sp = rnd(0.25, 0.7);
-        s.sparks.push({ x: 0.5, y: 0.62, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, a: 0 });
-      }
-    } else {
-      s.glow *= Math.exp(-dt * 10);
-      s.acc = 0;
-    }
-    for (var i = s.sparks.length - 1; i >= 0; i--) {
-      var p = s.sparks[i];
-      p.a += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 1.1 * dt;
-      if (p.a > 0.7 || p.y > 1.05) s.sparks.splice(i, 1);
-    }
-    var G = s.on ? I : s.glow;
-    this.setBase(6 + G * 40, 8 + G * 55, 14 + G * 110);
-    var cx = 0.5 + 0.03 * (noise(t * 9, 7) - 0.5);
+    if (on) { I = 0.55 + 0.45 * nz(t, 60, 6); if (hash(Math.floor(t * 60) * 17) < 0.12) I = 1; G = I; }
+    this.setBase(38 + G * 110, 55 + G * 120, 112 + G * 125);
+    var cx = 0.5 + 0.03 * (nz(t, 9, 7) - 0.5);
     this.add(cx, 0.6, 0.5 + 0.5 * G, 190, 215, 255, G);
     this.add(cx, 0.62, 0.22, 255, 255, 255, G * G);
     this.add(0.5, 0.5, 0.9, 70, 120, 255, 0.45 * G);
-    for (var k = 0; k < s.sparks.length; k++) {
-      var q = s.sparks[k];
-      this.add(q.x, q.y, 0.007, 255, 200, 120, 1 - q.a / 0.7, true);
+    var n = 0, sp = this.sp;
+    for (i = 0; i < sp.length && n < 26; i++) {
+      var age = mod(t - sp[i].t, L); if (age > 0.7) continue;
+      n++;
+      this.add(0.5 + Math.cos(sp[i].a) * sp[i].v * age, 0.62 + Math.sin(sp[i].a) * sp[i].v * age + 0.55 * age * age, 0.007, 255, 200, 120, 1 - age / 0.7, true);
     }
   };
-
-  // 8 PASSING HEADLIGHTS
-  P.m8 = function (t, dt, s) {
-    if (s.next === undefined) { s.next = 0.6; s.cars = []; }
-    if (t >= s.next) {
-      s.cars.push({ t: t, dir: Math.random() < 0.5 ? 1 : -1, dur: rnd(1.6, 3.4), warm: Math.random() < 0.55, y: rnd(0.5, 0.68) });
-      s.next = t + rnd(3, 7);
-    }
-    var glow = 0, gc = [0, 0, 0];
-    this.setBase(5, 7, 13);
+  // 8 HEADLIGHTS
+  P.m8 = function (t) {
+    var gl = 0;
     this.add(0.08, 0.05, 0.6, 255, 190, 90, 0.25);
     this.add(0.9, 0.1, 0.5, 200, 230, 255, 0.18);
-    for (var i = s.cars.length - 1; i >= 0; i--) {
-      var c = s.cars[i], u = (t - c.t) / c.dur;
-      if (u > 1) { s.cars.splice(i, 1); continue; }
-      var bell = Math.pow(Math.sin(Math.PI * u), 1.5);
-      var x = c.dir > 0 ? -0.4 + 1.8 * u : 1.4 - 1.8 * u;
-      var col = c.warm ? [255, 215, 140] : [190, 220, 255];
+    for (var i = 0; i < this.cars.length; i++) {
+      var c = this.cars[i], age = mod(t - c.t, L), u = age / c.dur; if (u > 1) continue;
+      var bell = Math.pow(Math.sin(Math.PI * u), 1.5), x = c.dir > 0 ? -0.4 + 1.8 * u : 1.4 - 1.8 * u, col = c.warm ? [255, 215, 140] : [190, 220, 255];
       this.add(x, c.y, 0.8, col[0], col[1], col[2], 0.95 * bell);
       this.add(x - c.dir * 0.12, c.y + 0.02, 0.35, 255, 255, 255, 0.55 * bell);
       this.add(x, 0.88, 0.6, col[0], col[1], col[2], 0.4 * bell);
-      glow = Math.max(glow, bell);
+      gl = Math.max(gl, bell);
     }
-    this.setBase(5 + glow * 30, 7 + glow * 28, 13 + glow * 22);
+    this.setBase(68 + gl * 170, 76 + gl * 160, 112 + gl * 130);
   };
-
-  // 9 CLUB / PARTY STROBE
-  var CLUB = [[0, 255, 110], [150, 60, 255], [255, 40, 200], [40, 120, 255], [255, 230, 60]];
+  // 9 TACTICAL RED
   P.m9 = function (t) {
-    var bp = t % 0.5, beat = Math.floor(t / 0.5), env = Math.exp(-bp * 6);
-    var cyc = t % 8, strobe = cyc > 6.8 && ((t * 12) % 1) < 0.3;
-    this.setBase(6, 0, 10);
-    for (var i = 0; i < 5; i++) {
-      var c = CLUB[(i + beat) % 5];
-      this.add(0.5 + 0.5 * Math.sin(t * (0.9 + 0.3 * i) + i * 1.3), 0.5 + 0.45 * Math.cos(t * (0.7 + 0.2 * i) + i * 0.9),
-        0.5, c[0], c[1], c[2], 0.5 + 0.4 * env);
-    }
-    var g = CLUB[beat % 5];
-    this.add(0.5, 0.5, 1.2, g[0], g[1], g[2], 0.3 * env);
-    if (strobe) this.add(0.5, 0.5, 2.0, 255, 255, 255, 1);
-  };
-
-  // 10 TACTICAL RED
-  P.m10 = function (t) {
-    var p = 0.5 + 0.5 * Math.sin(t * 2.6);
-    var fl = noise(t * 40, 8) > 0.92 ? 0.5 : 1;
-    this.setBase(28 + 20 * p, 0, 0);
+    var p = 0.5 + 0.5 * S(t, 6), fl = nz(t, 40, 8) > 0.92 ? 0.5 : 1;
+    this.setBase(112 + 50 * p, 0, 0);
     this.add(0.5, 0.0, 1.0, 255, 15, 10, (0.35 + 0.65 * p) * fl);
     this.add(0.05, 0.55, 0.7, 255, 30, 20, (0.3 + 0.3 * p) * fl);
     this.add(0.95, 0.55, 0.7, 255, 30, 20, (0.3 + 0.3 * p) * fl);
-    this.add(0.5 + 0.55 * Math.sin(t * 2.6), 0.55 + 0.1 * Math.sin(t * 1.3), 0.5, 255, 60, 40, 0.55);
+    this.add(0.5 + 0.55 * S(t, 6), 0.55 + 0.1 * S(t, 3), 0.5, 255, 60, 40, 0.55);
   };
-
-  // 11 AURORA
+  // 10 AURORA
+  P.m10 = function (t) {
+    this.setBase(6, 60, 80);
+    this.add(0.2 + 0.3 * S(t, 1), 0.15 + 0.1 * S(t, 2), 0.7, 70, 255, 150, 0.6 + 0.25 * S(t, 2));
+    this.add(0.7 + 0.25 * S(t, 1, 2), 0.2 + 0.1 * S(t, 2, 1), 0.7, 40, 230, 190, 0.5);
+    this.add(0.5 + 0.3 * S(t, 1, 4), 0.05, 0.65, 150, 80, 230, 0.4 + 0.2 * S(t, 2, 1));
+    this.add(0.4 + 0.2 * S(t, 1), 0.38 + 0.08 * S(t, 2), 0.5, 120, 255, 170, 0.3 * (0.5 + 0.5 * S(t, 3)));
+    this.add(0.5, 1.0, 0.8, 30, 90, 190, 0.5);
+  };
+  // 11 ALIEN
   P.m11 = function (t) {
-    this.setBase(2, 8, 16);
-    this.add(0.2 + 0.3 * Math.sin(t * 0.12), 0.15 + 0.1 * Math.sin(t * 0.2), 0.7, 70, 255, 150, 0.6 + 0.25 * Math.sin(t * 0.35));
-    this.add(0.7 + 0.25 * Math.sin(t * 0.09 + 2), 0.2 + 0.1 * Math.sin(t * 0.17 + 1), 0.7, 40, 230, 190, 0.5);
-    this.add(0.5 + 0.3 * Math.sin(t * 0.15 + 4), 0.05, 0.65, 150, 80, 230, 0.4 + 0.2 * Math.sin(t * 0.3 + 1));
-    this.add(0.4 + 0.2 * Math.sin(t * 0.1), 0.38 + 0.08 * Math.sin(t * 0.23), 0.5, 120, 255, 170, 0.3 * (0.5 + 0.5 * Math.sin(t * 0.5)));
-    this.add(0.5, 1.0, 0.8, 10, 30, 70, 0.4);
+    var g = 0.55 + 0.45 * nz(t, 1.7, 10), m = nz(t, 8, 12) > 0.88 ? 0.2 : 1;
+    this.setBase(22, 100, 16);
+    this.add(0.5 + 0.1 * S(t, 1), 0.35, 0.8, 130, 255, 40, 0.75 * g * m);
+    this.add(0.2, 0.8, 0.6, 0, 255, 120, 0.45 * (0.5 + 0.5 * S(t, 2, 1)) * m);
+    this.add(0.85, 0.6, 0.55, 190, 255, 60, 0.4 * nz(t, 1.1, 11) * m);
+    this.add(0.5, ((t * 4 / L) % 1) * 1.3 - 0.15, 0.4, 160, 255, 120, 0.45 * m);
   };
-
-  // 12 FIREWORKS
-  var FW = [[255, 200, 60], [255, 60, 60], [80, 140, 255], [80, 255, 120], [255, 90, 220], [255, 255, 255]];
-  P.m12 = function (t, dt, s) {
-    if (s.next === undefined) { s.next = 0.3; s.b = []; }
-    if (t >= s.next) {
-      var ba = [];
-      for (var i = 0; i < 10; i++) ba.push(rnd(0, Math.PI * 2));
-      s.b.push({ t: t, x: rnd(0.15, 0.85), y: rnd(0.12, 0.5), c: FW[Math.floor(Math.random() * FW.length)], ang: ba });
-      if (s.b.length > 4) s.b.shift();
-      s.next = t + rnd(0.4, 1.6);
-    }
-    var flashMax = 0, fc = [0, 0, 0];
-    this.setBase(4, 4, 10);
-    for (var j = 0; j < s.b.length; j++) {
-      var b = s.b[j], age = t - b.t;
-      if (age > 2.2) continue;
-      var f = age < 0.05 ? age / 0.05 : Math.exp(-(age - 0.05) * 3.2);
-      var r = 0.3 + 0.5 * (1 - Math.exp(-age * 4));
-      this.add(b.x, b.y, r, b.c[0], b.c[1], b.c[2], f);
-      this.add(b.x, b.y, 0.15, 255, 255, 255, f * 0.7);
-      if (f > flashMax) { flashMax = f; fc = b.c; }
-      var out = (1 - Math.exp(-age * 2.5)) * 0.35;
-      for (var k = 0; k < b.ang.length; k++) {
-        var a = b.ang[k], tw = 0.6 + 0.4 * Math.sin(age * 30 + k * 2);
-        this.add(b.x + Math.cos(a) * out, b.y + Math.sin(a) * out + 0.06 * age * age, 0.008, b.c[0], b.c[1], b.c[2], Math.max(0, 1 - age / 1.8) * tw, true);
-      }
-    }
-    this.setBase(4 + fc[0] * 0.2 * flashMax, 4 + fc[1] * 0.2 * flashMax, 10 + fc[2] * 0.2 * flashMax);
+  // 12 SOFT DAYLIGHT KEY
+  P.m12 = function (t) {
+    var br = 0.96 + 0.04 * nz(t, 0.3, 1);
+    this.setBase(228 * br, 222 * br, 212 * br);
+    this.add(0.5, 0.12, 1.1, 255, 252, 244, 0.8 * br);
+    this.add(0.5, 0.85, 0.9, 255, 246, 232, 0.4);
   };
-
-  // 13 SCI-FI ALIEN GLOW
+  // 13 WARM TUNGSTEN
   P.m13 = function (t) {
-    var g = 0.55 + 0.45 * noise(t * 1.7, 10);
-    var m = noise(t * 8, 12) > 0.88 ? 0.2 : 1;
-    this.setBase(0, 10, 3);
-    this.add(0.5 + 0.1 * Math.sin(t * 0.3), 0.35, 0.8, 130, 255, 40, 0.75 * g * m);
-    this.add(0.2, 0.8, 0.6, 0, 255, 120, 0.45 * (0.5 + 0.5 * Math.sin(t * 0.7 + 1)) * m);
-    this.add(0.85, 0.6, 0.55, 190, 255, 60, 0.4 * noise(t * 1.1, 11) * m);
-    this.add(0.5, ((t * 0.25) % 1.3) - 0.15, 0.4, 160, 255, 120, 0.45 * m);
+    var f = 0.97 + 0.03 * nz(t, 6, 2);
+    this.setBase(225 * f, 140 * f, 70 * f);
+    this.add(0.5, 0.3, 1.1, 255, 190, 115, 0.8 * f);
+    this.add(0.5, 0.9, 0.9, 255, 160, 80, 0.4);
   };
-
-  // 14 MOONLIT FOG
+  // 14 WINDOW LIGHT
   P.m14 = function (t) {
-    this.setBase(14, 20, 30);
-    this.add(0.8, 0.05, 0.8, 190, 210, 240, 0.5 + 0.05 * Math.sin(t * 0.4));
-    for (var i = 0; i < 4; i++) {
-      this.add(0.5 + 0.5 * Math.sin(t * (0.05 + 0.02 * i) + i * 2), 0.45 + 0.4 * Math.cos(t * (0.04 + 0.015 * i) + i * 1.3),
-        0.55, 120, 140, 170, 0.25 + 0.12 * Math.sin(t * 0.2 + i));
+    var cl = 0.82 + 0.18 * nz(t, 0.25, 3);
+    this.setBase(125, 140, 165);
+    this.add(0.0, 0.4, 1.3, 255, 252, 246, cl);
+    this.add(0.08, 0.15, 0.9, 255, 255, 255, 0.7 * cl);
+    this.add(0.05, 0.85, 0.8, 235, 245, 255, 0.5 * cl);
+    this.add(0.95, 0.5, 0.7, 150, 170, 205, 0.4);
+  };
+  // 15 OVERCAST SOFTBOX
+  P.m15 = function (t) {
+    var br = 0.97 + 0.03 * S(t, 1);
+    this.setBase(190 * br, 205 * br, 228 * br);
+    this.add(0.5, 0.0, 1.3, 242, 248, 255, 0.85 * br);
+    this.add(0.5, 0.95, 0.8, 215, 230, 255, 0.35);
+  };
+  // 16 BEAUTY GLOW
+  P.m16 = function (t) {
+    var br = 0.97 + 0.03 * S(t, 1);
+    this.setBase(232 * br, 178 * br, 184 * br);
+    this.add(0.5, 0.35, 1.1, 255, 232, 226, 0.75 * br);
+    this.add(0.5, 1.0, 0.9, 255, 160, 185, 0.5);
+    this.add(0.0, 0.0, 0.7, 255, 205, 205, 0.3);
+  };
+  // 17 TEAL & ORANGE
+  P.m17 = function (t) {
+    this.setBase(105, 95, 100);
+    this.add(0.05 + 0.08 * S(t, 1), 0.2 + 0.1 * S(t, 1, 1), 1.0, 0, 175, 195, 0.95);
+    this.add(0.0, 0.8, 0.8, 20, 140, 175, 0.6);
+    this.add(0.95 + 0.05 * S(t, 1, 2), 0.8 + 0.08 * S(t, 1, 3), 1.0, 255, 125, 35, 0.95);
+    this.add(1.0, 0.2, 0.8, 255, 150, 60, 0.6);
+  };
+  // 18 DUAL RIM
+  P.m18 = function (t) {
+    var p = 0.9 + 0.1 * S(t, 2);
+    this.setBase(105, 95, 125);
+    this.add(0.0, 0.5, 1.1, 40, 110, 255, p);
+    this.add(0.0, 0.1, 0.7, 70, 150, 255, 0.6);
+    this.add(1.0, 0.5, 1.1, 255, 150, 30, 1.8 - p);
+    this.add(1.0, 0.9, 0.7, 255, 175, 60, 0.6);
+  };
+  // 19 CANDLELIGHT
+  P.m19 = function (t) {
+    var f = clamp(0.85 + 0.15 * nz(t, 7, 4) + 0.06 * (nz(t, 17, 5) - 0.5), 0.6, 1), f2 = clamp(0.88 + 0.12 * nz(t, 9, 6), 0.6, 1);
+    this.setBase(165 * f, 82 * f, 18 * f);
+    this.add(0.5 + 0.04 * (nz(t, 1.5, 7) - 0.5), 0.55, 1.1, 255, 175, 75, 0.8 * f);
+    this.add(0.5, 0.95, 0.9, 255, 120, 30, 0.55 * f2);
+  };
+  // 20 BLUE HOUR
+  P.m20 = function (t) {
+    this.setBase(55, 80, 155);
+    this.add(0.5, 0.0, 1.2, 70, 110, 215, 0.9);
+    this.add(0.5 + 0.1 * S(t, 1), 1.0, 1.1, 255, 140, 80, 0.9 + 0.05 * S(t, 2));
+    this.add(0.15, 0.8, 0.7, 255, 110, 110, 0.4);
+  };
+  // 21 SLOW COLOUR CYCLE
+  function hsv(h, sat, v) {
+    h = mod(h, 360) / 60; var i = Math.floor(h), f = h - i, p = v * (1 - sat), q = v * (1 - sat * f), u = v * (1 - sat * (1 - f)), r, g, b;
+    switch (i) { case 0: r = v; g = u; b = p; break; case 1: r = q; g = v; b = p; break; case 2: r = p; g = v; b = u; break;
+      case 3: r = p; g = q; b = v; break; case 4: r = u; g = p; b = v; break; default: r = v; g = p; b = q; }
+    return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)];
+  }
+  P.m21 = function (t) {
+    var h = t / L * 360, a = hsv(h, 0.75, 0.82), b = hsv(h + 120, 0.8, 1), c = hsv(h + 240, 0.8, 1);
+    this.setBase(a[0], a[1], a[2]);
+    this.add(0.5 + 0.4 * S(t, 1), 0.3, 0.9, b[0], b[1], b[2], 0.6);
+    this.add(0.5 + 0.4 * C(t, 1), 0.75, 0.9, c[0], c[1], c[2], 0.6);
+  };
+  // 22 MOONLIGHT
+  P.m22 = function (t) {
+    var br = 0.95 + 0.05 * S(t, 1);
+    this.setBase(62, 82, 135);
+    this.add(0.78, 0.0, 0.9, 170, 200, 255, 0.6 * br);
+    this.add(0.2, 0.9, 0.9, 70, 100, 190, 0.45);
+    this.add(0.5, 0.5, 0.9, 120, 150, 215, 0.2);
+  };
+  // 23 CONCERT WASH
+  P.m23 = function (t) {
+    var beat = 0.9 + 0.1 * S(t, 15);
+    this.setBase(80, 20, 110);
+    this.add(0.5 + 0.4 * S(t, 2), 0.3 + 0.2 * S(t, 3, 1), 0.7, 255, 40, 170, 0.9 * beat);
+    this.add(0.5 + 0.4 * C(t, 1, 1), 0.6 + 0.25 * S(t, 2), 0.7, 50, 90, 255, 0.9 * beat);
+    this.add(0.5 + 0.35 * S(t, 1, 3), 0.5 + 0.35 * C(t, 3), 0.7, 150, 60, 255, 0.8);
+    this.add(0.5 + 0.45 * C(t, 3, 2), 0.85, 0.5, 255, 150, 60, 0.45 * beat);
+  };
+  // 24 FESTIVAL DIYA GLOW
+  P.m24 = function (t) {
+    this.setBase(115, 48, 6);
+    for (var i = 0; i < 5; i++) {
+      var f = clamp(0.8 + 0.2 * nz(t, 7 + i, i + 1), 0.5, 1);
+      this.add(0.1 + i * 0.2, 0.97, 0.5, 255, 150, 30, 0.6 * f);
+    }
+    this.add(0.5, 0.45, 1.0, 255, 120, 25, 0.35);
+    this.add(0.5, 0.05, 0.9, 190, 70, 10, 0.4);
+    for (var k = 0; k < this.tw.length; k++) {
+      var w = this.tw[k], tw = Math.max(0, S(t, w.k, w.ph));
+      this.add(w.x, w.y, 0.012, 255, 225, 150, Math.pow(tw, 6) * 0.9, true);
     }
   };
+  // 25 RAINY WINDOW
+  P.m25 = function (t) {
+    this.setBase(70, 88, 115);
+    this.add(0.5, 0.0, 1.2, 120, 150, 200, 0.6);
+    var xs = [0.15, 0.35, 0.55, 0.72, 0.9];
+    for (var i = 0; i < 5; i++) this.add(xs[i], mod(t / L * (1 + (i % 3)) + i * 0.21, 1) * 1.3 - 0.15, 0.3, 150, 185, 230, 0.35);
+    this.add(0.25, 0.3, 0.5, 255, 190, 110, 0.35 + 0.1 * S(t, 3));
+    this.add(0.7, 0.2, 0.45, 255, 150, 90, 0.3 + 0.1 * S(t, 2, 1));
+    this.add(0.5, 0.65, 0.5, 120, 200, 255, 0.3 + 0.1 * S(t, 4, 2));
+  };
+  // 26 SUNRISE DAWN
+  P.m26 = function (t) {
+    var br = 0.92 + 0.08 * S(t, 1);
+    this.setBase(105 * br, 52 * br, 78 * br);
+    this.add(0.5, 1.0, 1.1, 255, 150, 60, 0.7 * br);
+    this.add(0.5, 0.6, 0.9, 255, 90, 130, 0.5 * br);
+    this.add(0.5, 0.0, 1.1, 70, 100, 195, 0.7);
+  };
+  // 27 NIGHT DRIVE
+  P.m27 = function (t) {
+    var u = (t % 3) / 3, bell = Math.pow(Math.sin(Math.PI * u), 1.2);
+    this.add(1.3 - 1.6 * u, 0.2, 0.55, 255, 140, 30, 0.7 * bell);
+    this.add(1.3 - 1.6 * u, 0.5, 0.8, 255, 130, 40, 0.3 * bell);
+    var v = (t % 5) / 5, b2 = Math.pow(Math.sin(Math.PI * v), 1.5);
+    this.add(-0.3 + 1.6 * v, 0.55, 0.7, 170, 205, 255, 0.55 * b2);
+    this.add(0.5, 1.0, 0.9, 40, 120, 200, 0.45);
+    this.setBase(48 + 40 * bell + 15 * b2, 60 + 25 * bell + 25 * b2, 105 + 5 * bell + 20 * b2);
+  };
+  // 28 POOL CAUSTICS
+  P.m28 = function (t) {
+    this.setBase(0, 120, 150);
+    this.add(0.5, 0.0, 1.2, 150, 255, 255, 0.5);
+    var cols = [[120, 255, 255], [60, 220, 255], [0, 200, 230]];
+    for (var i = 0; i < 8; i++) {
+      var c = cols[i % 3], q = S(t, 5 + (i % 4), i * 1.3);
+      this.add(0.5 + 0.45 * S(t, 3 + (i % 3), i * 1.1), 0.5 + 0.45 * C(t, 4 + (i % 2), i * 0.9), 0.3, c[0], c[1], c[2], 0.3 + 0.25 * q * q);
+    }
+  };
+  // 29 MAGENTA SUNSET
+  P.m29 = function (t) {
+    this.setBase(150, 40, 110);
+    this.add(0.5, 0.0, 1.1, 110, 60, 190, 0.8);
+    this.add(0.5, 0.55, 1.0, 255, 60, 150, 0.8);
+    this.add(0.5, 1.0, 1.2, 255, 140, 50, 0.9);
+    this.add(0.5 + 0.1 * S(t, 1), 0.82, 0.3, 255, 200, 120, 0.8);
+  };
 
-  /** Draw the current frame onto a 2D canvas context. */
+  var RS = 1.25, GAIN = 0.75, sprites = {}, spriteN = 0;
+  function sprite(cr, cg, cb) {
+    var key = ((cr >> 3) << 10) | ((cg >> 3) << 5) | (cb >> 3), sp = sprites[key];
+    if (sp) return sp;
+    if (spriteN > 300) { sprites = {}; spriteN = 0; }
+    sp = document.createElement('canvas'); sp.width = sp.height = 64;
+    var g = sp.getContext('2d'), c = ((cr >> 3) << 3) + ',' + ((cg >> 3) << 3) + ',' + ((cb >> 3) << 3), gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    gr.addColorStop(0, 'rgba(' + c + ',1)'); gr.addColorStop(0.4, 'rgba(' + c + ',0.8)'); gr.addColorStop(0.75, 'rgba(' + c + ',0.35)'); gr.addColorStop(1, 'rgba(' + c + ',0)');
+    g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+    sprites[key] = sp; spriteN++;
+    return sp;
+  }
   function draw(ctx, w, h, eng) {
     var b = eng.base;
-    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
     ctx.fillStyle = 'rgb(' + Math.round(b[0]) + ',' + Math.round(b[1]) + ',' + Math.round(b[2]) + ')';
     ctx.fillRect(0, 0, w, h);
     ctx.globalCompositeOperation = 'lighter';
     var sc = Math.sqrt(w * h);
     for (var i = 0; i < eng.lights.length; i++) {
-      var l = eng.lights[i], x = l.x * w, y = l.y * h, c = l.cr + ',' + l.cg + ',' + l.cb;
+      var l = eng.lights[i], x = l.x * w, y = l.y * h;
       if (l.dot) {
-        ctx.fillStyle = 'rgba(' + c + ',' + l.a.toFixed(3) + ')';
-        ctx.beginPath(); ctx.arc(x, y, Math.max(1.5, l.r * sc), 0, 6.2832); ctx.fill();
+        ctx.globalAlpha = l.a; ctx.fillStyle = 'rgb(' + l.cr + ',' + l.cg + ',' + l.cb + ')';
+        var d = Math.max(0.8, l.r * sc); ctx.fillRect(x - d, y - d, d * 2, d * 2);
       } else {
-        var r = l.r * sc, g = ctx.createRadialGradient(x, y, 0, x, y, r);
-        g.addColorStop(0, 'rgba(' + c + ',' + l.a.toFixed(3) + ')');
-        g.addColorStop(0.35, 'rgba(' + c + ',' + (l.a * 0.5).toFixed(3) + ')');
-        g.addColorStop(0.7, 'rgba(' + c + ',' + (l.a * 0.15).toFixed(3) + ')');
-        g.addColorStop(1, 'rgba(' + c + ',0)');
-        ctx.fillStyle = g;
-        ctx.fillRect(x - r, y - r, r * 2, r * 2);
+        var r = l.r * sc * RS; ctx.globalAlpha = l.a * GAIN;
+        ctx.drawImage(sprite(l.cr, l.cg, l.cb), x - r, y - r, r * 2, r * 2);
       }
     }
-    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
   }
-
-  return { NAMES: NAMES, DESCS: DESCS, Engine: Engine, draw: draw };
+  return { NAMES: NAMES, DESCS: DESCS, Engine: Engine, draw: draw, LOOP: L };
 })();
 
 (function () {
@@ -651,14 +734,17 @@ var IrisLighting = (function () {
     }
   }
   function size() {
-    // soft light needs little resolution: draw at half size and let the browser scale it up
-    cv.width = Math.max(160, Math.round(window.innerWidth / 2)); cv.height = Math.max(160, Math.round(window.innerHeight / 2));
+    // soft light needs very little resolution: draw at 240p and let the browser scale it up (light on the GPU and battery)
+    cv.height = 240; cv.width = Math.max(48, Math.round(240 * window.innerWidth / Math.max(1, window.innerHeight)));
   }
+  var lastDraw = 0;
   function loop(ts) {
     if (!eng) return;
-    eng.update(ts / 1000);
-    IrisLighting.draw(ctx, cv.width, cv.height, eng);
     raf = requestAnimationFrame(loop);
+    if (ts - lastDraw < 41) return;   // 24 frames per second is plenty for soft light
+    lastDraw = ts;
+    eng.update(ts / 1000);            // the effect repeats every 15 seconds
+    IrisLighting.draw(ctx, cv.width, cv.height, eng);
   }
   function setMode(i) {
     cur = (i + N.length) % N.length;

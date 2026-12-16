@@ -46,6 +46,9 @@ class CropRenderer(
     @Volatile var lutStrength: Float = 1f,
     /** Red chroma kept after the look. 1.0 = no red chroma cut (left to the RGB sliders). */
     private val redChroma: Float = 1f,
+    /** Vintage film look: grain strength and running-film artifact strength (0 = off). */
+    private val filmGrain: Float = 0f,
+    private val filmArt: Float = 0f,
     /** Portrait video: background blur amount 0..1 (0 = off). Uses ML Kit selfie segmentation at ~8 fps. */
     private val portraitBlur: Float = 0f,
     /** Portrait video: true = Subject Segmentation (objects too, heavier), false = Selfie Segmentation (people). */
@@ -136,12 +139,18 @@ class CropRenderer(
     @Volatile
     var segAllowed = true
 
-    /** Minimum time between segmentation passes: 166 ms (about 6/s) normally, 125 ms (8/s) when the blur is under 3%. */
+    /** Heavy portrait model: refined continuous alpha matte (hair/edge detail) instead of the plain thresholded cut-out. */
     @Volatile
-    var segIntervalNs = 166_000_000L
+    var matting = false
+    private var uMatte = 0
+
+    /** Minimum time between segmentation passes: 5 per second when the blur is under 3%, otherwise 7 per second. */
+    @Volatile
+    var segIntervalNs = 142_857_143L
     private var uPStrength = 0
     private var uSat = 0
     private var uEvGain = 0
+    private var uFilm = 0
     private var lastFrameTs = 0L
     private var framesSinceStart = 0
     @Volatile
@@ -160,7 +169,10 @@ class CropRenderer(
     private var mlTex = 0
     private var segmenter: PortraitVideoSegmenter? = null
     private var lastSegNs = 0L
-    private val mlSize = 256
+    private val mlSize = 512 // largest picture handed to the segmenter (Heavy model); Basic uses the top-left 256 x 256
+    @Volatile
+    private var passSize = 256
+    private var passSizeRendered = 256
     private val mlBuf: java.nio.ByteBuffer by lazy {
         ByteBuffer.allocateDirect(mlSize * mlSize * 4).order(ByteOrder.nativeOrder())
     }
@@ -372,7 +384,8 @@ class CropRenderer(
             "uniform vec4 uR;uniform vec4 uG;uniform vec4 uB;uniform vec4 uA;uniform vec4 uOffset;" +
             "uniform int uEffect;uniform float uStrength;uniform float uContrast;uniform vec2 uTexel;" +
             "uniform sampler2D uLut;uniform float uLutOn;uniform float uLutN;uniform float uLutStrength;uniform float uRedChroma;" +
-            "uniform sampler2D uMask;uniform sampler2D uBlur;uniform float uPortrait;uniform float uPStrength;uniform vec2 uView;uniform float uSat;uniform float uEvGain;" +
+            "uniform sampler2D uMask;uniform sampler2D uBlur;uniform float uPortrait;uniform float uPStrength;uniform float uMatte;uniform vec2 uView;uniform float uSat;uniform float uEvGain;uniform vec4 uFilm;" +
+            FilmFx.GLSL +
             "vec3 lutSample(vec3 c){" +
             "float n=uLutN;float bz=c.b*(n-1.0);float b0=floor(bz);float b1=min(b0+1.0,n-1.0);float fb=bz-b0;" +
             "float y=(c.g*(n-1.0)+0.5)/n;float rx=c.r*(n-1.0)+0.5;" +
@@ -381,7 +394,7 @@ class CropRenderer(
             "return mix(a,b,fb);}" +
             "void main(){vec4 c=texture2D(sTex,vTc);" +
             "if(uPortrait>0.5){" +
-            "float fg=smoothstep(0.36,0.64,texture2D(uMask,vec2(vUp.x,1.0-vUp.y)).r);" +
+            "float mk=texture2D(uMask,vec2(vUp.x,1.0-vUp.y)).r;float fg=uMatte>0.5?clamp((mk-0.05)/0.90,0.0,1.0):smoothstep(0.36,0.64,mk);" +
             "if(fg<0.99){c.rgb=mix(c.rgb,mix(texture2D(uBlur,vTc).rgb,c.rgb,fg),uPStrength);}}" +
             "vec4 g=vec4(dot(uR,c),dot(uG,c),dot(uB,c),dot(uA,c))+uOffset;" +
             "float contrast=1.0+clamp(uContrast,0.0,1.0);" +
@@ -406,6 +419,7 @@ class CropRenderer(
             "float flare=clamp((lum-0.82)*5.0,0.0,1.0)*0.12*uStrength;rgb+=vec3(flare);}" +
             "float redLuma=dot(rgb,vec3(0.2126,0.7152,0.0722));" +
             "rgb.r=redLuma+(rgb.r-redLuma)*uRedChroma;" +
+            "rgb=filmFx(clamp(rgb,0.0,1.0),gl_FragCoord.xy,vUp);" +
             "gl_FragColor=vec4(clamp(rgb,0.0,1.0),c.a);}"
         program = link(compile(GLES20.GL_VERTEX_SHADER, vs), compile(GLES20.GL_FRAGMENT_SHADER, fs))
         uTex = GLES20.glGetUniformLocation(program, "uTex")
@@ -427,8 +441,10 @@ class CropRenderer(
         uPortrait = GLES20.glGetUniformLocation(program, "uPortrait")
         uBlur = GLES20.glGetUniformLocation(program, "uBlur")
         uPStrength = GLES20.glGetUniformLocation(program, "uPStrength")
+        uMatte = GLES20.glGetUniformLocation(program, "uMatte")
         uSat = GLES20.glGetUniformLocation(program, "uSat")
         uEvGain = GLES20.glGetUniformLocation(program, "uEvGain")
+        uFilm = GLES20.glGetUniformLocation(program, "uFilm")
         uMask = GLES20.glGetUniformLocation(program, "uMask")
         uFlipY = GLES20.glGetUniformLocation(program, "uFlipY")
         aPos = GLES20.glGetAttribLocation(program, "aPos")
@@ -570,10 +586,13 @@ class CropRenderer(
             GLES20.glUniform1f(uContrast, activeContrastStrength.coerceIn(0f, 1f))
             GLES20.glUniform2f(uTexel, 1f / srcW.coerceAtLeast(1), 1f / srcH.coerceAtLeast(1))
             GLES20.glUniform1f(uRedChroma, redChroma)
+            GLES20.glUniform4f(uFilm, filmGrain, (System.nanoTime() / 1_000_000L % 3_600_000L) / 1000f, filmArt, maxOf(1f, 1.7f * outH / 1080f))
             val pStrength = portraitStrength.coerceIn(0f, 1f)
             val portraitOn = segmenter != null && pStrength > 0.01f
             GLES20.glUniform1f(uPortrait, if (portraitOn) 1f else 0f)
             GLES20.glUniform1f(uPStrength, pStrength)
+            GLES20.glUniform1f(uMatte, if (matting) 1f else 0f)
+            segmenter?.refine = matting
             GLES20.glUniform1f(uSat, saturation)
             GLES20.glUniform1f(uEvGain, Perf.evGain * Perf.gentleGain)
             GLES20.glUniform2f(uView, outW.toFloat(), outH.toFloat())
@@ -700,6 +719,7 @@ class CropRenderer(
             passIndex++
             if (full) floatArrayOf(0f, 0f, 1f, 1f) else roi.copyOf()
         }
+        passSize = if (matting) 512 else 256
         renderMlPass(rect)
         mlPending = rect
     }
@@ -716,7 +736,8 @@ class CropRenderer(
             mlVerts.put(a)
             mlVerts.position(0)
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mlFbo)
-            GLES20.glViewport(0, 0, mlSize, mlSize)
+            passSizeRendered = passSize
+            GLES20.glViewport(0, 0, passSizeRendered, passSizeRendered)
             GLES20.glUniform1f(uPortrait, 0f)
             GLES20.glUniform1f(uFlipY, -1f)
             mlVerts.position(0)
@@ -737,9 +758,10 @@ class CropRenderer(
         try {
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mlFbo)
             mlBuf.clear()
-            GLES20.glReadPixels(0, 0, mlSize, mlSize, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, mlBuf)
+            val ps = passSizeRendered
+            GLES20.glReadPixels(0, 0, ps, ps, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, mlBuf)
             mlBuf.rewind()
-            val bmp = Bitmap.createBitmap(mlSize, mlSize, Bitmap.Config.ARGB_8888)
+            val bmp = Bitmap.createBitmap(ps, ps, Bitmap.Config.ARGB_8888)
             bmp.copyPixelsFromBuffer(mlBuf)
             seg.submit(bmp, rect)
         } finally {

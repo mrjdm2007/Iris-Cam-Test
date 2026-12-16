@@ -253,3 +253,23 @@ The GitHub Actions workflow builds `:app:assembleDebug` using JDK 17 and Gradle 
   reuse and retries a few times if the port is still closing, so the link stays `http://<phone-ip>:8080/`.
 - The Kotlin engine (`LightingEngine.kt`) was compile-checked with kotlinc 1.9.24 and run for all 15 modes; the rest was
   not compiled here, so build with GitHub Actions as usual.
+
+## v37 update
+
+- **Lighting conditions: 30 modes** (removed Fireworks, Club/Party and Moonlit Fog; added Moonlight, Concert Wash, Festival Diya Glow,
+  Rainy Window, Sunrise Dawn, Night Drive, Pool Caustics, Magenta Sunset and 10 shooting lights: daylight key, tungsten, window,
+  softbox, beauty glow, teal & orange, dual rim, candle, blue hour, colour cycle). Photos for 1-12 are your pictures; 13-30 use
+  rendered previews (`assets/lighting/ltNN.jpg`, replace them with generated photos any time, same file names).
+- Lights are a pure function of time inside a **15 s loop**, drawn at 240p and 24 fps (phone and monitor page), and fill
+  the screen (every mode keeps the whole screen lit, with the colour in zones).
+- **LUT button** (left tools) is in photo and video: tap = looks on/off for photo and video; in video, long-press = LUT preview
+  on/off (recording unchanged).
+- **Preview quality**: video 540p, photo 720p by default (separate settings, the PREVIEW QUALITY menu edits the current mode's).
+- **Vintage film looks** (Cinema LUT group): Faded Rose, Teal Cross-Process, Sea Mist, Lavender Haze (`CineLut` curves fitted to the
+  reference stills + `FilmFx`: animated grain, vignette; video also flicker, scratches and dust). Same in preview, recording, photo.
+- **Infrared** looks: False Colour (pink foliage, cyan sky) and Black and White (bright foliage, dark sky). **RAW Monochrome**: photo
+  built straight from the raw Bayer data (no white balance, colour matrix or demosaic); needs a RAW-capable lens, video uses plain B&W.
+- **Portrait video**: Smart blur max 16% (rear) / 11% (selfie); cut-out runs 5x/s below 3% blur, 7x/s otherwise. At 1080p/1440p 30 fps the
+  dialog has Basic / Heavy: Heavy = the cut-out pass runs at 512 px and the mask is refined at two scales against the frame (outline + single hair strands, `MatteRefiner.refineScaled`), eye AF off, looks off,
+  360p preview.
+- **Portrait photo**: no denoise on portraits (it softened faces), firmer detail pass, small mask feather plus edge-refined mask.

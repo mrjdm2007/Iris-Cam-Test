@@ -559,7 +559,7 @@ class CameraController(
 
     private fun previewSize(): Size {
         if (highSpeed) return Size(cfg.width, cfg.height)
-        val maxH = if (portraitHeavy()) 240 else cfg.previewP.coerceIn(240, 1080) // 1080p60 portrait: 240p preview
+        val maxH = if (portraitHeavy()) 240 else if (portraitMatting()) 360 else cfg.previewP.coerceIn(240, 1080) // 1080p60 portrait: 240p preview
         val all = map?.getOutputSizes(SurfaceTexture::class.java)?.filter { it.width * 9 == it.height * 16 } ?: emptyList()
         val opts = all.filter { it.height <= maxH }
         return opts.maxByOrNull { it.width } ?: all.minByOrNull { it.width } ?: Size(1280, 720)
@@ -908,10 +908,12 @@ class CameraController(
                         }
                     },
                     lut = if (fId > 0) CineLut.get(fId, lutFlat()) else null,
+                    filmGrain = FilmFx.grain(fId),
+                    filmArt = FilmFx.artifacts(fId),
                     lutStrength = if (adaptiveLutOn()) lutStrengthNow else cfg.filterIntensity / 100f,
                     // Blur radius is fixed at the 12% maximum; the live strength (0..1 of that) follows the focus
                     // slider, lens and face count (see tickPortraitRamp).
-                    portraitBlur = if (pvEligible) 0.12f else 0f,
+                    portraitBlur = if (pvEligible) portraitMaxPct() / 100f else 0f,
                     portraitSubject = false,
                     saturation = videoSat,
                     expectedFps = cfg.fps,
@@ -1039,7 +1041,7 @@ class CameraController(
     /** Looks (and LUTs) stay available with Portrait video up to 1440p at 30 fps. 1080p 60 fps records without a look. */
     fun portraitLooksAllowed(): Boolean {
         val outH = if (cfg.outH in 1 until cfg.height) cfg.outH else cfg.height
-        return outH <= 1440 && cfg.fps <= 30
+        return outH <= 1440 && cfg.fps <= 30 && !portraitMatting()
     }
 
     /** Only above 1440p does portrait video run with stabilization and noise reduction fully off. 1440p30 and 1080p60 keep stabilization. */
@@ -1897,19 +1899,31 @@ class CameraController(
      */
     private fun smartTargetPct(): Float {
         if (faceCountNow() > 2) return 0f
-        if (isFrontCamera(cfg.cameraId)) return 7f
+        if (isFrontCamera(cfg.cameraId)) return 11f
         if (isUltrawideActive() && cfg.cameraId != "5") return 0f
         val f = oldSliderFraction() ?: return 0f
         val p = 1f - f
         if (p < 0.50f || p > 0.90f) return 0f
-        var pct = 12f * ((0.90f - p) / 0.40f).coerceIn(0f, 1f)
-        pct = min(pct, if (isTeleActive()) 8f else 12f)
+        var pct = 16f * ((0.90f - p) / 0.40f).coerceIn(0f, 1f)
+        pct = min(pct, if (isTeleActive()) 10.7f else 16f)
         // ID 5: 0% at 0.5x, easing into the normal behaviour by 1x
         if (cfg.cameraId == "5") pct *= ((zoom - 0.5f) / 0.5f).coerceIn(0f, 1f)
         return pct
     }
 
     /** Blur in percent for portrait video: Smart = the algorithm above (0..12%), Manual = the fixed amount from the dialog. */
+    /** Largest portrait-video blur: 16% on the rear cameras, 11% on the selfie camera. */
+    private fun portraitMaxPct(): Float = if (isFrontCamera(cfg.cameraId)) 11f else 16f
+
+    /** Heavy portrait model (alpha matting + edge refinement) is selectable at 1080p and 1440p, 30 fps or less. */
+    fun portraitModelChoiceAvailable(): Boolean {
+        val outH = if (cfg.outH in 1 until cfg.height) cfg.outH else cfg.height
+        return cfg.mode == 0 && cfg.portraitVideo && (outH == 1080 || outH == 1440) && cfg.fps <= 30
+    }
+
+    /** True while the Heavy portrait model is in use: eye AF off, looks off, 360p preview. */
+    fun portraitMatting(): Boolean = cfg.portraitVideoHeavy && portraitVideoActive() && portraitModelChoiceAvailable()
+
     private fun portraitTargetPct(): Float {
         if (!portraitGateOpen()) return 0f
         if (!cfg.portraitSmart) return if (faceCountNow() > 2) 0f else cfg.portraitVideoBlur.coerceIn(0, 100).toFloat()
@@ -1925,7 +1939,9 @@ class CameraController(
         // Manual: the fixed amount from the dialog (41 instead of 40, which the blur code reads as its "auto" marker).
         if (!cfg.portraitSmart) return cfg.portraitBlurPercent.coerceIn(0, 200).let { if (it == 40) 41 else it }
         val v = smartTargetPct()
-        return if (v <= 0f) 0 else (30f + 70f * (v / 12f).coerceIn(0f, 1f)).roundToInt()
+        // photo blur keeps its own scale: the old 0..12% video scale (selfie was a fixed 7%)
+        val frac = if (isFrontCamera(cfg.cameraId)) 7f / 12f else v / 16f
+        return if (v <= 0f) 0 else (30f + 70f * frac.coerceIn(0f, 1f)).roundToInt()
     }
 
     // ---- portrait video: starts only when a face is present, rolls in and out over 2 seconds ----
@@ -1961,12 +1977,14 @@ class CameraController(
         // a face must be there for a moment before it starts, and gone for a second before it fades out.
         // pvTarget is the wanted blur as a fraction of the 12% maximum.
         val wantPct = portraitTargetPct()
-        // segmentation runs at 8 fps when the wanted blur is under 3%, otherwise at the usual ~6 fps
-        c.segIntervalNs = if (wantPct < 3f) 125_000_000L else 166_000_000L
+        // segmentation runs 5 times a second when the wanted blur is under 3%, otherwise 7 times a second
+        c.segIntervalNs = if (wantPct < 3f) 200_000_000L else 142_857_143L
+        c.matting = portraitMatting()
+        val maxPct = portraitMaxPct()
         // Smart: blur radius fixed at the 12% maximum, strength 0..1 of it. Manual: the radius is the chosen amount
         // and the strength is simply on (1) whenever a face is there.
-        c.blurAmount = if (cfg.portraitSmart) 0.12f else (cfg.portraitVideoBlur.coerceIn(1, 100) / 100f)
-        val wantStrength = if (cfg.portraitSmart) (wantPct / 12f).coerceIn(0f, 1f) else if (wantPct > 0f) 1f else 0f
+        c.blurAmount = if (cfg.portraitSmart) maxPct / 100f else (cfg.portraitVideoBlur.coerceIn(1, 100) / 100f)
+        val wantStrength = if (cfg.portraitSmart) (wantPct / maxPct).coerceIn(0f, 1f) else if (wantPct > 0f) 1f else 0f
         if (face && now - faceSeenMs >= 250) pvTarget = wantStrength
         else if (!face && now - faceLostMs >= 1000) pvTarget = 0f
         // 2-second roll-in / roll-off (full range in 2 s), both directions
@@ -2067,6 +2085,7 @@ class CameraController(
     private var clearPending = false
 
     fun setEyeFocus(nx0: Float, ny0: Float, sizeFrac: Float = 0.05f) {
+        if (portraitMatting()) return // Heavy portrait model: eye autofocus off to save load
         if (highSpeed || session == null || manualFocus || afRegion != null || afLocked) return
         if (pointingVertical) return
         if ((chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) <= 0) return
@@ -2201,6 +2220,8 @@ class CameraController(
 
     /** 0 = phone JPEG, 1 = RAW develop, 2 = Ultra HDR (four-frame bracket), 3 = native Ultra HDR JPEG_R. */
     fun effMode(): Int = when {
+        // RAW Monochrome look: always shoot the raw sensor data (the picture is built from it without colour processing)
+        cfg.filterId == CineLut.RAW_MONO && rawAvail && cfg.scene == 0 -> 1
         cfg.photoFormat == 1 && rawAvail && cfg.scene == 0 -> 1
         cfg.photoFormat == 2 && fourFrameHdrAvailable && cfg.scene == 0 -> 2
         else -> 0
@@ -2239,7 +2260,7 @@ class CameraController(
     }
 
     private fun previewSizeForPhoto(cap: Size): Size {
-        val maxHeight = cfg.previewP.coerceIn(240, 1080)
+        val maxHeight = cfg.previewPhotoP.coerceIn(240, 1080)
         val allSizes = map?.getOutputSizes(SurfaceTexture::class.java)?.toList() ?: emptyList()
         val opts = allSizes.filter { it.height <= maxHeight }.ifEmpty { allSizes.sortedBy { it.width * it.height }.take(1) }
         val ar = cap.width.toFloat() / cap.height
@@ -2879,7 +2900,8 @@ class CameraController(
         }
         var out = Look.apply(bmp, sh.bw, sh.flat)
         if (out !== bmp) bmp.recycle()
-        if ((sh.filterId > 0 && sh.filterIntensity > 0) || sh.flat || sh.bw) {
+        val rawMonoDone = sh.filterId == CineLut.RAW_MONO && sh.format == ImageFormat.RAW_SENSOR
+        if (((sh.filterId > 0 && sh.filterIntensity > 0) || sh.flat || sh.bw) && !rawMonoDone) {
             val filtered = Look.applyPreset(out, sh.filterId, sh.filterIntensity)
             if (filtered !== out) {
                 out.recycle()
@@ -2890,7 +2912,9 @@ class CameraController(
         if ((sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 ||
             sh.flat || sh.bw || sh.photoLook != 0 || sh.backgroundColorShift ||
             sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh)) {
-            val detailed = PhotoGpuProcessor.enhanceDetails(out, 0.08f, 0.12f)
+            // Portraits: no denoise (it smoothed skin and made the face look soft) and a firmer detail pass instead.
+            val portraitShot = sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh)
+            val detailed = PhotoGpuProcessor.enhanceDetails(out, if (portraitShot) 0f else 0.08f, if (portraitShot) 0.24f else 0.12f)
             if (detailed != null) {
                 out.recycle()
                 out = detailed
@@ -3001,7 +3025,7 @@ class CameraController(
             } else if (sh.format == ImageFormat.RAW_SENSOR) {
                 val img = sh.image!!
                 val res = sh.result!!
-                val dev = RawDeveloper.develop(img, sh.chars, res, Trim())
+                val dev = if (sh.filterId == CineLut.RAW_MONO) RawDeveloper.developMono(img, sh.chars, res) else RawDeveloper.develop(img, sh.chars, res, Trim())
                 img.close()
                 sh.image = null
                 val out = finishLook(rotateBy(dev, sh.rotDeg), sh)

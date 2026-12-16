@@ -60,6 +60,10 @@ class PreviewGrade {
     /** Portrait video + peaking: show which parts stay sharp (inside the mask) instead of plain edges. */
     @Volatile var portraitPeak: Boolean = false
 
+    /** Vintage film look: grain strength and running-film artifacts (0 = off). Set with the selected look. */
+    @Volatile var filmGrain: Float = 0f
+    @Volatile var filmArt: Float = 0f
+
     fun publishMask(m: ByteArray, w: Int, h: Int) {
         mask = m
         maskW = w
@@ -127,6 +131,7 @@ class PreviewRenderer(
     private var uPortraitPeak = 0
     private var uSat = 0
     private var uEvGain = 0
+    private var uFilm = 0
     private var maskTex = 0
     private var uploadedMaskVersion = -1
     private var maskUploadBuf: ByteBuffer? = null
@@ -232,7 +237,8 @@ class PreviewRenderer(
             "uniform vec4 uR;uniform vec4 uG;uniform vec4 uB;uniform vec4 uA;uniform vec4 uOffset;" +
             "uniform float uLutOn;uniform float uLutN;uniform float uLutStrength;" +
             "uniform float uPeak;uniform float uFalse;uniform vec2 uTexel;uniform float uRedChroma;" +
-            "uniform sampler2D uMask;uniform float uPortraitPeak;uniform float uSat;uniform float uEvGain;" +
+            "uniform sampler2D uMask;uniform float uPortraitPeak;uniform float uSat;uniform float uEvGain;uniform vec4 uFilm;" +
+            FilmFx.GLSL +
             "float luma(vec3 c){return dot(c,vec3(0.2126,0.7152,0.0722));}" +
             "vec3 lutSample(vec3 c){" +
             "float n=uLutN;float bz=c.b*(n-1.0);float b0=floor(bz);float b1=min(b0+1.0,n-1.0);float fb=bz-b0;" +
@@ -257,6 +263,7 @@ class PreviewRenderer(
             "rgb*=uEvGain;" +
             "float rl=dot(rgb,vec3(0.2126,0.7152,0.0722));rgb.r=rl+(rgb.r-rl)*uRedChroma;" +
             "rgb=clamp(rgb,0.0,1.0);" +
+            "rgb=filmFx(rgb,gl_FragCoord.xy,vUp);" +
             "vec3 outc=rgb;" +
             "if(uFalse>0.5){outc=falseColor(luma(rgb));}" +
             "else if(uPeak>0.0){" +
@@ -298,6 +305,7 @@ class PreviewRenderer(
         uPortraitPeak = GLES20.glGetUniformLocation(program, "uPortraitPeak")
         uSat = GLES20.glGetUniformLocation(program, "uSat")
         uEvGain = GLES20.glGetUniformLocation(program, "uEvGain")
+        uFilm = GLES20.glGetUniformLocation(program, "uFilm")
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aTc = GLES20.glGetAttribLocation(program, "aTc")
 
@@ -454,6 +462,8 @@ class PreviewRenderer(
                 GLES20.glUniform4f(uOffset, 0f, 0f, 0f, 0f)
             }
             GLES20.glUniform1f(uRedChroma, if (clean) 1f else grade.redChroma)
+            GLES20.glUniform4f(uFilm, if (clean) 0f else grade.filmGrain, (System.nanoTime() / 1_000_000L % 3_600_000L) / 1000f,
+                if (clean) 0f else grade.filmArt, maxOf(1f, 1.7f * outH / 1080f))
             GLES20.glUniform1f(uSat, if (clean) 1f else grade.saturation)
             GLES20.glUniform1f(uEvGain, if (clean) 1f else Perf.evGain * Perf.gentleGain)
             GLES20.glUniform1f(uLutOn, if (!clean && lut != null) 1f else 0f)

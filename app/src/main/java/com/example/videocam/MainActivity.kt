@@ -358,7 +358,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         if (getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("master_active", false)) restoreMasterCfg() // zoom is not kept across launches
         // Retire looks that are no longer part of the deliberately limited Inspired/Cinematic menus.
-        if (cfg.filterId !in setOf(0, 2, 3, 4, 5, 6, 7, 8, 9, 27, 28, 29, 31, 32, 33, 34, 35)) {
+        if (cfg.filterId !in setOf(0, 2, 3, 4, 5, 6, 7, 8, 9, 27, 28, 29, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42)) {
             cfg.filterId = 0
             cfgDirty = true
             store.save("last", cfg)
@@ -858,7 +858,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun showLooksDialog() {
         val groups = listOf(
             "Inspired" to listOf(27, 31, 29, 28),
-            "Cinema LUT" to (listOf(33, 34, 35) + if (CineLut.has(CineLut.CUSTOM_ID)) listOf(CineLut.CUSTOM_ID) else emptyList()),
+            "Cinema LUT" to (listOf(33, 34, 35, 36, 37, 38, 39) + if (CineLut.has(CineLut.CUSTOM_ID)) listOf(CineLut.CUSTOM_ID) else emptyList()),
+            "Infrared & Monochrome" to listOf(40, 41, 42),
             "Cinematic" to listOf(2, 3, 4, 5, 6, 7, 8, 9)
         )
         val names = Look.FILTER_NAMES
@@ -1248,7 +1249,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
             selectLook(0, true)
         } else {
             val b = ui.getInt("look_backup", 0)
-            if (b == 0) toast("No look to switch on. Pick one under LOOKS") else selectLook(b, true)
+            if (b == 0) toast("No look to switch on. Pick one under LOOKS") else {
+                selectLook(b, true)
+                if (cfg.mode == 0) {
+                    lutPreviewOn = true
+                    applyBwLook()
+                    refreshUi()
+                }
+            }
         }
     }
 
@@ -1504,7 +1512,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             cam.cancelZoomPull()
             if (quick14()) toggleQuick14() else cam.setZoom(if (cam.zoom >= 1.9f) 1f else 2f)
         }
-        tLut = chip("LUT") { toggleLutPreview() }
+        tLut = chip("LUT", { if (cfg.mode == 0) toggleLutPreview() else toggleLooks() }) { toggleLooks() }
         tPortrait = chip("PORTRAIT", { showPortraitBlurDialog() }) { togglePortraitButton() }
         tTorch = chip("") { if (cfg.mode == 1) cycleFlash() else cam.toggleTorch() }
         // Focus peaking and false colour moved into the GRID menu; the chips stay (unattached) so state code is unchanged.
@@ -1534,9 +1542,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val key = listOf("toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer")[index]
             drag(key, item, dp(70), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(8), dp(20 + index * 58), 0, 0)
         }
-        // shares the LUT slot: LUT shows in video, this one in photo
+        // the LUT button is now in both modes; this one (photo only) sits below the timer
         tFast.setPadding(dp(4), dp(6), dp(4), dp(6))
-        drag("toolFast", tFast, dp(70), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(8), dp(20), 0, 0)
+        drag("toolFast", tFast, dp(70), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(8), dp(20 + 5 * 58), 0, 0)
 
         // ----- focus slider + focus tools (right) -----
         slider = VerticalSlider(this)
@@ -2817,8 +2825,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         val info = TextView(this).apply {
             text = "Background blur in the recorded video (the PORTRAIT button does the same). Smart blur follows the " +
-                "distance on the focus slider: 0% at 5 m or further, rising to 12% at 2 m and closer. Max 12% on the main lens, " +
-                "8% on the telephoto, 0% on the 0.5x ultrawide, a fixed 7% on the selfie camera, 0% with more than 2 faces. " +
+                "distance on the focus slider: 0% at 5 m or further, rising to 16% at 2 m and closer. Max 16% on the main lens, " +
+                "10.7% on the telephoto, 0% on the 0.5x ultrawide, up to 11% on the selfie camera, 0% with more than 2 faces. " +
                 "Manual keeps the blur at the amount you set. It starts only when a face is detected and rolls in and out over " +
                 "2 seconds. Looks and stabilization work together up to 1440p 30 fps; 1080p 60 fps keeps stabilization but " +
                 "records without a look. The blur is applied to the recording, not the live preview."
@@ -2833,11 +2841,50 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         box.addView(info)
         box.addView(check)
+        // Model choice at 1080p / 1440p, 30 fps or less
+        val outHNow = if (cfg.outH in 1 until cfg.height) cfg.outH else cfg.height
+        val modelOffered = (outHNow == 1080 || outHNow == 1440) && cfg.fps <= 30 || !cfg.portraitVideo
+        var heavyPick = cfg.portraitVideoHeavy
+        if (modelOffered) {
+            box.addView(TextView(this).apply {
+                text = "Segmentation model (1080p and 1440p at 30 fps)"
+                setTextColor(light)
+                textSize = 13f
+                setPadding(0, dp(10), 0, dp(2))
+            })
+            val group = android.widget.RadioGroup(this)
+            val basic = android.widget.RadioButton(this).apply {
+                text = "Basic · normal cut-out, settings as before"
+                setTextColor(light)
+                id = View.generateViewId()
+                isChecked = !heavyPick
+            }
+            val heavy = android.widget.RadioButton(this).apply {
+                text = "Heavy · alpha matting (continuous 0-1 alpha) with edge refinement for hair. Eye AF off, looks off, 360p preview"
+                setTextColor(light)
+                id = View.generateViewId()
+                isChecked = heavyPick
+            }
+            group.addView(basic)
+            group.addView(heavy)
+            group.setOnCheckedChangeListener { _, checked -> heavyPick = checked == heavy.id }
+            box.addView(group)
+        }
         addBlurModeControls(box, true)
         MaterialAlertDialogBuilder(this)
             .setTitle("Portrait video")
             .setView(ScrollView(this).apply { addView(box) })
-            .setPositiveButton("Done") { _, _ -> setPortraitVideo(check.isChecked) }
+            .setPositiveButton("Done") { _, _ ->
+                val changed = modelOffered && heavyPick != cfg.portraitVideoHeavy
+                if (modelOffered) cfg.portraitVideoHeavy = heavyPick
+                setPortraitVideo(check.isChecked)
+                if (changed && check.isChecked == cfg.portraitVideo) {
+                    cfgDirty = true
+                    store.save("last", cfg)
+                    if (cfg.mode == 0) streamChanged()
+                    refreshUi()
+                }
+            }
             .setNegativeButton("Cancel", null)
             .show()
     }
@@ -3081,6 +3128,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
             "Cinema LUT · Natural" to 33,
             "Cinema LUT · Rich" to 34,
             "Cinema LUT · Soft" to 35,
+            "Cinema LUT · Vintage Faded Rose" to 36,
+            "Cinema LUT · Vintage Teal Cross-Process" to 37,
+            "Cinema LUT · Vintage Sea Mist" to 38,
+            "Cinema LUT · Vintage Lavender Haze" to 39,
+            "Infrared · False Colour" to 40,
+            "Infrared · Black and White" to 41,
+            "RAW Monochrome (photo)" to 42,
         ) + (if (CineLut.has(CineLut.CUSTOM_ID)) listOf("Cinema LUT · Imported .cube" to CineLut.CUSTOM_ID) else emptyList())
         val items = presets.map { (label, id) ->
             val title = (if (cfg.filterId == id) "✓ " else "") + label
@@ -3450,7 +3504,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             applyBwLook()
             toast(if (cfg.autoLut) "LUT strength follows the scene" else "LUT strength stays at the slider value")
         },
-        "Preview quality: ${cfg.previewP}p" to { pickPreview() },
+        "Preview quality: ${if (cfg.mode == 1) cfg.previewPhotoP else cfg.previewP}p" to { pickPreview() },
         "2x method: ${if (cfg.zoomMethod == 0) "Zoom ratio" else "Crop region"}" to {
             cfg.zoomMethod = 1 - cfg.zoomMethod
             applyLive()
@@ -3565,8 +3619,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
         t2x.text = if (quick14()) "1.4x" else "2x"
         setActive(t2x, if (quick14()) (q14Active() || masterActive()) else cam.zoom >= 1.9f)
-        (tLut.parent as? View)?.visibility = if (photo) View.GONE else View.VISIBLE
-        setActive(tLut, lutPreviewOn)
+        (tLut.parent as? View)?.visibility = View.VISIBLE
+        setActive(tLut, cfg.filterId != 0 && (photo || lutPreviewOn))
         tLut.alpha = if (cfg.filterId == 0) 0.55f else 1f
         setActive(tPortrait, if (photo) cfg.portraitPhotoModeEnabled else cfg.portraitVideo)
         setActive(tPeak, cfg.peak > 0)
@@ -4063,8 +4117,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun pickPreview() {
         if (!idle()) return
-        choose("Preview quality (recording is unaffected)", listOf("240p (lightest)", "360p", "480p", "720p", "1080p")) {
-            cfg.previewP = listOf(240, 360, 480, 720, 1080)[it]
+        val photo = cfg.mode == 1
+        val sizes = listOf(240, 360, 480, 540, 720, 1080)
+        choose(if (photo) "Photo preview quality (default 720p)" else "Video preview quality (default 540p)",
+            listOf("240p (lightest)", "360p", "480p", "540p", "720p", "1080p")) {
+            if (photo) cfg.previewPhotoP = sizes[it] else cfg.previewP = sizes[it]
             streamChanged()
         }
     }
@@ -4899,6 +4956,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 rgbAfterContrast = cfg.mode == 1
             )
             g.useLut(if (lookId > 0) CineLut.get(lookId, cam.lutFlat()) else null)
+            g.filmGrain = if (lookId > 0) FilmFx.grain(lookId) else 0f
+            g.filmArt = if (lookId > 0 && cfg.mode == 0) FilmFx.artifacts(lookId) else 0f
             g.lutStrength = intensity.coerceIn(0, 100) / 100f
             appliedPreviewGl = true
             appliedPreviewFilterId = Int.MIN_VALUE

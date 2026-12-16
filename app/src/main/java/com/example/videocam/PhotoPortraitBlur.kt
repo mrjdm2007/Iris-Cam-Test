@@ -20,7 +20,8 @@ object PhotoPortraitBlur {
 
     /** Two box-blur passes over the subject mask, so the outline fades instead of looking cut out. */
     private fun feather(m: FloatArray, w: Int, h: Int) {
-        val r = maxOf(2, maxOf(w, h) / 120)
+        // a small feather only: the old wide one (~3% of the picture) let background blur creep into hair, ears and the sides of the face
+        val r = maxOf(1, maxOf(w, h) / 400)
         val line = FloatArray(maxOf(w, h))
         fun pass(start: Int, step: Int, n: Int) {
             for (i in 0 until n) line[i] = m[start + i * step]
@@ -31,7 +32,7 @@ object PhotoPortraitBlur {
                 sum += line[(i + r + 1).coerceAtMost(n - 1)] - line[(i - r).coerceAtLeast(0)]
             }
         }
-        repeat(2) {
+        repeat(1) {
             for (y in 0 until h) pass(y * w, 1, w)
             for (x in 0 until w) pass(x, w, h)
         }
@@ -70,8 +71,12 @@ object PhotoPortraitBlur {
             }
             if (amount == 0) return source.copy(Bitmap.Config.ARGB_8888, true)
 
-            // Prefer a full-resolution GPU blur; retain the original CPU resize fallback.
+            // Snap the soft person mask to the real edges of the picture (hair, ears, glasses), then feather only a little.
+            if (small.width == sw && small.height == sh) {
+                runCatching { MatteRefiner.refine(mask, sw, sh, small, maxOf(4, max(sw, sh) / 150), 0.0008f) }
+            }
             feather(mask, sw, sh)
+            // Prefer a full-resolution GPU blur; retain the original CPU resize fallback.
             val downsample = (100 - (amount * 0.36f)).roundToInt().coerceIn(6, 100)
             val radius = (1f + amount * 0.036f).coerceIn(1f, 16f)
             val gpuBlur = runCatching { PhotoGpuProcessor.gaussianBlur(source, radius) }.getOrNull()

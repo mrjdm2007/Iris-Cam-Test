@@ -175,7 +175,9 @@ object Look {
         "Fujifilm Classic Chrome (inspired)", "Fujifilm Velvia (inspired)", "Fujifilm Astia (inspired)",
         "Fujifilm Pro Neg (inspired)", "Fujifilm Nostalgic Neg (inspired)", "Sony S-Cinetone (inspired)",
         "Panasonic Lumix Cinelike D (inspired)", "Nikon Natural Colour (inspired)", "RED Komodo Cinema (inspired)", "Alexa 35 (inspired)", "Custom LUT",
-        "Cinema Natural", "Cinema Rich", "Cinema Soft"
+        "Cinema Natural", "Cinema Rich", "Cinema Soft",
+        "Vintage Film · Faded Rose", "Vintage Film · Teal Cross-Process", "Vintage Film · Sea Mist", "Vintage Film · Lavender Haze",
+        "Infrared · False Colour", "Infrared · Black and White", "RAW Monochrome (photo, from the raw sensor data)"
     )
 
     private fun filterMatrix(id: Int): ColorMatrix {
@@ -247,6 +249,7 @@ object Look {
                 0f, 0f, 0f, 1f, 0f
             )) // RED Komodo-inspired cinema grade: restrained saturation, balanced skin, subtle cool shadows
             31 -> basic(0.96f, 1.035f, 1.5f, 0.5f, 1.5f) // Alexa 35-inspired: restrained chroma, neutral skin, gentle filmic contrast
+            42 -> basic(0f, 1.42f, 0f, 0f, 0f) // RAW Monochrome: video falls back to a normal black and white
             else -> ColorMatrix()
         }
     }
@@ -364,7 +367,10 @@ object Look {
     fun applyPreset(src: Bitmap, id: Int, intensity: Int, lutFlat: Boolean = false): Bitmap {
         if (id <= 0 || intensity <= 0) return src
         val strength = intensity.coerceIn(0, 100)
-        CineLut.get(id, lutFlat)?.let { return CineLut.applyBitmap(src, it, strength) }
+        CineLut.get(id, lutFlat)?.let {
+            val graded = CineLut.applyBitmap(src, it, strength)
+            return if (FilmFx.isFilm(id) && graded !== src) FilmFx.applyPhoto(graded, id) else graded
+        }
         var base = src
         val matrix = intensityMatrix(id, intensity)
         if (id != 16) {

@@ -1,17 +1,17 @@
 package com.example.videocam
 
+import java.util.Random
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.round
 import kotlin.math.sin
-import java.util.Random
 
-/** One entry of the lighting picker. [asset] is the cropped photo shown next to it. */
+/** One entry of the lighting picker. [asset] is the photo or preview shown next to it. */
 class LightingMode(val name: String, val desc: String, val asset: String)
 
 object LightingModes {
@@ -25,12 +25,27 @@ object LightingModes {
         LightingMode("Bioluminescence", "Glowing, ethereal aquatic cyan lighting casting mysterious oceanic tones", "lighting/lt07.jpg"),
         LightingMode("Welding / Industrial", "Blinding, erratic cool blue-white electric spark flash with harsh-contrast shadows", "lighting/lt08.jpg"),
         LightingMode("Passing Headlights", "Sweeping, directional warm halogen and cool headlight beams passing by", "lighting/lt09.jpg"),
-        LightingMode("Club / Party Strobe", "Rapid pulsing multi-colour strobe effect with vibrant green, violet and party light", "lighting/lt10.jpg"),
-        LightingMode("Tactical Red", "Monochromatic red glow, dramatic combat / darkroom / submarine atmosphere", "lighting/lt11.jpg"),
-        LightingMode("Aurora Borealis", "Ethereal, gently pulsing spectral green and violet ambient glow", "lighting/lt12.jpg"),
-        LightingMode("Fireworks Flash", "Explosive, vibrant bursts of multi-colour gold, red and blue pyrotechnic flashes", "lighting/lt13.jpg"),
-        LightingMode("Sci-Fi Alien Glow", "Eerie, radioactive vibrant acid green and phosphor glowing light", "lighting/lt14.jpg"),
-        LightingMode("Moonlit Fog", "Desaturated, diffused pale silvery nocturnal light through misty atmospheric darkness", "lighting/lt15.jpg")
+        LightingMode("Tactical Red", "Monochromatic red glow, dramatic combat / darkroom / submarine atmosphere", "lighting/lt10.jpg"),
+        LightingMode("Aurora Borealis", "Ethereal, gently pulsing spectral green and violet ambient glow", "lighting/lt11.jpg"),
+        LightingMode("Sci-Fi Alien Glow", "Eerie, radioactive vibrant acid green and phosphor glowing light", "lighting/lt12.jpg"),
+        LightingMode("Soft Daylight Key", "Clean neutral 5600 K daylight wash: a bright, even key for faces, products and interviews", "lighting/lt13.jpg"),
+        LightingMode("Warm Tungsten", "Cosy 3200 K tungsten bulb warmth with a barely visible lamp hum", "lighting/lt14.jpg"),
+        LightingMode("Window Light", "Soft directional window light from one side with slow cloud drift and gentle falloff", "lighting/lt15.jpg"),
+        LightingMode("Overcast Softbox", "Cool 6500 K overcast softbox from above: flat, clean and very forgiving", "lighting/lt16.jpg"),
+        LightingMode("Beauty Glow", "Flattering soft pink-white glow that smooths skin and lifts the eyes", "lighting/lt17.jpg"),
+        LightingMode("Teal & Orange Cinema", "Cinema split: cool teal on one side, warm orange on the other, slowly drifting", "lighting/lt18.jpg"),
+        LightingMode("Dual Rim Blue / Amber", "Saturated blue and amber edge lights from opposite sides for separation and mood", "lighting/lt19.jpg"),
+        LightingMode("Candlelight", "Soft, gently flickering warm candle light with a golden glow", "lighting/lt20.jpg"),
+        LightingMode("Blue Hour Dusk", "Cool twilight sky above with a warm afterglow low on the horizon", "lighting/lt21.jpg"),
+        LightingMode("Slow Colour Cycle", "Smooth, slow hue rotation for coloured backgrounds, products and music videos", "lighting/lt22.jpg"),
+        LightingMode("Moonlight", "Clean cool moonlight key with a soft silver-blue fill: a night look without the murk", "lighting/lt23.jpg"),
+        LightingMode("Concert Wash", "Slow drifting magenta, blue and violet stage wash with a soft beat, no strobing", "lighting/lt24.jpg"),
+        LightingMode("Festival Diya Glow", "Warm golden diya glow with twinkling sparks, festive and flattering", "lighting/lt25.jpg"),
+        LightingMode("Rainy Window", "Cool rainy-window light with sliding droplet highlights and warm bokeh from the street", "lighting/lt26.jpg"),
+        LightingMode("Sunrise Dawn", "Soft sunrise gradient from deep blue sky through rose to warm gold", "lighting/lt27.jpg"),
+        LightingMode("Night Drive", "Orange street lamps and cool headlights sweeping across the face on a night drive", "lighting/lt28.jpg"),
+        LightingMode("Pool Caustics", "Bright aqua light with shimmering pool-water caustics", "lighting/lt29.jpg"),
+        LightingMode("Magenta Sunset", "Purple, magenta and orange sunset sky with a low glowing sun", "lighting/lt30.jpg")
     )
 }
 
@@ -47,40 +62,84 @@ class LightSpot {
 }
 
 /**
- * Live lighting conditions: every frame is a dark base colour plus a handful of coloured lights in different zones of
- * the screen that move, flicker and flash like the real thing. Mirror of the JavaScript engine in monitor.html.
+ * Live lighting conditions. Every frame is a pure function of the time inside a 15 second loop (the effect simply
+ * repeats), made of a base colour plus a few coloured lights in different zones of the screen. It is drawn at low
+ * resolution, so it costs very little GPU and battery. Mirror of the JavaScript engine in monitor.html.
  */
 class LightingEngine(val mode: Int) {
+    companion object {
+        const val LOOP = 15.0
+    }
+
     val baseRgb = FloatArray(3)
-    val spots = ArrayList<LightSpot>(80)
+    val spots = ArrayList<LightSpot>(48)
     var count = 0
         private set
 
-    private val rnd = Random()
-    private var t0 = -1.0
-    private var last = 0.0
+    private class Strike(val t: Double, val dts: DoubleArray, val amps: DoubleArray, val x: Double, val sc: Double)
+    private class Scene(val t: Double, val c: Int, val c2: Int, val i: Double, val x: Double)
+    private class Plank(val t: Double, val x: Double, val y: Double, val life: Double, val c: Int)
+    private class Spark(val t: Double, val a: Double, val v: Double)
+    private class Car(val t: Double, val dir: Double, val dur: Double, val warm: Boolean, val y: Double)
+    private class Twinkle(val x: Double, val y: Double, val k: Int, val ph: Double)
 
-    // per-mode state
-    private var next = -1.0
-    private var started = false
-    private var pulses = ArrayList<DoubleArray>()
-    private var scale = 1.0
-    private var sx = 0.7
-    private val c = DoubleArray(3)
-    private val tc = DoubleArray(3)
-    private val c2 = DoubleArray(3)
-    private var ci = 0.7
-    private var ti = 0.7
-    private var ci2 = 0.4
-    private var cx = 0.1
-    private var tx = 0.1
-    private var on = false
-    private var glow = 0.0
-    private var acc = 0.0
-    private val sparks = ArrayList<DoubleArray>()      // x, y, vx, vy, age
-    private val plankton = ArrayList<DoubleArray>()    // x, y, t, life, colourIdx
-    private val cars = ArrayList<DoubleArray>()        // t, dir, dur, warm, y
-    private val bursts = ArrayList<DoubleArray>()      // t, x, y, colourIdx, 10 angles
+    private val rnd = Random(1000L + mode * 77L)
+    private val strikes = ArrayList<Strike>()
+    private val scenes = ArrayList<Scene>()
+    private val plank = ArrayList<Plank>()
+    private val arcs = ArrayList<DoubleArray>()
+    private val sparks = ArrayList<Spark>()
+    private val cars = ArrayList<Car>()
+    private val twinkles = ArrayList<Twinkle>()
+
+    private fun rr(a: Double, b: Double) = a + rnd.nextDouble() * (b - a)
+
+    init {
+        when (mode) {
+            0 -> {
+                var t = 0.8
+                while (t < 12.5) {
+                    val n = 2 + rnd.nextInt(3)
+                    var at = 0.0
+                    val dts = DoubleArray(n)
+                    val amps = DoubleArray(n)
+                    for (i in 0 until n) {
+                        dts[i] = at
+                        amps[i] = (if (i == 0 || i == n - 1) 0.7 else 0.45) + rnd.nextDouble() * 0.3
+                        at += 0.05 + rnd.nextDouble() * 0.12
+                    }
+                    strikes.add(Strike(t, dts, amps, 0.15 + rnd.nextDouble() * 0.7, if (rnd.nextDouble() < 0.3) 0.4 else 1.0))
+                    t += 2.6 + rnd.nextDouble() * 3.2
+                }
+            }
+            2 -> {
+                var t = 0.0
+                while (t < LOOP) {
+                    val q = rnd.nextDouble()
+                    scenes.add(Scene(t, rnd.nextInt(6), rnd.nextInt(6), if (q < 0.14) 0.12 else if (q < 0.3) 1.0 else 0.35 + rnd.nextDouble() * 0.55, 0.02 + rnd.nextDouble() * 0.2))
+                    t += 0.1 + rnd.nextDouble() * (if (rnd.nextDouble() < 0.3) 1.5 else 0.5)
+                }
+            }
+            6 -> for (j in 0 until 9) plank.add(Plank(j * 1.667 + rr(0.0, 0.6), rr(0.1, 0.9), rr(0.3, 0.95), rr(2.2, 3.6), rnd.nextInt(5)))
+            7 -> {
+                var u = 0.5
+                while (u < 14.4) {
+                    var d = rr(0.3, 1.5)
+                    if (u + d > 14.6) d = 14.6 - u
+                    if (d < 0.1) break
+                    arcs.add(doubleArrayOf(u, u + d))
+                    var s = u
+                    while (s < u + d) {
+                        sparks.add(Spark(s, rr(-PI * 0.95, -PI * 0.05), rr(0.25, 0.7)))
+                        s += 1.0 / 45
+                    }
+                    u += d + rr(0.15, 0.7)
+                }
+            }
+            8 -> for (k in 0 until 4) cars.add(Car(0.6 + k * 3.75 + rr(-0.4, 0.4), if (rnd.nextBoolean()) 1.0 else -1.0, rr(1.6, 3.4), rnd.nextDouble() < 0.55, rr(0.5, 0.68)))
+            24 -> for (m in 0 until 14) twinkles.add(Twinkle(rr(0.05, 0.95), rr(0.05, 0.9), 2 + (m % 4), rr(0.0, 6.28)))
+        }
+    }
 
     private fun hash(n: Int): Double {
         var x = n * 374761393 + 668265263
@@ -89,18 +148,23 @@ class LightingEngine(val mode: Int) {
         return (x and 0xFFFFFF) / 16777215.0
     }
 
-    private fun noise(x: Double, seed: Int): Double {
+    /** value noise that repeats exactly every 15 s (f = roughly how many wobbles per second) */
+    private fun nz(t: Double, f: Double, seed: Int): Double {
+        val n = max(2, round(f * LOOP).toInt())
+        val x = t / LOOP * n
         val i = floor(x).toInt()
-        val f = x - floor(x)
-        val s = f * f * (3 - 2 * f)
+        val fr = x - i
+        val s = fr * fr * (3 - 2 * fr)
         val k = seed * 7919
-        val a = hash(i * 131 + k)
-        val b = hash((i + 1) * 131 + k)
+        val a = hash((i % n) * 131 + k)
+        val b = hash(((i + 1) % n) * 131 + k)
         return a + (b - a) * s
     }
 
-    private fun rr(a: Double, b: Double) = a + rnd.nextDouble() * (b - a)
+    private fun s(t: Double, k: Int, ph: Double = 0.0) = sin(2 * PI * k * t / LOOP + ph)
+    private fun c(t: Double, k: Int, ph: Double = 0.0) = cos(2 * PI * k * t / LOOP + ph)
     private fun clamp(v: Double, a: Double, b: Double) = if (v < a) a else if (v > b) b else v
+    private fun mod(a: Double, m: Double) = ((a % m) + m) % m
 
     private fun setBase(r: Double, g: Double, b: Double) {
         baseRgb[0] = clamp(r, 0.0, 255.0).toFloat()
@@ -110,141 +174,130 @@ class LightingEngine(val mode: Int) {
 
     private fun add(x: Double, y: Double, r: Double, cr: Int, cg: Int, cb: Int, a: Double, dot: Boolean = false) {
         if (a <= 0.003) return
-        val s: LightSpot
-        if (count < spots.size) s = spots[count] else {
-            s = LightSpot()
-            spots.add(s)
+        val sp: LightSpot
+        if (count < spots.size) sp = spots[count] else {
+            sp = LightSpot()
+            spots.add(sp)
         }
-        s.x = x.toFloat(); s.y = y.toFloat(); s.r = r.toFloat()
-        s.cr = cr; s.cg = cg; s.cb = cb
-        s.a = (if (a > 1.0) 1.0 else a).toFloat()
-        s.dot = dot
+        sp.x = x.toFloat(); sp.y = y.toFloat(); sp.r = r.toFloat()
+        sp.cr = cr; sp.cg = cg; sp.cb = cb
+        sp.a = (if (a > 1.0) 1.0 else a).toFloat()
+        sp.dot = dot
         count++
     }
 
     private fun add(x: Double, y: Double, r: Double, col: IntArray, a: Double, dot: Boolean = false) =
         add(x, y, r, col[0], col[1], col[2], a, dot)
 
-    /** Advance to [now] seconds (any monotonic clock) and fill [baseRgb] and [spots]. */
+    /** Advance to [now] seconds (any monotonic clock); fills [baseRgb] and [spots]. */
     fun update(now: Double) {
-        if (t0 < 0) {
-            t0 = now
-            last = now
-        }
-        val dt = min(0.1, max(0.001, now - last))
-        last = now
-        val t = now - t0
         count = 0
+        val t = mod(now, LOOP)
         when (mode) {
-            0 -> thunder(t)
-            1 -> campfire(t)
-            2 -> tv(t, dt)
-            3 -> siren(t)
-            4 -> golden(t)
-            5 -> neon(t)
-            6 -> bio(t)
-            7 -> welding(t, dt)
-            8 -> headlights(t)
-            9 -> club(t)
-            10 -> tactical(t)
-            11 -> aurora(t)
-            12 -> fireworks(t)
-            13 -> alien(t)
-            else -> fog(t)
+            0 -> thunder(t); 1 -> campfire(t); 2 -> tv(t); 3 -> siren(t); 4 -> golden(t); 5 -> neon(t)
+            6 -> bio(t); 7 -> welding(t); 8 -> headlights(t); 9 -> tactical(t); 10 -> aurora(t); 11 -> alien(t)
+            12 -> { val br = 0.96 + 0.04 * nz(t, 0.3, 1); setBase(228 * br, 222 * br, 212 * br)
+                add(0.5, 0.12, 1.1, 255, 252, 244, 0.8 * br); add(0.5, 0.85, 0.9, 255, 246, 232, 0.4) }
+            13 -> { val f = 0.97 + 0.03 * nz(t, 6.0, 2); setBase(225 * f, 140 * f, 70 * f)
+                add(0.5, 0.3, 1.1, 255, 190, 115, 0.8 * f); add(0.5, 0.9, 0.9, 255, 160, 80, 0.4) }
+            14 -> { val cl = 0.82 + 0.18 * nz(t, 0.25, 3); setBase(125.0, 140.0, 165.0)
+                add(0.0, 0.4, 1.3, 255, 252, 246, cl); add(0.08, 0.15, 0.9, 255, 255, 255, 0.7 * cl)
+                add(0.05, 0.85, 0.8, 235, 245, 255, 0.5 * cl); add(0.95, 0.5, 0.7, 150, 170, 205, 0.4) }
+            15 -> { val br = 0.97 + 0.03 * s(t, 1); setBase(190 * br, 205 * br, 228 * br)
+                add(0.5, 0.0, 1.3, 242, 248, 255, 0.85 * br); add(0.5, 0.95, 0.8, 215, 230, 255, 0.35) }
+            16 -> { val br = 0.97 + 0.03 * s(t, 1); setBase(232 * br, 178 * br, 184 * br)
+                add(0.5, 0.35, 1.1, 255, 232, 226, 0.75 * br); add(0.5, 1.0, 0.9, 255, 160, 185, 0.5); add(0.0, 0.0, 0.7, 255, 205, 205, 0.3) }
+            17 -> { setBase(105.0, 95.0, 100.0)
+                add(0.05 + 0.08 * s(t, 1), 0.2 + 0.1 * s(t, 1, 1.0), 1.0, 0, 175, 195, 0.95); add(0.0, 0.8, 0.8, 20, 140, 175, 0.6)
+                add(0.95 + 0.05 * s(t, 1, 2.0), 0.8 + 0.08 * s(t, 1, 3.0), 1.0, 255, 125, 35, 0.95); add(1.0, 0.2, 0.8, 255, 150, 60, 0.6) }
+            18 -> { val p = 0.9 + 0.1 * s(t, 2); setBase(105.0, 95.0, 125.0)
+                add(0.0, 0.5, 1.1, 40, 110, 255, p); add(0.0, 0.1, 0.7, 70, 150, 255, 0.6)
+                add(1.0, 0.5, 1.1, 255, 150, 30, 1.8 - p); add(1.0, 0.9, 0.7, 255, 175, 60, 0.6) }
+            19 -> { val f = clamp(0.85 + 0.15 * nz(t, 7.0, 4) + 0.06 * (nz(t, 17.0, 5) - 0.5), 0.6, 1.0)
+                val f2 = clamp(0.88 + 0.12 * nz(t, 9.0, 6), 0.6, 1.0); setBase(165 * f, 82 * f, 18 * f)
+                add(0.5 + 0.04 * (nz(t, 1.5, 7) - 0.5), 0.55, 1.1, 255, 175, 75, 0.8 * f); add(0.5, 0.95, 0.9, 255, 120, 30, 0.55 * f2) }
+            20 -> { setBase(55.0, 80.0, 155.0)
+                add(0.5, 0.0, 1.2, 70, 110, 215, 0.9); add(0.5 + 0.1 * s(t, 1), 1.0, 1.1, 255, 140, 80, 0.9 + 0.05 * s(t, 2)); add(0.15, 0.8, 0.7, 255, 110, 110, 0.4) }
+            21 -> colourCycle(t)
+            22 -> { val br = 0.95 + 0.05 * s(t, 1); setBase(62.0, 82.0, 135.0)
+                add(0.78, 0.0, 0.9, 170, 200, 255, 0.6 * br); add(0.2, 0.9, 0.9, 70, 100, 190, 0.45); add(0.5, 0.5, 0.9, 120, 150, 215, 0.2) }
+            23 -> concert(t)
+            24 -> diya(t)
+            25 -> rainy(t)
+            26 -> { val br = 0.92 + 0.08 * s(t, 1); setBase(105 * br, 52 * br, 78 * br)
+                add(0.5, 1.0, 1.1, 255, 150, 60, 0.7 * br); add(0.5, 0.6, 0.9, 255, 90, 130, 0.5 * br); add(0.5, 0.0, 1.1, 70, 100, 195, 0.7) }
+            27 -> nightDrive(t)
+            28 -> pool(t)
+            else -> { setBase(150.0, 40.0, 110.0)
+                add(0.5, 0.0, 1.1, 110, 60, 190, 0.8); add(0.5, 0.55, 1.0, 255, 60, 150, 0.8); add(0.5, 1.0, 1.2, 255, 140, 50, 0.9)
+                add(0.5 + 0.1 * s(t, 1), 0.82, 0.3, 255, 200, 120, 0.8) }
         }
     }
 
-    // 0 THUNDER
     private fun thunder(t: Double) {
-        if (!started) {
-            started = true; next = 0.8; sx = 0.7; scale = 1.0
-        }
-        if (t >= next) {
-            pulses = ArrayList()
-            val n = 2 + rnd.nextInt(3)
-            var at = t
-            scale = if (rnd.nextDouble() < 0.3) 0.4 else 1.0
-            for (i in 0 until n) {
-                pulses.add(doubleArrayOf(at, (if (i == 0 || i == n - 1) 0.7 else 0.45) + rnd.nextDouble() * 0.3))
-                at += 0.05 + rnd.nextDouble() * 0.12
-            }
-            sx = 0.15 + rnd.nextDouble() * 0.7
-            next = t + 2.2 + rnd.nextDouble() * 6
-        }
         var env = 0.0
         var tail = 0.0
-        for (p in pulses) {
-            val age = t - p[0]
+        var x = 0.7
+        for (st in strikes) for (k in st.dts.indices) {
+            val age = t - st.t - st.dts[k]
             if (age < 0) continue
-            val e = p[1] * exp(-age * 16) * min(1.0, age / 0.012 + 0.15)
-            if (e > env) env = e
-            tail = max(tail, p[1] * 0.35 * exp(-age * 3.2))
+            val e = st.amps[k] * exp(-age * 16) * min(1.0, age / 0.012 + 0.15) * st.sc
+            if (e > env) { env = e; x = st.x }
+            tail = max(tail, st.amps[k] * 0.35 * st.sc * exp(-age * 3.2))
         }
-        env *= scale; tail *= scale
-        setBase(3 + env * 120 + tail * 30, 5 + env * 140 + tail * 40, 11 + env * 190 + tail * 70)
-        add(0.2, 0.85, 1.0, 25, 50, 120, 0.22 + 0.08 * noise(t * 0.6, 1))
-        add(sx, 0.12, 0.9, 205, 225, 255, env)
-        add(sx, 0.3, 1.4, 120, 160, 255, env * 0.6 + tail * 0.5)
-        add(1 - sx, 0.7, 0.8, 90, 120, 230, tail * 0.5)
+        setBase(40 + env * 180 + tail * 40, 58 + env * 160 + tail * 40, 120 + env * 125 + tail * 40)
+        add(0.2, 0.85, 1.0, 60, 100, 220, 0.4 + 0.1 * nz(t, 0.6, 1))
+        add(x, 0.12, 0.9, 205, 225, 255, env)
+        add(x, 0.3, 1.4, 120, 160, 255, env * 0.6 + tail * 0.5)
+        add(1 - x, 0.7, 0.8, 90, 120, 230, tail * 0.5)
     }
 
-    // 1 CAMPFIRE
     private fun campfire(t: Double) {
-        val f1 = clamp(0.62 + 0.38 * noise(t * 8, 1) + 0.12 * (noise(t * 23, 2) - 0.5), 0.2, 1.0)
-        val f2 = clamp(0.6 + 0.4 * noise(t * 9 + 7, 3), 0.2, 1.0)
-        val f3 = clamp(0.6 + 0.4 * noise(t * 11 + 3, 4), 0.2, 1.0)
-        val f4 = clamp(0.55 + 0.45 * noise(t * 14 + 1, 5), 0.2, 1.0)
-        setBase(18.0, 5.0, 0.0)
-        add(0.5 + 0.1 * (noise(t * 1.8, 6) - 0.5), 1.05, 0.95, 255, 100, 15, 0.9 * f1)
-        add(0.25 + 0.1 * (noise(t * 2.2, 7) - 0.5), 1.0, 0.7, 255, 150, 30, 0.65 * f2)
-        add(0.78 + 0.1 * (noise(t * 2.0, 8) - 0.5), 1.0, 0.7, 255, 60, 0, 0.65 * f3)
-        add(0.5 + 0.06 * (noise(t * 3.1, 9) - 0.5), 0.82, 0.45, 255, 190, 70, 0.5 * f4)
-        add(0.5, 0.15, 0.9, 90, 26, 0, 0.35 * f1)
+        val f1 = clamp(0.62 + 0.38 * nz(t, 8.0, 1) + 0.12 * (nz(t, 23.0, 2) - 0.5), 0.2, 1.0)
+        val f2 = clamp(0.6 + 0.4 * nz(t, 9.0, 3), 0.2, 1.0)
+        val f3 = clamp(0.6 + 0.4 * nz(t, 11.0, 4), 0.2, 1.0)
+        val f4 = clamp(0.55 + 0.45 * nz(t, 14.0, 5), 0.2, 1.0)
+        setBase(115.0, 36.0, 2.0)
+        add(0.5 + 0.1 * (nz(t, 1.8, 6) - 0.5), 1.05, 0.95, 255, 100, 15, 0.9 * f1)
+        add(0.25 + 0.1 * (nz(t, 2.2, 7) - 0.5), 1.0, 0.7, 255, 150, 30, 0.65 * f2)
+        add(0.78 + 0.1 * (nz(t, 2.0, 8) - 0.5), 1.0, 0.7, 255, 60, 0, 0.65 * f3)
+        add(0.5 + 0.06 * (nz(t, 3.1, 9) - 0.5), 0.82, 0.45, 255, 190, 70, 0.5 * f4)
+        add(0.5, 0.15, 0.9, 200, 70, 5, 0.5 * f1)
     }
 
-    // 2 TV SCREEN GLOW
     private val tvPalette = arrayOf(
         intArrayOf(60, 200, 255), intArrayOf(0, 170, 190), intArrayOf(150, 215, 255),
         intArrayOf(30, 110, 200), intArrayOf(205, 240, 255), intArrayOf(10, 130, 150)
     )
 
-    private fun tv(t: Double, dt: Double) {
-        if (!started) {
-            started = true; next = 0.0
-            for (i in 0..2) { c[i] = tvPalette[0][i].toDouble(); tc[i] = c[i]; c2[i] = tvPalette[1][i].toDouble() }
-            ci = 0.7; ti = 0.7; ci2 = 0.4; cx = 0.1; tx = 0.1
-        }
-        if (t >= next) {
-            val p = tvPalette[rnd.nextInt(tvPalette.size)]
-            for (i in 0..2) tc[i] = p[i].toDouble()
-            val q = rnd.nextDouble()
-            ti = if (q < 0.14) 0.12 else if (q < 0.3) 1.0 else 0.35 + rnd.nextDouble() * 0.55
-            tx = 0.02 + rnd.nextDouble() * 0.2
-            next = t + 0.1 + rnd.nextDouble() * (if (rnd.nextDouble() < 0.3) 1.5 else 0.5)
-            val p2 = tvPalette[rnd.nextInt(tvPalette.size)]
-            for (i in 0..2) c2[i] = p2[i].toDouble()
-        }
-        val k = 1 - exp(-dt * 16)
-        val k2 = 1 - exp(-dt * 4)
-        for (i in 0..2) c[i] += (tc[i] - c[i]) * k
-        ci += (ti - ci) * k
-        ci2 += (ti * 0.7 - ci2) * k2
-        cx += (tx - cx) * k2
-        setBase(3 + ci * 10, 6 + ci * 22, 10 + ci * 32)
-        add(cx, 0.32, 1.1, c[0].toInt(), c[1].toInt(), c[2].toInt(), 0.95 * ci)
-        add(0.45, 1.0, 0.8, c2[0].toInt(), c2[1].toInt(), c2[2].toInt(), 0.55 * ci2)
+    private fun tv(t: Double) {
+        var i = scenes.size - 1
+        while (i > 0 && scenes[i].t > t) i--
+        val cur = scenes[i]
+        val prev = scenes[(i + scenes.size - 1) % scenes.size]
+        val e = t - cur.t
+        val k = 1 - exp(-e * 16)
+        val k2 = 1 - exp(-e * 4)
+        val cc = tvPalette[cur.c]
+        val pc = tvPalette[prev.c]
+        val r = pc[0] + (cc[0] - pc[0]) * k
+        val g = pc[1] + (cc[1] - pc[1]) * k
+        val b = pc[2] + (cc[2] - pc[2]) * k
+        val ci = prev.i + (cur.i - prev.i) * k
+        val ci2 = prev.i * 0.7 + (cur.i * 0.7 - prev.i * 0.7) * k2
+        val cx = prev.x + (cur.x - prev.x) * k2
+        val c2 = tvPalette[cur.c2]
+        setBase(15 + ci * 25, 62 + ci * 45, 105 + ci * 65)
+        add(cx, 0.32, 1.1, r.toInt(), g.toInt(), b.toInt(), 0.95 * ci)
+        add(0.45, 1.0, 0.8, c2, 0.55 * ci2)
         add(0.9, 0.7, 0.6, 20, 80, 120, 0.2)
     }
 
-    // 3 EMERGENCY / SIREN
     private fun sirenEnv(p: Double): Double {
         var best = 0.0
         for (k in 0..2) {
             val a = p - k * 0.1
-            if (a >= 0) {
-                val e = exp(-a * 22)
-                if (e > best) best = e
-            }
+            if (a >= 0) best = max(best, exp(-a * 22))
         }
         return best
     }
@@ -253,243 +306,207 @@ class LightingEngine(val mode: Int) {
         val cyc = t % 1.0
         val red = if (cyc < 0.5) sirenEnv(cyc) else 0.0
         val blue = if (cyc >= 0.5) sirenEnv(cyc - 0.5) else 0.0
-        setBase(5 + red * 60, 0.0, 8 + blue * 70)
-        add(0.0, 0.4, 1.0, 255, 20, 20, red)
-        add(0.2, 0.85, 0.7, 255, 40, 30, red * 0.55)
-        add(1.0, 0.4, 1.0, 30, 60, 255, blue)
-        add(0.8, 0.85, 0.7, 40, 90, 255, blue * 0.55)
-        add(0.5, 0.5, 1.0, 60, 0, 90, 0.2)
+        setBase(75 + red * 110, 0.0, 95 + blue * 110)
+        add(0.0, 0.4, 1.0, 255, 20, 20, red); add(0.2, 0.85, 0.7, 255, 40, 30, red * 0.55)
+        add(1.0, 0.4, 1.0, 30, 60, 255, blue); add(0.8, 0.85, 0.7, 40, 90, 255, blue * 0.55)
+        add(0.5, 0.5, 1.0, 120, 0, 160, 0.3)
     }
 
-    // 4 GOLDEN HOUR
     private fun golden(t: Double) {
-        val br = 0.93 + 0.07 * noise(t * 0.4, 1)
+        val br = 0.93 + 0.07 * nz(t, 0.4, 1)
         setBase(150.0, 70.0, 14.0)
-        add(0.9 + 0.03 * sin(t * 0.3), 0.1, 0.9, 255, 190, 90, 0.8 * br)
-        add(0.78 + 0.04 * sin(t * 0.21), 0.0, 0.6, 255, 228, 150, 0.6 * br)
-        add(0.2 + 0.05 * sin(t * 0.17), 0.95, 0.8, 255, 120, 30, 0.55)
-        add(0.5 + 0.3 * sin(t * 0.2), 0.5 + 0.2 * cos(t * 0.17), 0.5, 255, 210, 130, 0.22)
+        add(0.9 + 0.03 * s(t, 1), 0.1, 0.9, 255, 190, 90, 0.8 * br)
+        add(0.78 + 0.04 * s(t, 1, 2.0), 0.0, 0.6, 255, 228, 150, 0.6 * br)
+        add(0.2 + 0.05 * s(t, 1, 4.0), 0.95, 0.8, 255, 120, 30, 0.55)
+        add(0.5 + 0.3 * s(t, 1), 0.5 + 0.2 * c(t, 1, 1.0), 0.5, 255, 210, 130, 0.22)
     }
 
-    // 5 NEON CYBERPUNK
     private fun neon(t: Double) {
-        setBase(8.0, 0.0, 18.0)
-        add(0.5 + 0.4 * sin(t * 0.35), 0.3 + 0.25 * sin(t * 0.5 + 1), 0.6, 255, 20, 140, 0.9)
-        add(0.5 + 0.4 * cos(t * 0.3 + 2), 0.6 + 0.3 * sin(t * 0.4), 0.6, 0, 210, 255, 0.85)
-        add(0.5 + 0.35 * sin(t * 0.22 + 4), 0.5 + 0.4 * cos(t * 0.27), 0.65, 130, 40, 255, 0.65)
-        val gate = noise(t * 1.3, 5) > 0.7
-        val flick = if (gate && noise(t * 30, 4) > 0.5) 0.15 else 1.0
+        setBase(70.0, 8.0, 105.0)
+        add(0.5 + 0.4 * s(t, 2), 0.3 + 0.25 * s(t, 3, 1.0), 0.6, 255, 20, 140, 0.9)
+        add(0.5 + 0.4 * c(t, 2, 2.0), 0.6 + 0.3 * s(t, 3), 0.6, 0, 210, 255, 0.85)
+        add(0.5 + 0.35 * s(t, 1, 4.0), 0.5 + 0.4 * c(t, 2), 0.65, 130, 40, 255, 0.65)
+        val flick = if (nz(t, 1.3, 5) > 0.7 && nz(t, 30.0, 4) > 0.5) 0.15 else 1.0
         add(0.92, 0.22, 0.45, 255, 60, 200, 0.8 * flick)
-        add(0.08, 0.72 + 0.05 * sin(t * 0.7), 0.45, 0, 255, 230, 0.6 + 0.1 * noise(t * 4, 6))
-        add(0.5, 0.95, 0.5, 255, 40, 120, 0.3 + 0.2 * sin(t * 0.9))
+        add(0.08, 0.72 + 0.05 * s(t, 3), 0.45, 0, 255, 230, 0.6 + 0.1 * nz(t, 4.0, 6))
+        add(0.5, 0.95, 0.5, 255, 40, 120, 0.3 + 0.2 * s(t, 4))
     }
 
-    // 6 BIOLUMINESCENCE
     private val bioPalette = arrayOf(
         intArrayOf(0, 255, 220), intArrayOf(0, 170, 255), intArrayOf(40, 255, 180), intArrayOf(0, 120, 200), intArrayOf(90, 255, 255)
     )
 
     private fun bio(t: Double) {
-        if (!started) {
-            started = true; next = 0.3
-        }
-        if (t >= next) {
-            plankton.add(doubleArrayOf(rr(0.1, 0.9), rr(0.3, 0.95), t, rr(2.2, 3.6), rnd.nextInt(bioPalette.size).toDouble()))
-            if (plankton.size > 8) plankton.removeAt(0)
-            next = t + rr(0.5, 1.8)
-        }
-        setBase(0.0, 22.0, 34.0)
-        add(0.5, -0.1, 1.2, 20, 110, 140, 0.5 + 0.15 * sin(t * 0.5))
+        setBase(0.0, 85.0, 110.0)
+        add(0.5, -0.1, 1.2, 20, 110, 140, 0.5 + 0.15 * s(t, 2))
         for (i in 0 until 5) {
             val col = bioPalette[i]
-            val q = sin(t * 0.6 + i * 2)
-            add(
-                0.5 + 0.45 * sin(t * (0.13 + 0.05 * i) + i * 1.7), 0.5 + 0.45 * cos(t * (0.11 + 0.04 * i) + i * 2.3),
-                0.4 + 0.12 * sin(t * 0.4 + i), col, 0.22 + 0.2 * q * q
-            )
+            val q = s(t, 4 + (i % 3), i * 2.0)
+            add(0.5 + 0.45 * s(t, 1 + (i % 2), i * 1.7), 0.5 + 0.45 * c(t, 1 + ((i + 1) % 2), i * 2.3), 0.4 + 0.12 * s(t, 2, i.toDouble()), col, 0.22 + 0.2 * q * q)
         }
-        for (p in plankton) {
-            val u = (t - p[2]) / p[3]
-            if (u < 0 || u > 1) continue
-            add(p[0], p[1] - 0.06 * (t - p[2]), 0.2 + 0.15 * u, bioPalette[p[4].toInt()], 0.8 * sin(PI * u))
+        for (p in plank) {
+            val age = mod(t - p.t, LOOP)
+            val u = age / p.life
+            if (u > 1) continue
+            add(p.x, p.y - 0.06 * age, 0.2 + 0.15 * u, bioPalette[p.c], 0.8 * sin(PI * u))
         }
     }
 
-    // 7 WELDING
-    private fun welding(t: Double, dt: Double) {
-        if (!started) {
-            started = true; on = false; next = 0.5; glow = 0.0; acc = 0.0
+    private fun welding(t: Double) {
+        var on = false
+        var g = 0.0
+        for (a in arcs) {
+            if (t >= a[0] && t < a[1]) { on = true; break }
+            if (t >= a[1]) g = max(g, exp(-(t - a[1]) * 10))
         }
-        if (t >= next) {
-            on = !on
-            next = t + if (on) rr(0.3, 1.5) else rr(0.15, 0.7)
-        }
-        var intensity = 0.0
         if (on) {
-            intensity = 0.55 + 0.45 * noise(t * 60, 6)
-            if (rnd.nextDouble() < 0.12) intensity = 1.0
-            glow = intensity
-            acc += dt * 45
-            while (acc >= 1 && sparks.size < 30) {
-                acc -= 1
-                val ang = rr(-PI * 0.95, -PI * 0.05)
-                val sp = rr(0.25, 0.7)
-                sparks.add(doubleArrayOf(0.5, 0.62, cos(ang) * sp, sin(ang) * sp, 0.0))
-            }
-        } else {
-            glow *= exp(-dt * 10)
-            acc = 0.0
+            var i = 0.55 + 0.45 * nz(t, 60.0, 6)
+            if (hash(floor(t * 60).toInt() * 17) < 0.12) i = 1.0
+            g = i
         }
-        val it = sparks.iterator()
-        while (it.hasNext()) {
-            val p = it.next()
-            p[4] += dt; p[0] += p[2] * dt; p[1] += p[3] * dt; p[3] += 1.1 * dt
-            if (p[4] > 0.7 || p[1] > 1.05) it.remove()
-        }
-        val g = if (on) intensity else glow
-        setBase(6 + g * 40, 8 + g * 55, 14 + g * 110)
-        val x = 0.5 + 0.03 * (noise(t * 9, 7) - 0.5)
-        add(x, 0.6, 0.5 + 0.5 * g, 190, 215, 255, g)
-        add(x, 0.62, 0.22, 255, 255, 255, g * g)
+        setBase(38 + g * 110, 55 + g * 120, 112 + g * 125)
+        val cx = 0.5 + 0.03 * (nz(t, 9.0, 7) - 0.5)
+        add(cx, 0.6, 0.5 + 0.5 * g, 190, 215, 255, g)
+        add(cx, 0.62, 0.22, 255, 255, 255, g * g)
         add(0.5, 0.5, 0.9, 70, 120, 255, 0.45 * g)
-        for (q in sparks) add(q[0], q[1], 0.007, 255, 200, 120, 1 - q[4] / 0.7, true)
+        var n = 0
+        for (sp in sparks) {
+            if (n >= 26) break
+            val age = mod(t - sp.t, LOOP)
+            if (age > 0.7) continue
+            n++
+            add(0.5 + cos(sp.a) * sp.v * age, 0.62 + sin(sp.a) * sp.v * age + 0.55 * age * age, 0.007, 255, 200, 120, 1 - age / 0.7, true)
+        }
     }
 
-    // 8 PASSING HEADLIGHTS
     private fun headlights(t: Double) {
-        if (!started) {
-            started = true; next = 0.6
-        }
-        if (t >= next) {
-            cars.add(doubleArrayOf(t, if (rnd.nextBoolean()) 1.0 else -1.0, rr(1.6, 3.4), if (rnd.nextDouble() < 0.55) 1.0 else 0.0, rr(0.5, 0.68)))
-            next = t + rr(3.0, 7.0)
-        }
         var gl = 0.0
         add(0.08, 0.05, 0.6, 255, 190, 90, 0.25)
         add(0.9, 0.1, 0.5, 200, 230, 255, 0.18)
-        val it = cars.iterator()
-        while (it.hasNext()) {
-            val car = it.next()
-            val u = (t - car[0]) / car[2]
-            if (u > 1) { it.remove(); continue }
+        for (car in cars) {
+            val age = mod(t - car.t, LOOP)
+            val u = age / car.dur
+            if (u > 1) continue
             val bell = sin(PI * u).pow(1.5)
-            val x = if (car[1] > 0) -0.4 + 1.8 * u else 1.4 - 1.8 * u
-            val warm = car[3] > 0.5
-            val r = if (warm) 255 else 190
-            val g = if (warm) 215 else 220
-            val b = if (warm) 140 else 255
-            add(x, car[4], 0.8, r, g, b, 0.95 * bell)
-            add(x - car[1] * 0.12, car[4] + 0.02, 0.35, 255, 255, 255, 0.55 * bell)
+            val x = if (car.dir > 0) -0.4 + 1.8 * u else 1.4 - 1.8 * u
+            val r = if (car.warm) 255 else 190
+            val g = if (car.warm) 215 else 220
+            val b = if (car.warm) 140 else 255
+            add(x, car.y, 0.8, r, g, b, 0.95 * bell)
+            add(x - car.dir * 0.12, car.y + 0.02, 0.35, 255, 255, 255, 0.55 * bell)
             add(x, 0.88, 0.6, r, g, b, 0.4 * bell)
             gl = max(gl, bell)
         }
-        setBase(5 + gl * 30, 7 + gl * 28, 13 + gl * 22)
+        setBase(68 + gl * 170, 76 + gl * 160, 112 + gl * 130)
     }
 
-    // 9 CLUB / PARTY STROBE
-    private val clubPalette = arrayOf(
-        intArrayOf(0, 255, 110), intArrayOf(150, 60, 255), intArrayOf(255, 40, 200), intArrayOf(40, 120, 255), intArrayOf(255, 230, 60)
-    )
-
-    private fun club(t: Double) {
-        val bp = t % 0.5
-        val beat = floor(t / 0.5).toInt()
-        val env = exp(-bp * 6)
-        val cyc = t % 8
-        val strobe = cyc > 6.8 && (t * 12) % 1 < 0.3
-        setBase(6.0, 0.0, 10.0)
-        for (i in 0 until 5) {
-            val col = clubPalette[(i + beat) % 5]
-            add(
-                0.5 + 0.5 * sin(t * (0.9 + 0.3 * i) + i * 1.3), 0.5 + 0.45 * cos(t * (0.7 + 0.2 * i) + i * 0.9),
-                0.5, col, 0.5 + 0.4 * env
-            )
-        }
-        add(0.5, 0.5, 1.2, clubPalette[beat % 5], 0.3 * env)
-        if (strobe) add(0.5, 0.5, 2.0, 255, 255, 255, 1.0)
-    }
-
-    // 10 TACTICAL RED
     private fun tactical(t: Double) {
-        val p = 0.5 + 0.5 * sin(t * 2.6)
-        val fl = if (noise(t * 40, 8) > 0.92) 0.5 else 1.0
-        setBase(28 + 20 * p, 0.0, 0.0)
+        val p = 0.5 + 0.5 * s(t, 6)
+        val fl = if (nz(t, 40.0, 8) > 0.92) 0.5 else 1.0
+        setBase(112 + 50 * p, 0.0, 0.0)
         add(0.5, 0.0, 1.0, 255, 15, 10, (0.35 + 0.65 * p) * fl)
         add(0.05, 0.55, 0.7, 255, 30, 20, (0.3 + 0.3 * p) * fl)
         add(0.95, 0.55, 0.7, 255, 30, 20, (0.3 + 0.3 * p) * fl)
-        add(0.5 + 0.55 * sin(t * 2.6), 0.55 + 0.1 * sin(t * 1.3), 0.5, 255, 60, 40, 0.55)
+        add(0.5 + 0.55 * s(t, 6), 0.55 + 0.1 * s(t, 3), 0.5, 255, 60, 40, 0.55)
     }
 
-    // 11 AURORA
     private fun aurora(t: Double) {
-        setBase(2.0, 8.0, 16.0)
-        add(0.2 + 0.3 * sin(t * 0.12), 0.15 + 0.1 * sin(t * 0.2), 0.7, 70, 255, 150, 0.6 + 0.25 * sin(t * 0.35))
-        add(0.7 + 0.25 * sin(t * 0.09 + 2), 0.2 + 0.1 * sin(t * 0.17 + 1), 0.7, 40, 230, 190, 0.5)
-        add(0.5 + 0.3 * sin(t * 0.15 + 4), 0.05, 0.65, 150, 80, 230, 0.4 + 0.2 * sin(t * 0.3 + 1))
-        add(0.4 + 0.2 * sin(t * 0.1), 0.38 + 0.08 * sin(t * 0.23), 0.5, 120, 255, 170, 0.3 * (0.5 + 0.5 * sin(t * 0.5)))
-        add(0.5, 1.0, 0.8, 10, 30, 70, 0.4)
+        setBase(6.0, 60.0, 80.0)
+        add(0.2 + 0.3 * s(t, 1), 0.15 + 0.1 * s(t, 2), 0.7, 70, 255, 150, 0.6 + 0.25 * s(t, 2))
+        add(0.7 + 0.25 * s(t, 1, 2.0), 0.2 + 0.1 * s(t, 2, 1.0), 0.7, 40, 230, 190, 0.5)
+        add(0.5 + 0.3 * s(t, 1, 4.0), 0.05, 0.65, 150, 80, 230, 0.4 + 0.2 * s(t, 2, 1.0))
+        add(0.4 + 0.2 * s(t, 1), 0.38 + 0.08 * s(t, 2), 0.5, 120, 255, 170, 0.3 * (0.5 + 0.5 * s(t, 3)))
+        add(0.5, 1.0, 0.8, 30, 90, 190, 0.5)
     }
 
-    // 12 FIREWORKS
-    private val fwPalette = arrayOf(
-        intArrayOf(255, 200, 60), intArrayOf(255, 60, 60), intArrayOf(80, 140, 255),
-        intArrayOf(80, 255, 120), intArrayOf(255, 90, 220), intArrayOf(255, 255, 255)
-    )
-
-    private fun fireworks(t: Double) {
-        if (!started) {
-            started = true; next = 0.3
-        }
-        if (t >= next) {
-            val b = DoubleArray(14)
-            b[0] = t; b[1] = rr(0.15, 0.85); b[2] = rr(0.12, 0.5); b[3] = rnd.nextInt(fwPalette.size).toDouble()
-            for (i in 0 until 10) b[4 + i] = rr(0.0, PI * 2)
-            bursts.add(b)
-            if (bursts.size > 4) bursts.removeAt(0)
-            next = t + rr(0.4, 1.6)
-        }
-        var flashMax = 0.0
-        var fc = fwPalette[5]
-        setBase(4.0, 4.0, 10.0)
-        for (b in bursts) {
-            val age = t - b[0]
-            if (age > 2.2) continue
-            val col = fwPalette[b[3].toInt()]
-            val f = if (age < 0.05) age / 0.05 else exp(-(age - 0.05) * 3.2)
-            val r = 0.3 + 0.5 * (1 - exp(-age * 4))
-            add(b[1], b[2], r, col, f)
-            add(b[1], b[2], 0.15, 255, 255, 255, f * 0.7)
-            if (f > flashMax) { flashMax = f; fc = col }
-            val out = (1 - exp(-age * 2.5)) * 0.35
-            for (k in 0 until 10) {
-                val a = b[4 + k]
-                val tw = 0.6 + 0.4 * sin(age * 30 + k * 2)
-                add(b[1] + cos(a) * out, b[2] + sin(a) * out + 0.06 * age * age, 0.008, col, max(0.0, 1 - age / 1.8) * tw, true)
-            }
-        }
-        setBase(4 + fc[0] * 0.2 * flashMax, 4 + fc[1] * 0.2 * flashMax, 10 + fc[2] * 0.2 * flashMax)
-    }
-
-    // 13 SCI-FI ALIEN GLOW
     private fun alien(t: Double) {
-        val g = 0.55 + 0.45 * noise(t * 1.7, 10)
-        val m = if (noise(t * 8, 12) > 0.88) 0.2 else 1.0
-        setBase(0.0, 10.0, 3.0)
-        add(0.5 + 0.1 * sin(t * 0.3), 0.35, 0.8, 130, 255, 40, 0.75 * g * m)
-        add(0.2, 0.8, 0.6, 0, 255, 120, 0.45 * (0.5 + 0.5 * sin(t * 0.7 + 1)) * m)
-        add(0.85, 0.6, 0.55, 190, 255, 60, 0.4 * noise(t * 1.1, 11) * m)
-        add(0.5, ((t * 0.25) % 1.3) - 0.15, 0.4, 160, 255, 120, 0.45 * m)
+        val g = 0.55 + 0.45 * nz(t, 1.7, 10)
+        val m = if (nz(t, 8.0, 12) > 0.88) 0.2 else 1.0
+        setBase(22.0, 100.0, 16.0)
+        add(0.5 + 0.1 * s(t, 1), 0.35, 0.8, 130, 255, 40, 0.75 * g * m)
+        add(0.2, 0.8, 0.6, 0, 255, 120, 0.45 * (0.5 + 0.5 * s(t, 2, 1.0)) * m)
+        add(0.85, 0.6, 0.55, 190, 255, 60, 0.4 * nz(t, 1.1, 11) * m)
+        add(0.5, ((t * 4 / LOOP) % 1) * 1.3 - 0.15, 0.4, 160, 255, 120, 0.45 * m)
     }
 
-    // 14 MOONLIT FOG
-    private fun fog(t: Double) {
-        setBase(14.0, 20.0, 30.0)
-        add(0.8, 0.05, 0.8, 190, 210, 240, 0.5 + 0.05 * sin(t * 0.4))
-        for (i in 0 until 4) {
-            add(
-                0.5 + 0.5 * sin(t * (0.05 + 0.02 * i) + i * 2), 0.45 + 0.4 * cos(t * (0.04 + 0.015 * i) + i * 1.3),
-                0.55, 120, 140, 170, 0.25 + 0.12 * sin(t * 0.2 + i)
-            )
+    private fun hsv(h0: Double, sat: Double, v: Double): IntArray {
+        val h = mod(h0, 360.0) / 60
+        val i = floor(h).toInt()
+        val f = h - i
+        val p = v * (1 - sat)
+        val q = v * (1 - sat * f)
+        val u = v * (1 - sat * (1 - f))
+        val (r, g, b) = when (i) {
+            0 -> Triple(v, u, p); 1 -> Triple(q, v, p); 2 -> Triple(p, v, u)
+            3 -> Triple(p, q, v); 4 -> Triple(u, p, v); else -> Triple(v, p, q)
+        }
+        return intArrayOf((r * 255).toInt(), (g * 255).toInt(), (b * 255).toInt())
+    }
+
+    private fun colourCycle(t: Double) {
+        val h = t / LOOP * 360
+        val a = hsv(h, 0.75, 0.82)
+        val b = hsv(h + 120, 0.8, 1.0)
+        val cc = hsv(h + 240, 0.8, 1.0)
+        setBase(a[0].toDouble(), a[1].toDouble(), a[2].toDouble())
+        add(0.5 + 0.4 * s(t, 1), 0.3, 0.9, b, 0.6)
+        add(0.5 + 0.4 * c(t, 1), 0.75, 0.9, cc, 0.6)
+    }
+
+    private fun concert(t: Double) {
+        val beat = 0.9 + 0.1 * s(t, 15)
+        setBase(80.0, 20.0, 110.0)
+        add(0.5 + 0.4 * s(t, 2), 0.3 + 0.2 * s(t, 3, 1.0), 0.7, 255, 40, 170, 0.9 * beat)
+        add(0.5 + 0.4 * c(t, 1, 1.0), 0.6 + 0.25 * s(t, 2), 0.7, 50, 90, 255, 0.9 * beat)
+        add(0.5 + 0.35 * s(t, 1, 3.0), 0.5 + 0.35 * c(t, 3), 0.7, 150, 60, 255, 0.8)
+        add(0.5 + 0.45 * c(t, 3, 2.0), 0.85, 0.5, 255, 150, 60, 0.45 * beat)
+    }
+
+    private fun diya(t: Double) {
+        setBase(115.0, 48.0, 6.0)
+        for (i in 0 until 5) {
+            val f = clamp(0.8 + 0.2 * nz(t, 7.0 + i, i + 1), 0.5, 1.0)
+            add(0.1 + i * 0.2, 0.97, 0.5, 255, 150, 30, 0.6 * f)
+        }
+        add(0.5, 0.45, 1.0, 255, 120, 25, 0.35)
+        add(0.5, 0.05, 0.9, 190, 70, 10, 0.4)
+        for (w in twinkles) {
+            val tw = max(0.0, s(t, w.k, w.ph))
+            add(w.x, w.y, 0.012, 255, 225, 150, tw.pow(6) * 0.9, true)
+        }
+    }
+
+    private val rainX = doubleArrayOf(0.15, 0.35, 0.55, 0.72, 0.9)
+
+    private fun rainy(t: Double) {
+        setBase(70.0, 88.0, 115.0)
+        add(0.5, 0.0, 1.2, 120, 150, 200, 0.6)
+        for (i in 0 until 5) add(rainX[i], mod(t / LOOP * (1 + (i % 3)) + i * 0.21, 1.0) * 1.3 - 0.15, 0.3, 150, 185, 230, 0.35)
+        add(0.25, 0.3, 0.5, 255, 190, 110, 0.35 + 0.1 * s(t, 3))
+        add(0.7, 0.2, 0.45, 255, 150, 90, 0.3 + 0.1 * s(t, 2, 1.0))
+        add(0.5, 0.65, 0.5, 120, 200, 255, 0.3 + 0.1 * s(t, 4, 2.0))
+    }
+
+    private fun nightDrive(t: Double) {
+        val u = (t % 3) / 3
+        val bell = sin(PI * u).pow(1.2)
+        add(1.3 - 1.6 * u, 0.2, 0.55, 255, 140, 30, 0.7 * bell)
+        add(1.3 - 1.6 * u, 0.5, 0.8, 255, 130, 40, 0.3 * bell)
+        val v = (t % 5) / 5
+        val b2 = sin(PI * v).pow(1.5)
+        add(-0.3 + 1.6 * v, 0.55, 0.7, 170, 205, 255, 0.55 * b2)
+        add(0.5, 1.0, 0.9, 40, 120, 200, 0.45)
+        setBase(48 + 40 * bell + 15 * b2, 60 + 25 * bell + 25 * b2, 105 + 5 * bell + 20 * b2)
+    }
+
+    private val poolCols = arrayOf(intArrayOf(120, 255, 255), intArrayOf(60, 220, 255), intArrayOf(0, 200, 230))
+
+    private fun pool(t: Double) {
+        setBase(0.0, 120.0, 150.0)
+        add(0.5, 0.0, 1.2, 150, 255, 255, 0.5)
+        for (i in 0 until 8) {
+            val q = s(t, 5 + (i % 4), i * 1.3)
+            add(0.5 + 0.45 * s(t, 3 + (i % 3), i * 1.1), 0.5 + 0.45 * c(t, 4 + (i % 2), i * 0.9), 0.3, poolCols[i % 3], 0.3 + 0.25 * q * q)
         }
     }
 }
