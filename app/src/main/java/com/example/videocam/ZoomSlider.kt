@@ -234,11 +234,15 @@ class ZoomSlider(ctx: Context) : View(ctx) {
         }
     }
 
+    private val tilt by lazy { Anim.VelocityTilt(this, 3f) }
+
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (wheel) return wheelTouch(e)
         if (!isEnabled) return false
         when (e.actionMasked) {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> tilt.release()
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                tilt.move(e.rawX)
                 if (e.actionMasked == MotionEvent.ACTION_DOWN) onInteraction?.invoke()
                 parent?.requestDisallowInterceptTouchEvent(true)
                 val f = ((e.x - pad) / (width - 2 * pad)).coerceIn(0f, 1f)

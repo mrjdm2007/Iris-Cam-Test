@@ -65,6 +65,7 @@ data class Config(
     var gridFlip: Int = 0,
     var previewP: Int = 540,         // video preview stream height: 540p by default (light on the GPU/CPU)
     var previewPhotoP: Int = 720,    // photo preview stream height: 720p by default
+    var filmGrainPct: Int = 100,     // vintage film looks: how much of the artificial grain to keep (0-100%)
     var antiband: Int = 0,           // 0 = auto, 1 = 50 Hz, 2 = 60 Hz, 3 = off
     var zoomMethod: Int = 0,         // 0 = zoom ratio, 1 = crop region
     var peak: Int = 0,               // focus peaking: 0 = off, 1 = low, 2 = medium, 3 = high
@@ -159,6 +160,7 @@ data class Config(
         gridFlip = o.gridFlip
         previewP = o.previewP
         previewPhotoP = o.previewPhotoP
+        filmGrainPct = o.filmGrainPct
         antiband = o.antiband
         zoomMethod = o.zoomMethod
         peak = o.peak
@@ -254,6 +256,7 @@ data class Config(
         .put("gridFlip", gridFlip)
         .put("previewP", previewP)
         .put("previewPhotoP", previewPhotoP)
+        .put("filmGrainPct", filmGrainPct)
         .put("antiband", antiband)
         .put("zoomMethod", zoomMethod)
         .put("peak", peak)
@@ -409,6 +412,7 @@ data class Config(
                 // v19: the untouched 720p default becomes 480p; an explicit 1080p/480p choice is kept
                 previewP = o.optInt("previewP", d.previewP).let { if (oldVersion < 19 && it == 720) 540 else if (oldVersion < 24 && it == 480) 540 else it },
                 previewPhotoP = o.optInt("previewPhotoP", d.previewPhotoP),
+                filmGrainPct = o.optInt("filmGrainPct", d.filmGrainPct).coerceIn(0, 100),
                 antiband = o.optInt("antiband", d.antiband),
                 zoomMethod = o.optInt("zoomMethod", d.zoomMethod),
                 peak = o.optInt("peak", d.peak),

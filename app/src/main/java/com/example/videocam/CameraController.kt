@@ -559,7 +559,7 @@ class CameraController(
 
     private fun previewSize(): Size {
         if (highSpeed) return Size(cfg.width, cfg.height)
-        val maxH = if (portraitHeavy()) 240 else if (portraitMatting()) 360 else cfg.previewP.coerceIn(240, 1080) // 1080p60 portrait: 240p preview
+        val maxH = if (portraitHeavy()) 240 else cfg.previewP.coerceIn(240, 1080) // 1080p60 portrait: 240p preview
         val all = map?.getOutputSizes(SurfaceTexture::class.java)?.filter { it.width * 9 == it.height * 16 } ?: emptyList()
         val opts = all.filter { it.height <= maxH }
         return opts.maxByOrNull { it.width } ?: all.minByOrNull { it.width } ?: Size(1280, 720)
@@ -1041,7 +1041,7 @@ class CameraController(
     /** Looks (and LUTs) stay available with Portrait video up to 1440p at 30 fps. 1080p 60 fps records without a look. */
     fun portraitLooksAllowed(): Boolean {
         val outH = if (cfg.outH in 1 until cfg.height) cfg.outH else cfg.height
-        return outH <= 1440 && cfg.fps <= 30 && !portraitMatting()
+        return outH <= 1440 && cfg.fps <= 30
     }
 
     /** Only above 1440p does portrait video run with stabilization and noise reduction fully off. 1440p30 and 1080p60 keep stabilization. */
@@ -1915,14 +1915,8 @@ class CameraController(
     /** Largest portrait-video blur: 16% on the rear cameras, 11% on the selfie camera. */
     private fun portraitMaxPct(): Float = if (isFrontCamera(cfg.cameraId)) 11f else 16f
 
-    /** Heavy portrait model (alpha matting + edge refinement) is selectable at 1080p and 1440p, 30 fps or less. */
-    fun portraitModelChoiceAvailable(): Boolean {
-        val outH = if (cfg.outH in 1 until cfg.height) cfg.outH else cfg.height
-        return cfg.mode == 0 && cfg.portraitVideo && (outH == 1080 || outH == 1440) && cfg.fps <= 30
-    }
-
-    /** True while the Heavy portrait model is in use: eye AF off, looks off, 360p preview. */
-    fun portraitMatting(): Boolean = cfg.portraitVideoHeavy && portraitVideoActive() && portraitModelChoiceAvailable()
+    /** Better edge refinement (finer cut-out pass + hair-aware matte) switches on above 6% blur and off again below 5.5%. */
+    private var edgeRefine = false
 
     private fun portraitTargetPct(): Float {
         if (!portraitGateOpen()) return 0f
@@ -1979,7 +1973,8 @@ class CameraController(
         val wantPct = portraitTargetPct()
         // segmentation runs 5 times a second when the wanted blur is under 3%, otherwise 7 times a second
         c.segIntervalNs = if (wantPct < 3f) 200_000_000L else 142_857_143L
-        c.matting = portraitMatting()
+        edgeRefine = if (edgeRefine) wantPct > 5.5f else wantPct > 6.5f
+        c.matting = edgeRefine
         val maxPct = portraitMaxPct()
         // Smart: blur radius fixed at the 12% maximum, strength 0..1 of it. Manual: the radius is the chosen amount
         // and the strength is simply on (1) whenever a face is there.
@@ -2085,7 +2080,6 @@ class CameraController(
     private var clearPending = false
 
     fun setEyeFocus(nx0: Float, ny0: Float, sizeFrac: Float = 0.05f) {
-        if (portraitMatting()) return // Heavy portrait model: eye autofocus off to save load
         if (highSpeed || session == null || manualFocus || afRegion != null || afLocked) return
         if (pointingVertical) return
         if ((chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) <= 0) return

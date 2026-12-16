@@ -158,7 +158,18 @@ object RawDeveloper {
         val gridA = grid
         val colsA = cols
         val rowsA = rows
-        val lin = FloatArray(w * h)
+        // Copy the raw plane out of the camera's buffer first (sequentially, one row at a time). Reading it lazily from
+        // several threads while the Image could be released made some shots come out as horizontal lines.
+        val raw = ShortArray(w * h)
+        for (y in 0 until h) {
+            try {
+                sb.position(y * rowShorts)
+                sb.get(raw, y * w, w)
+            } catch (_: Exception) {
+                break
+            }
+        }
+        val lin = ShortArray(w * h)
         Perf.parallelFor(h) { y ->
             val py = y and 1
             var r0 = 0
@@ -173,9 +184,10 @@ object RawDeveloper {
             val rowBase = y * rowShorts
             for (x in 0 until w) {
                 val p = (py shl 1) or (x and 1)
-                var v = (sb.get(rowBase + x).toInt() and 0xFFFF).toFloat()
-                v = (v - black[p]) / (whiteLevel - black[p])
-                if (v < 0f) v = 0f
+                var v = (raw[y * w + x].toInt() and 0xFFFF).toFloat()
+                val den = whiteLevel - black[p]
+                v = if (den > 0f) (v - black[p]) / den else 0f
+                if (v < 0f || v.isNaN()) v = 0f
                 if (gridA != null) {
                     val sc = shCh[p]
                     val fx = x.toFloat() / (w - 1) * (colsA - 1)
@@ -191,7 +203,7 @@ object RawDeveloper {
                     // shading gains are per colour channel; keep only the brightness part (their average) so no colour is introduced
                     v *= (top + (bot - top) * rf)
                 }
-                lin[y * w + x] = v * norm
+                lin[y * w + x] = (v * norm * 65535f).coerceIn(0f, 65535f).toInt().toShort()
             }
         }
         val lut = FloatArray(4096) { i ->
@@ -215,7 +227,8 @@ object RawDeveloper {
                 val rn = y1 * w
                 for (x in 0 until w) {
                     val x1 = if (x < w - 1) x + 1 else x - 1
-                    val v = (lin[rc + x] + lin[rc + x1] + lin[rn + x] + lin[rn + x1]) * 0.25f
+                    val v = (((lin[rc + x].toInt() and 0xFFFF) + (lin[rc + x1].toInt() and 0xFFFF) +
+                        (lin[rn + x].toInt() and 0xFFFF) + (lin[rn + x1].toInt() and 0xFFFF)) * 0.25f) / 65535f
                     val g = lut[(v.coerceIn(0f, 1f) * 4095f).toInt()].toInt()
                     buf[by * w + x] = (0xFF shl 24) or (g shl 16) or (g shl 8) or g
                 }

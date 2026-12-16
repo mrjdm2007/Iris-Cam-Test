@@ -65,7 +65,21 @@ object SettingsGuide {
         Entry("Utilities", "Storage and battery", "Shows estimates of available storage, recording time and battery level. Actual recording time depends on bitrate, codec, resolution and device activity."),
         Entry("Utilities", "Wireless laptop monitor", "Starts a local Wi-Fi camera monitor. Connect the phone and Mac to the same Wi-Fi network, then open the displayed URL and PIN in a browser. Wired ADB monitoring is not supported."),
         Entry("Utilities", "Edit layout", "Lets you reposition supported panels and adjust their size. Portrait and landscape positions are saved separately. Reset restores defaults."),
-        Entry("Utilities", "Phone capabilities", "Lists camera capabilities reported by Android for the active device. Support can differ between lenses and recording modes.")
+        Entry("Utilities", "Phone capabilities", "Lists camera capabilities reported by Android for the active device. Support can differ between lenses and recording modes."),
+        Entry("Night and lighting", "Lighting conditions", "Turns the phone screen into a moving light source for shooting in the dark. Pick a condition (storm, campfire, neon, window light, soft daylight and more); the screen goes to full brightness and shows moving coloured light. Point the screen at your subject (a second phone works well) and shoot with another camera. Each effect repeats every 15 seconds."),
+        Entry("Night and lighting", "Screen light", "A plain lamp: the whole screen glows in one warm-to-cool colour at the brightness you choose. Lighting conditions is the moving version; switch between them from the buttons on this screen."),
+        Entry("Night and lighting", "Lighting on the monitor page", "The laptop or tablet monitor page has the same lighting conditions, so a monitor device can be your picture monitor and a light at the same time. Browsers cannot raise brightness themselves, so turn the device's brightness up."),
+        Entry("Night and lighting", "Monitor link", "The wireless monitor always uses the same address (your phone's Wi-Fi address with :8080), so you can save the link. Both devices must be on the same Wi-Fi."),
+        Entry("Looks", "LUT button", "Tap it to switch your chosen look on or off for both photos and video. In video, press and hold it to show or hide the look on the preview only; the recording still follows your look setting."),
+        Entry("Looks", "Vintage film looks", "Four old-film colour styles (faded rose, teal cross-process, sea mist, lavender haze) with real-looking grain. In video they also add the flicker, dust and scratches of a running film print. Photos get the grain, a soft vignette and a few dust specks."),
+        Entry("Looks", "Film grain amount", "Appears in the LOOKS panel when a vintage film look is selected. Lower it if the grain looks too strong; 0% keeps the colours but removes the grain. It applies to preview, photos and video."),
+        Entry("Looks", "Infrared looks", "Imitate infrared photography. False Colour turns leaves pink and skies cyan; Black and White makes leaves glow white and skies go dark. It is a colour effect applied to a normal picture, not a real infrared sensor."),
+        Entry("Looks", "RAW Monochrome", "Builds a black and white photo straight from the sensor's raw brightness data, before any colour processing, so tones are cleaner than turning a colour photo grey. Needs a lens that supports RAW; videos use normal black and white instead."),
+        Entry("Portrait", "Smart blur (video)", "Blur strength follows how far away your subject is on the focus slider: none far away, up to 16% close up (11% on the selfie camera). Manual keeps one amount."),
+        Entry("Portrait", "Edge refinement", "Above about 6% blur, portrait video automatically uses a sharper cut-out pass and a hair-aware outline, so hair and shoulders blend better. It switches off again below that to save battery."),
+        Entry("Portrait", "Cut-out update speed", "The subject cut-out refreshes 5 times a second when blur is under 3% and 7 times a second above that, balancing smoothness and battery."),
+        Entry("Preview", "Preview quality", "Video preview defaults to 540p and photo preview to 720p. Only what you see on screen changes; recorded video and saved photos keep their full quality."),
+        Entry("Utilities", "Hold to reset", "Some buttons, such as Reset in layout editing, need a press and hold until they fill up. This prevents accidental resets.")
     )
 
     fun show(activity: Activity) {

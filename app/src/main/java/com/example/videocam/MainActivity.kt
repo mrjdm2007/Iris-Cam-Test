@@ -337,6 +337,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         store = Store(this)
         cfg = store.load("last") ?: Config()
+        FilmFx.userScale = cfg.filmGrainPct / 100f
         cfg.mode = 1 // the app always opens in photo mode
         cfg.portrait = true
         cfg.ratio = 0
@@ -617,7 +618,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (active) 0x33FFFFFF else 0x33D0BCFF
     )
 
+    private val activeState = java.util.WeakHashMap<View, Boolean>()
+
     private fun setActive(t: TextView, on: Boolean) {
+        val before = activeState.put(t, on)
+        if (before != null && before != on && t.isShown) Anim.squash(t) // toggle squash
         t.background = chipBg(on)
         t.setTextColor(if (on) 0xFF381E72.toInt() else 0xFFF3F0E8.toInt())
         t.elevation = dp(if (on) 2 else 0).toFloat()
@@ -959,6 +964,37 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     }
                 })
             }, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(6) })
+        }
+        if (FilmFx.isFilm(cfg.filterId)) {
+            val grainLabel = TextView(this).apply {
+                text = "FILM GRAIN · ${cfg.filmGrainPct}%"
+                setTextColor(0xFFF3F0E8.toInt()); textSize = 12f; setPadding(0, dp(10), 0, 0)
+            }
+            box.addView(grainLabel, LinearLayout.LayoutParams(MATCH, WRAP))
+            box.addView(SeekBar(this).apply {
+                max = 100
+                progress = cfg.filmGrainPct
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                        grainLabel.text = "FILM GRAIN · $value%"
+                        if (fromUser) {
+                            cfg.filmGrainPct = value
+                            FilmFx.userScale = value / 100f
+                            cfgDirty = true
+                            applyBwLook()
+                        }
+                    }
+                    override fun onStartTrackingTouch(bar: SeekBar?) {}
+                    override fun onStopTrackingTouch(bar: SeekBar?) {
+                        store.save("last", cfg)
+                        if (cfg.mode == 0) streamChanged()
+                    }
+                })
+            }, LinearLayout.LayoutParams(MATCH, WRAP))
+            box.addView(TextView(this).apply {
+                text = "Lowers the artificial grain of the four Vintage Film looks. Photos, preview and video all follow it."
+                setTextColor(0xFFBDB8C5.toInt()); textSize = 10f; setPadding(0, dp(2), 0, dp(6))
+            })
         }
         addRgbChannel("RED", cfg.rgbRed) { cfg.rgbRed = it }
         addRgbChannel("GREEN", cfg.rgbGreen) { cfg.rgbGreen = it }
@@ -1764,7 +1800,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // ----- edit layout panel -----
         val done = chip("Done") { setEditing(false) }
         val mirror = chip("Mirror left/right") { mirrorLayout() }
-        val reset = chip("Reset") { resetLayout() }
+        val reset = chip("Hold to reset") { toast("Press and hold to reset the layout") }.also { Anim.holdToConfirm(it, 800) { resetLayout() } }
         val editActions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             listOf(done, mirror, reset).forEach {
@@ -2535,20 +2571,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
     /** Smart blur / Manual radio choice plus the fixed amount for Manual. [video] picks the 0-100 video amount or the 0-200 photo amount. */
     private fun addBlurModeControls(box: LinearLayout, video: Boolean) {
         val light = 0xFFF3F0E8.toInt()
-        val group = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
-        val smart = RadioButton(this).apply {
-            id = View.generateViewId()
-            text = if (video) "Smart blur: follows the subject's distance (0-12%)" else "Smart blur: follows the subject's distance"
-            setTextColor(light)
+        val modeNote = TextView(this).apply {
+            text = if (video) "Smart: the blur follows the subject's distance (0-16%, selfie 0-11%) · Manual: it stays at the amount below"
+            else "Smart: the blur follows the subject's distance · Manual: it stays at the amount below"
+            setTextColor(0xFFBDB8C7.toInt()); textSize = 11f; setPadding(0, dp(6), 0, dp(2))
         }
-        val manual = RadioButton(this).apply {
-            id = View.generateViewId()
-            text = "Manual: the blur stays at the amount below"
-            setTextColor(light)
-        }
-        group.addView(smart)
-        group.addView(manual)
-        group.check(if (cfg.portraitSmart) smart.id else manual.id)
         val label = TextView(this).apply { setTextColor(light); textSize = 12f; setPadding(0, dp(8), 0, 0) }
         val bar = SeekBar(this).apply {
             max = if (video) 100 else 200
@@ -2559,11 +2586,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
             label.text = if (cfg.portraitSmart) "MANUAL AMOUNT · off while Smart blur is on" else "MANUAL AMOUNT · $v%"
             bar.isEnabled = !cfg.portraitSmart
         }
-        group.setOnCheckedChangeListener { _, id ->
-            cfg.portraitSmart = id == smart.id
-            cfgDirty = true
-            refresh()
-        }
         bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
                 if (video) cfg.portraitVideoBlur = value else cfg.portraitBlurPercent = value
@@ -2573,7 +2595,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
-        box.addView(group)
+        val seg = Anim.GlideSegment(this, listOf("Smart blur", "Manual"), if (cfg.portraitSmart) 0 else 1) { i ->
+            cfg.portraitSmart = i == 0
+            cfgDirty = true
+            refresh()
+        }
+        box.addView(seg, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(4) })
+        box.addView(modeNote)
         box.addView(label)
         box.addView(bar, LinearLayout.LayoutParams(MATCH, WRAP))
         refresh()
@@ -2841,50 +2869,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         box.addView(info)
         box.addView(check)
-        // Model choice at 1080p / 1440p, 30 fps or less
-        val outHNow = if (cfg.outH in 1 until cfg.height) cfg.outH else cfg.height
-        val modelOffered = (outHNow == 1080 || outHNow == 1440) && cfg.fps <= 30 || !cfg.portraitVideo
-        var heavyPick = cfg.portraitVideoHeavy
-        if (modelOffered) {
-            box.addView(TextView(this).apply {
-                text = "Segmentation model (1080p and 1440p at 30 fps)"
-                setTextColor(light)
-                textSize = 13f
-                setPadding(0, dp(10), 0, dp(2))
-            })
-            val group = android.widget.RadioGroup(this)
-            val basic = android.widget.RadioButton(this).apply {
-                text = "Basic · normal cut-out, settings as before"
-                setTextColor(light)
-                id = View.generateViewId()
-                isChecked = !heavyPick
-            }
-            val heavy = android.widget.RadioButton(this).apply {
-                text = "Heavy · alpha matting (continuous 0-1 alpha) with edge refinement for hair. Eye AF off, looks off, 360p preview"
-                setTextColor(light)
-                id = View.generateViewId()
-                isChecked = heavyPick
-            }
-            group.addView(basic)
-            group.addView(heavy)
-            group.setOnCheckedChangeListener { _, checked -> heavyPick = checked == heavy.id }
-            box.addView(group)
-        }
         addBlurModeControls(box, true)
         MaterialAlertDialogBuilder(this)
             .setTitle("Portrait video")
             .setView(ScrollView(this).apply { addView(box) })
-            .setPositiveButton("Done") { _, _ ->
-                val changed = modelOffered && heavyPick != cfg.portraitVideoHeavy
-                if (modelOffered) cfg.portraitVideoHeavy = heavyPick
-                setPortraitVideo(check.isChecked)
-                if (changed && check.isChecked == cfg.portraitVideo) {
-                    cfgDirty = true
-                    store.save("last", cfg)
-                    if (cfg.mode == 0) streamChanged()
-                    refreshUi()
-                }
-            }
+            .setPositiveButton("Done") { _, _ -> setPortraitVideo(check.isChecked) }
             .setNegativeButton("Cancel", null)
             .show()
     }
@@ -4215,6 +4204,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             return
         }
         cfg.copyFrom(p)
+        FilmFx.userScale = cfg.filmGrainPct / 100f
         store.save("last", cfg)
         beginCameraTransition()
         cam.reopen()

@@ -15,7 +15,11 @@ object FilmFx {
     fun isFilm(id: Int) = id in CineLut.FILM_ROSE..CineLut.FILM_LAVENDER
 
     /** Grain strength (0..~0.1) for a look id; 0 = no film texture. */
-    fun grain(id: Int): Float = when (id) {
+    /** User's "Film grain" amount from the Looks panel, 0..1 (1 = the full vintage grain). */
+    @Volatile
+    var userScale: Float = 1f
+
+    fun grain(id: Int): Float = userScale * when (id) {
         CineLut.FILM_ROSE -> 0.070f
         CineLut.FILM_TEAL -> 0.085f
         CineLut.FILM_MIST -> 0.060f
@@ -31,7 +35,7 @@ object FilmFx {
         "float fh11(float p){p=fract(p*0.1031);p*=p+33.33;p*=p+p;return fract(p);}" +
         "float fh21(vec2 p){vec3 q=fract(vec3(p.xyx)*0.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}" +
         "vec3 filmFx(vec3 c,vec2 fc,vec2 uv){" +
-        "float gr=uFilm.x;if(gr<=0.0)return c;" +
+        "float gr=uFilm.x;if(gr<=0.0&&uFilm.z<=0.0)return c;" +
         "float seed=floor(uFilm.y*24.0);" +
         "float l=dot(c,vec3(0.2126,0.7152,0.0722));" +
         "vec2 cell=floor(fc/max(uFilm.w,1.0));" +
@@ -60,7 +64,7 @@ object FilmFx {
     /** Film texture for a saved still. Returns [src] untouched for non-film looks. */
     fun applyPhoto(src: Bitmap, id: Int): Bitmap {
         val gr = grain(id)
-        if (gr <= 0f) return src
+        if (gr <= 0f && !isFilm(id)) return src
         val bmp = if (src.isMutable) src else src.copy(Bitmap.Config.ARGB_8888, true) ?: return src
         val w = bmp.width
         val h = bmp.height
