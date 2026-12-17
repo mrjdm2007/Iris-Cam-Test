@@ -12,26 +12,28 @@ import kotlin.math.sqrt
  * The preview shader, the recorder shader and the still-photo path all use the same numbers, so they match.
  */
 object FilmFx {
-    fun isFilm(id: Int) = id in CineLut.FILM_ROSE..CineLut.FILM_LAVENDER || id == CineLut.FILM_VHS
-    fun isVhs(id: Int) = id == CineLut.FILM_VHS
+    fun isFilm(id: Int) = id in CineLut.FILM_ROSE..CineLut.FILM_LAVENDER
 
     /** Grain strength (0..~0.1) for a look id; 0 = no film texture. */
     /** User's "Film grain" amount from the Looks panel, 0..1 (1 = the full vintage grain). */
     @Volatile
     var userScale: Float = 1f
 
-    fun grain(id: Int): Float = userScale * when (id) {
+    /** Look intensity slider 0..1 (video or photo, whichever mode is active): scales every film effect, not just the LUT colour. */
+    @Volatile
+    var intensity: () -> Float = { 1f }
+
+    fun grain(id: Int): Float = userScale * intensity() * when (id) {
         CineLut.FILM_ROSE -> 0.070f
         CineLut.FILM_TEAL -> 0.085f
         CineLut.FILM_MIST -> 0.060f
         CineLut.FILM_LAVENDER -> 0.065f
-        CineLut.FILM_VHS -> 0.050f
         else -> 0f
     }
 
     /** Running-film artifacts (flicker, scratches, dust) strength 0..1 for video. */
-    /** 1 = film print artifacts, 2 = VHS tape artifacts (scanlines, line jitter, tracking band, head-switching noise). */
-    fun artifacts(id: Int): Float = if (isVhs(id)) 2f else if (isFilm(id)) 1f else 0f
+    /** Film print artifacts (flicker, scratches, dust), scaled by the look intensity. */
+    fun artifacts(id: Int): Float = if (isFilm(id)) intensity() else 0f
 
     /** GLSL helpers; [uFilm] = (grain, seconds, artifacts, 0). Add `uniform vec4 uFilm;` to the shader. */
     const val GLSL =
@@ -39,24 +41,15 @@ object FilmFx {
         "float fh21(vec2 p){vec3 q=fract(vec3(p.xyx)*0.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}" +
         "vec3 filmFx(vec3 c,vec2 fc,vec2 uv){" +
         "float gr=uFilm.x;if(gr<=0.0&&uFilm.z<=0.0)return c;" +
-        "float vhs=step(1.5,uFilm.z);float az=uFilm.z-vhs;" +
+        "float az=uFilm.z;" +
         "float seed=floor(uFilm.y*24.0);float cs=max(uFilm.w,1.0);" +
         "float l=dot(c,vec3(0.2126,0.7152,0.0722));" +
         "vec2 cell=floor(fc/cs);" +
         "float n=fh21(cell+seed*17.31)-0.5;float n2=fract(n*7.13+0.37)-0.5;" +
         "float w=gr*(0.35+1.3*l*(1.0-l)*2.0);" +
         "c+=(vec3(n)+vec3(n2*0.5,0.0,-n2*0.5))*w*2.0;" +
-        "c*=1.0-0.18*dot(uv-0.5,uv-0.5);" +
-        "if(vhs>0.5){" +
-        "float row=floor(fc.y/cs);" +
-        "c*=1.0+(fh21(vec2(row,seed))-0.5)*0.07;" +
-        "c*=0.93+0.07*step(0.5,fract(row*0.5));" +
-        "float d=abs(uv.y-fract(uFilm.y*0.11));float inb=smoothstep(0.06,0.0,d);" +
-        "c+=inb*(fh21(vec2(floor(fc.x/(cs*2.0)),row+seed))*0.5-0.1);" +
-        "float hs=smoothstep(0.035,0.0,uv.y);c=mix(c,vec3(fh21(vec2(floor(fc.x/cs),seed))),hs*0.75);" +
-        "c=mix(c,vec3(dot(c,vec3(0.299,0.587,0.114))),0.12);c+=vec3(0.02,0.0,0.015);" +
-        "}" +
-        "if(az>0.0&&vhs<0.5){" +
+        "c*=1.0-0.18*clamp(gr*14.0,0.0,1.0)*dot(uv-0.5,uv-0.5);" +
+        "if(az>0.0){" +
         "c*=1.0+(fh11(seed*3.7)-0.5)*0.05*az;" +
         "float sx=fh11(seed*1.3+2.0);float on=step(0.72,fh11(seed*5.1));" +
         "c+=on*smoothstep(0.0013,0.0,abs(uv.x-sx))*0.16*az*(0.5+0.5*fh11(floor(uv.y*40.0)+seed));" +
@@ -82,7 +75,6 @@ object FilmFx {
         val w = bmp.width
         val h = bmp.height
         val cellSize = max(1, (max(w, h) / 1500f).toInt())
-        val vhs = isVhs(id)
         val seed = (System.nanoTime() and 0xFFFF).toInt()
         val cx = w / 2f
         val cy = h / 2f
@@ -102,12 +94,10 @@ object FilmFx {
                 val n = hash(gx, gy, seed) - 0.5f
                 val n2 = ((n * 7.13f + 0.37f) % 1f) - 0.5f
                 val wgt = gr * (0.35f + 2.6f * l * (1f - l)) * 2f
-                val vig = 1f - 0.09f * ((x - cx) * (x - cx) + dy * dy) * inv
-                var lineK = 1f
-                if (vhs) lineK = (1f + (hash(0, y / cellSize, seed + 5) - 0.5f) * 0.07f) * (if ((y / cellSize) % 2 == 0) 1f else 0.93f)
-                r = (r + (n + n2 * 0.5f) * wgt) * vig * lineK
-                g = (g + n * wgt) * vig * lineK
-                b = (b + (n - n2 * 0.5f) * wgt) * vig * lineK
+                val vig = 1f - 0.09f * min(1f, gr * 14f) * ((x - cx) * (x - cx) + dy * dy) * inv
+                r = (r + (n + n2 * 0.5f) * wgt) * vig
+                g = (g + n * wgt) * vig
+                b = (b + (n - n2 * 0.5f) * wgt) * vig
                 row[x] = (p and 0xFF000000.toInt()) or
                     ((r.coerceIn(0f, 1f) * 255f + 0.5f).toInt() shl 16) or
                     ((g.coerceIn(0f, 1f) * 255f + 0.5f).toInt() shl 8) or
@@ -115,10 +105,9 @@ object FilmFx {
             }
             synchronized(bmp) { bmp.setPixels(row, 0, w, 0, y, w, 1) }
         }
-        if (vhs) return bmp
         // a handful of dust specks, like a scanned negative
         val rnd = java.util.Random(seed.toLong())
-        val specks = max(3, (w.toLong() * h / 2_500_000L).toInt() * 4)
+        val specks = (max(3, (w.toLong() * h / 2_500_000L).toInt() * 4) * intensity()).toInt()
         val rad = max(1.5f, w / 1800f)
         for (i in 0 until specks) {
             val px = rnd.nextInt(w)

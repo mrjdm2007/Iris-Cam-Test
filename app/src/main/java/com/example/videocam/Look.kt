@@ -177,8 +177,7 @@ object Look {
         "Panasonic Lumix Cinelike D (inspired)", "Nikon Natural Colour (inspired)", "RED Komodo Cinema (inspired)", "Alexa 35 (inspired)", "Custom LUT",
         "Cinema Natural", "Cinema Rich", "Cinema Soft",
         "Vintage Film · Faded Rose", "Vintage Film · Teal Cross-Process", "Vintage Film · Sea Mist", "Vintage Film · Lavender Haze",
-        "Infrared · False Colour", "Infrared · Black and White", "RAW Monochrome (photo, from the raw sensor data)",
-        "VHS Tape"
+        "Infrared · False Colour", "Infrared · Black and White", "RAW Monochrome (photo, from the raw sensor data)"
     )
 
     private fun filterMatrix(id: Int): ColorMatrix {

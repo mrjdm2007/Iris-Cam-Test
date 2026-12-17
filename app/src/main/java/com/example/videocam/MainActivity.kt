@@ -332,6 +332,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         AiModels.ctx = applicationContext
+        FilmFx.intensity = { (if (cfg.mode == 1) cfg.photoFilterIntensity else cfg.filterIntensity).coerceIn(0, 100) / 100f }
         super.onCreate(savedInstanceState)
         CineLut.customDir = filesDir
         pendingQ14Exit = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("q14_active", false)
@@ -360,7 +361,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         if (getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("master_active", false)) restoreMasterCfg() // zoom is not kept across launches
         // Retire looks that are no longer part of the deliberately limited Inspired/Cinematic menus.
-        if (cfg.filterId !in setOf(0, 2, 3, 4, 5, 6, 7, 8, 9, 27, 28, 29, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43)) {
+        if (cfg.filterId !in setOf(0, 2, 3, 4, 5, 6, 7, 8, 9, 27, 28, 29, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42)) {
             cfg.filterId = 0
             cfgDirty = true
             store.save("last", cfg)
@@ -860,7 +861,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun showLooksDialog() {
         val groups = listOf(
             "Inspired" to listOf(27, 31, 29, 28),
-            "Cinema LUT" to (listOf(33, 34, 35, 36, 37, 38, 39, 43) + if (CineLut.has(CineLut.CUSTOM_ID)) listOf(CineLut.CUSTOM_ID) else emptyList()),
+            "Cinema LUT" to (listOf(33, 34, 35, 36, 37, 38, 39) + if (CineLut.has(CineLut.CUSTOM_ID)) listOf(CineLut.CUSTOM_ID) else emptyList()),
             "Infrared & Monochrome" to listOf(40, 41, 42),
             "Cinematic" to listOf(2, 3, 4, 5, 6, 7, 8, 9)
         )
@@ -3131,7 +3132,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
             "Cinema LUT · Vintage Teal Cross-Process" to 37,
             "Cinema LUT · Vintage Sea Mist" to 38,
             "Cinema LUT · Vintage Lavender Haze" to 39,
-            "Cinema LUT · VHS Tape" to 43,
             "Infrared · False Colour" to 40,
             "Infrared · Black and White" to 41,
             "RAW Monochrome (photo)" to 42,

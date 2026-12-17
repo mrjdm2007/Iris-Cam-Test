@@ -20,7 +20,7 @@ import android.widget.ImageView
 import android.widget.Toast
 import kotlin.concurrent.thread
 
-/** Snapshot while recording, Double exposure, and the Match Cut Guide (a faded reference frame). */
+/** Double exposure, and the Match Cut Guide (a faded reference frame). */
 class ShotGuides(
     private val act: Activity, private val root: FrameLayout, private val tv: TextureView, private val anchor: View,
     private val cam: CameraController, private val cfg: () -> Config
@@ -31,14 +31,6 @@ class ShotGuides(
     private fun layer() = ImageView(act).apply { scaleType = ImageView.ScaleType.CENTER_CROP; visibility = View.GONE }
     private val guide = layer()
     private val ghost = layer()
-    private val snap = ImageView(act).apply {
-        setImageResource(R.drawable.ic_snap)
-        setBackgroundResource(R.drawable.bg_snap)
-        scaleType = ImageView.ScaleType.CENTER_INSIDE
-        contentDescription = "Snapshot"
-        visibility = View.GONE
-        setOnClickListener { snapshot() }
-    }
     var doubleExposure = false
         private set
     private var first: Uri? = null
@@ -52,8 +44,6 @@ class ShotGuides(
         val at = root.indexOfChild(child) + 1
         root.addView(guide, at, FrameLayout.LayoutParams(1, 1))
         root.addView(ghost, at + 1, FrameLayout.LayoutParams(1, 1))
-        val size = (52 * act.resources.displayMetrics.density).toInt()
-        root.addView(snap, FrameLayout.LayoutParams(size, size))
         prefs.getString("guide_uri", null)?.let { load(Uri.parse(it)) }
     }
 
@@ -67,13 +57,6 @@ class ShotGuides(
         guide.alpha = prefs.getInt("guide_alpha", 35) / 100f
         show(guide, video && guide.drawable != null && inFirstSeconds)
         show(ghost, !video && first != null)
-        snap.visibility = if (cam.recording) View.VISIBLE else View.GONE
-        if (cam.recording) {
-            val at = IntArray(2); val base = IntArray(2)
-            anchor.getLocationInWindow(at); root.getLocationInWindow(base)
-            snap.x = at[0] - base[0] + (anchor.width - snap.width) / 2f
-            snap.y = (at[1] - base[1] - snap.height - 14f).coerceAtLeast(0f)
-        }
     }
 
     private fun show(v: ImageView, on: Boolean) {
@@ -154,17 +137,6 @@ class ShotGuides(
                 } catch (_: Throwable) { false }
             }
             act.runOnUiThread { toast(if (ok) "Double exposure saved" else "Couldn't combine the two photos") }
-        }
-    }
-
-    // ----- Snapshot -----
-    private fun snapshot() {
-        val bmp = try { tv.getBitmap(tv.width, tv.height) } catch (_: Throwable) { null } ?: return
-        val shot = bmp
-        thread {
-            val ok = runCatching { save(shot, "IRIS_SNAP") }.isSuccess
-            shot.recycle()
-            act.runOnUiThread { toast(if (ok) "Snapshot saved" else "Snapshot failed") }
         }
     }
 
