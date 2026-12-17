@@ -207,23 +207,36 @@ object MatteRefiner {
         return g
     }
 
+    // scratch buffers reused between frames (the segmenter worker runs one frame at a time), so no big allocations per frame
+    private var scratchN = 0
+    private var tmp = FloatArray(0)
+    private var mI = FloatArray(0)
+    private var mP = FloatArray(0)
+    private var cII = FloatArray(0)
+    private var cIP = FloatArray(0)
+    private var prod = FloatArray(0)
+    private var aBuf = FloatArray(0)
+    private var bBuf = FloatArray(0)
+
+    private fun ensure(n: Int) {
+        if (scratchN == n) return
+        scratchN = n
+        tmp = FloatArray(n); mI = FloatArray(n); mP = FloatArray(n); cII = FloatArray(n)
+        cIP = FloatArray(n); prod = FloatArray(n); aBuf = FloatArray(n); bBuf = FloatArray(n)
+    }
+
     /** One guided-filter pass: returns the refined mask (not yet shaped). */
     private fun guided(mask: FloatArray, w: Int, h: Int, guide: FloatArray, radius: Int, eps: Float): FloatArray {
         val n = w * h
-        val tmp = FloatArray(n)
-        val mI = FloatArray(n)
-        val mP = FloatArray(n)
-        val cII = FloatArray(n)
-        val cIP = FloatArray(n)
-        val prod = FloatArray(n)
+        ensure(n)
         box(guide, w, h, radius, tmp, mI)
         box(mask, w, h, radius, tmp, mP)
         for (i in 0 until n) prod[i] = guide[i] * guide[i]
         box(prod, w, h, radius, tmp, cII)
         for (i in 0 until n) prod[i] = guide[i] * mask[i]
         box(prod, w, h, radius, tmp, cIP)
-        val a = FloatArray(n)
-        val b = FloatArray(n)
+        val a = aBuf
+        val b = bBuf
         for (i in 0 until n) {
             val varI = cII[i] - mI[i] * mI[i]
             val ai = (cIP[i] - mI[i] * mP[i]) / (varI + eps)
@@ -237,6 +250,7 @@ object MatteRefiner {
         return q
     }
 
+    @Synchronized
     fun refine(mask: FloatArray, w: Int, h: Int, frame: Bitmap, radius: Int = RADIUS, eps: Float = EPS) {
         val n = w * h
         if (mask.size < n || frame.width != w || frame.height != h) return
@@ -249,6 +263,7 @@ object MatteRefiner {
     }
 
     /** Heavy model: mask of any size -> refined alpha at the frame's size (e.g. 512 x 512). */
+    @Synchronized
     fun refineScaled(mask: FloatArray, mw: Int, mh: Int, frame: Bitmap): FloatArray {
         val w = frame.width
         val h = frame.height

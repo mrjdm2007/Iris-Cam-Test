@@ -136,8 +136,7 @@ class CameraController(
         val autoPortraitConfirmed: Boolean,
         val hdrFactor: Float = 1f
     ) {
-        var image: Image? = null // (unused: RAW frames are copied out at once, see raw)
-        var raw: RawFrame? = null // RAW only: private copy of the sensor data
+        var image: Image? = null // RAW only
         var result: TotalCaptureResult? = null
         val jpegs = ArrayList<ByteArray>()
         var started = false
@@ -911,7 +910,6 @@ class CameraController(
                     lut = if (fId > 0) CineLut.get(fId, lutFlat()) else null,
                     filmGrain = FilmFx.grain(fId),
                     filmArt = FilmFx.artifacts(fId),
-                    vhs = FilmFx.isVhs(fId),
                     lutStrength = if (adaptiveLutOn()) lutStrengthNow else cfg.filterIntensity / 100f,
                     // Blur radius is fixed at the 12% maximum; the live strength (0..1 of that) follows the focus
                     // slider, lens and face count (see tickPortraitRamp).
@@ -1917,8 +1915,8 @@ class CameraController(
     /** Largest portrait-video blur: 16% on the rear cameras, 11% on the selfie camera. */
     private fun portraitMaxPct(): Float = if (isFrontCamera(cfg.cameraId)) 11f else 16f
 
-    /** Edge refinement (continuous alpha, hair detail) runs only while the blur is above 6%; 5.5% switches it off again. */
-    private var edgeRefineOn = false
+    /** Better edge refinement (finer cut-out pass + hair-aware matte) switches on above 6% blur and off again below 5.5%. */
+    private var edgeRefine = false
 
     private fun portraitTargetPct(): Float {
         if (!portraitGateOpen()) return 0f
@@ -1971,12 +1969,12 @@ class CameraController(
             if (faceLostMs == 0L) faceLostMs = now
         }
         // a face must be there for a moment before it starts, and gone for a second before it fades out.
-        // pvTarget is the wanted blur as a fraction of the maximum (16% rear, 11% selfie).
+        // pvTarget is the wanted blur as a fraction of the 12% maximum.
         val wantPct = portraitTargetPct()
         // segmentation runs 5 times a second when the wanted blur is under 3%, otherwise 7 times a second
         c.segIntervalNs = if (wantPct < 3f) 200_000_000L else 142_857_143L
-        edgeRefineOn = if (edgeRefineOn) wantPct > 5.5f else wantPct > 6f
-        c.matting = edgeRefineOn
+        edgeRefine = if (edgeRefine) wantPct > 5.5f else wantPct > 6.5f
+        c.matting = edgeRefine
         val maxPct = portraitMaxPct()
         // Smart: blur radius fixed at the 12% maximum, strength 0..1 of it. Manual: the radius is the chosen amount
         // and the strength is simply on (1) whenever a face is there.
@@ -2833,20 +2831,7 @@ class CameraController(
             if (sh == null) {
                 img.close()
             } else if (sh.format == ImageFormat.RAW_SENSOR) {
-                if (sh.raw != null) {
-                    img.close()
-                } else {
-                    // copy the sensor data out and release the camera buffer right away (never read it later)
-                    val copy = try { RawFrame.from(img) } catch (_: Throwable) { null }
-                    img.close()
-                    if (copy == null) {
-                        shot = null
-                        handler.post { endLong(); ui.onMessage("RAW capture failed (not enough memory); try again") }
-                        finishBusy()
-                        return
-                    }
-                    sh.raw = copy
-                }
+                if (sh.image != null) img.close() else sh.image = img
                 maybeProcess()
             } else {
                 // copy the JPEG out straight away so the reader is free for the next shot
@@ -2868,7 +2853,7 @@ class CameraController(
         val sh = shot ?: return
         if (sh.started) return
         if (sh.format == ImageFormat.RAW_SENSOR) {
-            if (sh.raw == null || sh.result == null) return
+            if (sh.image == null || sh.result == null) return
         } else if (sh.jpegs.size < sh.expected || sh.completedResults < sh.expected || sh.result == null) {
             // Wait for every capture result as well as every JPEG so the face count is final
             // before deciding whether to run portrait and bokeh processing.
@@ -3032,10 +3017,11 @@ class CameraController(
                     handler.post { ui.onMessage("Ultra HDR encoding failed; saved the normal 0 EV JPEG instead") }
                 }
             } else if (sh.format == ImageFormat.RAW_SENSOR) {
-                val frame = sh.raw!!
+                val img = sh.image!!
                 val res = sh.result!!
-                val dev = if (sh.filterId == CineLut.RAW_MONO) RawDeveloper.developMono(frame, sh.chars, res) else RawDeveloper.develop(frame, sh.chars, res, Trim())
-                sh.raw = null
+                val dev = if (sh.filterId == CineLut.RAW_MONO) RawDeveloper.developMono(img, sh.chars, res) else RawDeveloper.develop(img, sh.chars, res, Trim())
+                img.close()
+                sh.image = null
                 val out = finishLook(rotateBy(dev, sh.rotDeg), sh)
                 saved = saveBitmap(out, "$base.jpg", sh.quality, sh)
                 out.recycle()

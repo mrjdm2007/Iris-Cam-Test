@@ -38,7 +38,7 @@ object CineLut {
     const val IR_COLOUR = 40
     const val IR_MONO = 41
     const val RAW_MONO = 42
-    const val VHS = 43
+    const val FILM_VHS = 43
     private const val N = 33
     private const val CUSTOM_FILE = "custom_look.cube"
 
@@ -148,13 +148,6 @@ object CineLut {
     private class FilmParams(val r: FloatArray, val g: FloatArray, val b: FloatArray, val sat: Float)
 
     private val film: Map<Int, FilmParams> = mapOf(
-        // VHS tape: milky blue-tinted blacks, soft highlights, boosted warm reds and a touch more colour
-        VHS to FilmParams(
-            floatArrayOf(0.050f, 0.080f, 0.140f, 0.260f, 0.410f, 0.570f, 0.720f, 0.830f, 0.910f, 0.950f),
-            floatArrayOf(0.050f, 0.075f, 0.130f, 0.250f, 0.400f, 0.550f, 0.690f, 0.800f, 0.880f, 0.930f),
-            floatArrayOf(0.090f, 0.115f, 0.170f, 0.285f, 0.430f, 0.570f, 0.700f, 0.800f, 0.875f, 0.920f),
-            1.12f
-        ),
         // Faded rose: magenta-pink wash, soft lifted blacks, low highlights (warm 90s print)
         FILM_ROSE to FilmParams(
             floatArrayOf(0.085f, 0.110f, 0.175f, 0.300f, 0.440f, 0.570f, 0.680f, 0.760f, 0.815f, 0.855f),
@@ -168,6 +161,13 @@ object CineLut {
             floatArrayOf(0.030f, 0.050f, 0.110f, 0.240f, 0.400f, 0.560f, 0.700f, 0.800f, 0.865f, 0.910f),
             floatArrayOf(0.095f, 0.110f, 0.150f, 0.250f, 0.380f, 0.500f, 0.620f, 0.700f, 0.760f, 0.805f),
             1.12f
+        ),
+        // VHS tape: faded, slightly blue-lifted shadows, soft rolled-off highlights, reduced colour
+        FILM_VHS to FilmParams(
+            floatArrayOf(0.075f, 0.100f, 0.160f, 0.270f, 0.400f, 0.540f, 0.670f, 0.770f, 0.840f, 0.890f),
+            floatArrayOf(0.060f, 0.090f, 0.150f, 0.260f, 0.390f, 0.520f, 0.650f, 0.750f, 0.820f, 0.870f),
+            floatArrayOf(0.115f, 0.140f, 0.200f, 0.310f, 0.440f, 0.570f, 0.690f, 0.780f, 0.850f, 0.900f),
+            0.85f
         ),
         // Sea mist: muted green-teal, low saturation, lifted blacks, soft cool highlights
         FILM_MIST to FilmParams(

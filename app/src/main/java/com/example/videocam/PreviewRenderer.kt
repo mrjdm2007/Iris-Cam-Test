@@ -63,7 +63,6 @@ class PreviewGrade {
     /** Vintage film look: grain strength and running-film artifacts (0 = off). Set with the selected look. */
     @Volatile var filmGrain: Float = 0f
     @Volatile var filmArt: Float = 0f
-    @Volatile var vhs: Boolean = false
 
     fun publishMask(m: ByteArray, w: Int, h: Int) {
         mask = m
@@ -133,7 +132,6 @@ class PreviewRenderer(
     private var uSat = 0
     private var uEvGain = 0
     private var uFilm = 0
-    private var uVhs = 0
     private var maskTex = 0
     private var uploadedMaskVersion = -1
     private var maskUploadBuf: ByteBuffer? = null
@@ -257,7 +255,7 @@ class PreviewRenderer(
             "if(p>97.0)return vec3(0.898,0.224,0.208);" +
             "return vec3(y);}" +
             "void main(){" +
-            "vec4 c;if(uVhs>0.5){c=vec4(vhsTap(vTc,vUp),1.0);}else{c=texture2D(sTex,vTc);}" +
+            "vec4 c=texture2D(sTex,vTc);" +
             "vec4 g=vec4(dot(uR,c),dot(uG,c),dot(uB,c),dot(uA,c))+uOffset;" +
             "vec3 rgb=clamp(g.rgb,0.0,1.0);" +
             "if(uLutOn>0.5){rgb=mix(rgb,lutSample(rgb),uLutStrength);}" +
@@ -308,7 +306,6 @@ class PreviewRenderer(
         uSat = GLES20.glGetUniformLocation(program, "uSat")
         uEvGain = GLES20.glGetUniformLocation(program, "uEvGain")
         uFilm = GLES20.glGetUniformLocation(program, "uFilm")
-        uVhs = GLES20.glGetUniformLocation(program, "uVhs")
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aTc = GLES20.glGetAttribLocation(program, "aTc")
 
@@ -465,7 +462,6 @@ class PreviewRenderer(
                 GLES20.glUniform4f(uOffset, 0f, 0f, 0f, 0f)
             }
             GLES20.glUniform1f(uRedChroma, if (clean) 1f else grade.redChroma)
-            GLES20.glUniform1f(uVhs, if (!clean && grade.vhs) 1f else 0f)
             GLES20.glUniform4f(uFilm, if (clean) 0f else grade.filmGrain, (System.nanoTime() / 1_000_000L % 3_600_000L) / 1000f,
                 if (clean) 0f else grade.filmArt, maxOf(1f, 1.7f * outH / 1080f))
             GLES20.glUniform1f(uSat, if (clean) 1f else grade.saturation)

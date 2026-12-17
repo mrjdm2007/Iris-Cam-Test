@@ -32,7 +32,7 @@ class LightingView(context: Context) : View(context) {
     private var engine: LightingEngine? = null
     private var bmp: Bitmap? = null
     private var small: Canvas? = null
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.ADD) }
+    private val paint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.ADD) }
     private val blit = Paint(Paint.FILTER_BITMAP_FLAG)
     private val stops = floatArrayOf(0f, 0.4f, 0.75f, 1f)
     private val cols = IntArray(4)

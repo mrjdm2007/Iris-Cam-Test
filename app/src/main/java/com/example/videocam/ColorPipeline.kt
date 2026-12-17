@@ -101,29 +101,6 @@ object ColorTrim {
  * black/white levels, lens shading map, white balance gains and the colour matrix.
  * Then a gentle S-curve is applied (not a strong "look"), and the lens trim on top.
  */
-/**
- * A private copy of one RAW_SENSOR frame. The camera's ImageReader buffer is copied out and released the moment the frame
- * arrives, so the developer never reads memory the camera pipeline can reuse, close or reconfigure underneath it (that
- * race produced the random line patterns in RAW monochrome photos).
- */
-class RawFrame(val w: Int, val h: Int, val data: ShortArray) {
-    companion object {
-        fun from(image: Image): RawFrame {
-            val w = image.width
-            val h = image.height
-            val plane = image.planes[0]
-            val src = plane.buffer.duplicate().order(ByteOrder.nativeOrder()).asShortBuffer()
-            val rowShorts = plane.rowStride / 2
-            val out = ShortArray(w * h)
-            for (y in 0 until h) {
-                src.position(y * rowShorts)
-                src.get(out, y * w, w)
-            }
-            return RawFrame(w, h, out)
-        }
-    }
-}
-
 object RawDeveloper {
 
 
@@ -133,10 +110,12 @@ object RawDeveloper {
      * picture is the sensor's own brightness response instead of a colour image turned grey afterwards. Black level and
      * the lens shading map are corrected; then a gentle filmic tone curve is applied.
      */
-    fun developMono(frame: RawFrame, chars: CameraCharacteristics, result: TotalCaptureResult): Bitmap {
-        val w = frame.w
-        val h = frame.h
-        val raw = frame.data
+    fun developMono(image: Image, chars: CameraCharacteristics, result: TotalCaptureResult): Bitmap {
+        val w = image.width
+        val h = image.height
+        val plane = image.planes[0]
+        val sb = plane.buffer.order(ByteOrder.nativeOrder()).asShortBuffer()
+        val rowShorts = plane.rowStride / 2
         val whiteLevel = (chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: 1023).toFloat()
         val bp = chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
         val black = FloatArray(4) { p -> (bp?.getOffsetForIndex(p and 1, p shr 1) ?: 0).toFloat() }
@@ -179,6 +158,17 @@ object RawDeveloper {
         val gridA = grid
         val colsA = cols
         val rowsA = rows
+        // Copy the raw plane out of the camera's buffer first (sequentially, one row at a time). Reading it lazily from
+        // several threads while the Image could be released made some shots come out as horizontal lines.
+        val raw = ShortArray(w * h)
+        for (y in 0 until h) {
+            try {
+                sb.position(y * rowShorts)
+                sb.get(raw, y * w, w)
+            } catch (_: Exception) {
+                break
+            }
+        }
         val lin = ShortArray(w * h)
         Perf.parallelFor(h) { y ->
             val py = y and 1
@@ -191,13 +181,13 @@ object RawDeveloper {
                 r1 = r0 + 1
                 rf = fy - r0
             }
-            val rowBase = y * w
+            val rowBase = y * rowShorts
             for (x in 0 until w) {
                 val p = (py shl 1) or (x and 1)
-                var v = (raw[rowBase + x].toInt() and 0xFFFF).toFloat()
-                val span = whiteLevel - black[p]
-                v = if (span > 1f) (v - black[p]) / span else 0f
-                if (v < 0f) v = 0f
+                var v = (raw[y * w + x].toInt() and 0xFFFF).toFloat()
+                val den = whiteLevel - black[p]
+                v = if (den > 0f) (v - black[p]) / den else 0f
+                if (v < 0f || v.isNaN()) v = 0f
                 if (gridA != null) {
                     val sc = shCh[p]
                     val fx = x.toFloat() / (w - 1) * (colsA - 1)
@@ -213,9 +203,7 @@ object RawDeveloper {
                     // shading gains are per colour channel; keep only the brightness part (their average) so no colour is introduced
                     v *= (top + (bot - top) * rf)
                 }
-                v *= norm
-                // NaN / infinity / runaway shading values can never become a black or white stripe
-                lin[y * w + x] = if (v != v) 0.toShort() else (v.coerceIn(0f, 1f) * 65535f).toInt().toShort()
+                lin[y * w + x] = (v * norm * 65535f).coerceIn(0f, 65535f).toInt().toShort()
             }
         }
         val lut = FloatArray(4096) { i ->
@@ -239,8 +227,8 @@ object RawDeveloper {
                 val rn = y1 * w
                 for (x in 0 until w) {
                     val x1 = if (x < w - 1) x + 1 else x - 1
-                    val v = ((lin[rc + x].toInt() and 0xFFFF) + (lin[rc + x1].toInt() and 0xFFFF) +
-                        (lin[rn + x].toInt() and 0xFFFF) + (lin[rn + x1].toInt() and 0xFFFF)) * (0.25f / 65535f)
+                    val v = (((lin[rc + x].toInt() and 0xFFFF) + (lin[rc + x1].toInt() and 0xFFFF) +
+                        (lin[rn + x].toInt() and 0xFFFF) + (lin[rn + x1].toInt() and 0xFFFF)) * 0.25f) / 65535f
                     val g = lut[(v.coerceIn(0f, 1f) * 4095f).toInt()].toInt()
                     buf[by * w + x] = (0xFF shl 24) or (g shl 16) or (g shl 8) or g
                 }
@@ -250,10 +238,12 @@ object RawDeveloper {
         return bmp
     }
 
-    fun develop(frame: RawFrame, chars: CameraCharacteristics, result: TotalCaptureResult, trim: Trim): Bitmap {
-        val w = frame.w
-        val h = frame.h
-        val raw = frame.data
+    fun develop(image: Image, chars: CameraCharacteristics, result: TotalCaptureResult, trim: Trim): Bitmap {
+        val w = image.width
+        val h = image.height
+        val plane = image.planes[0]
+        val sb = plane.buffer.order(ByteOrder.nativeOrder()).asShortBuffer()
+        val rowShorts = plane.rowStride / 2
 
         val cfa = chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: 0
         // colour at each position of the 2x2 Bayer cell (index = row * 2 + column): 0 = R, 1 = G, 2 = B
@@ -314,10 +304,10 @@ object RawDeveloper {
                 r1 = r0 + 1
                 rf = fy - r0
             }
-            val rowBase = y * w
+            val rowBase = y * rowShorts
             for (x in 0 until w) {
                 val p = (py shl 1) or (x and 1)
-                var v = (raw[rowBase + x].toInt() and 0xFFFF).toFloat()
+                var v = (sb.get(rowBase + x).toInt() and 0xFFFF).toFloat()
                 v = (v - black[p]) / (whiteLevel - black[p])
                 if (v < 0f) v = 0f
                 val sc = shCh[p]

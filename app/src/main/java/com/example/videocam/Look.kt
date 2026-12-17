@@ -370,12 +370,7 @@ object Look {
         val strength = intensity.coerceIn(0, 100)
         CineLut.get(id, lutFlat)?.let {
             val graded = CineLut.applyBitmap(src, it, strength)
-            if (graded === src) return graded
-            return when {
-                FilmFx.isFilm(id) -> FilmFx.applyPhoto(graded, id)
-                FilmFx.isVhs(id) -> FilmFx.applyVhsPhoto(FilmFx.applyPhoto(graded, id))
-                else -> graded
-            }
+            return if (FilmFx.isFilm(id) && graded !== src) FilmFx.applyPhoto(graded, id) else graded
         }
         var base = src
         val matrix = intensityMatrix(id, intensity)

@@ -337,7 +337,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         store = Store(this)
         cfg = store.load("last") ?: Config()
-        FilmFx.userScale = cfg.filmGrain.coerceIn(0, 100) / 100f
+        FilmFx.userScale = cfg.filmGrainPct / 100f
         cfg.mode = 1 // the app always opens in photo mode
         cfg.portrait = true
         cfg.ratio = 0
@@ -859,9 +859,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun showLooksDialog() {
         val groups = listOf(
             "Inspired" to listOf(27, 31, 29, 28),
-            "Cinema LUT" to (listOf(33, 34, 35, 36, 37, 38, 39) + if (CineLut.has(CineLut.CUSTOM_ID)) listOf(CineLut.CUSTOM_ID) else emptyList()),
+            "Cinema LUT" to (listOf(33, 34, 35, 36, 37, 38, 39, 43) + if (CineLut.has(CineLut.CUSTOM_ID)) listOf(CineLut.CUSTOM_ID) else emptyList()),
             "Infrared & Monochrome" to listOf(40, 41, 42),
-            "Cinematic" to listOf(2, 3, 4, 5, 6, 7, 8, 9, 43)
+            "Cinematic" to listOf(2, 3, 4, 5, 6, 7, 8, 9)
         )
         val names = Look.FILTER_NAMES
         val intensity = if (cfg.mode == 1) cfg.photoFilterIntensity else cfg.filterIntensity
@@ -925,38 +925,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {}
             })
         }, LinearLayout.LayoutParams(MATCH, WRAP))
-        // Vintage film looks: choose how much artificial grain is added (photo, preview and video)
-        if (FilmFx.isFilm(cfg.filterId)) {
-            val grainLabel = TextView(this).apply {
-                text = "FILM GRAIN · " + cfg.filmGrain + "%"
-                setTextColor(0xFFF3F0E8.toInt()); textSize = 12f; setPadding(0, dp(12), 0, 0)
-            }
-            box.addView(grainLabel)
-            box.addView(SeekBar(this).apply {
-                max = 100
-                progress = cfg.filmGrain
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
-                        grainLabel.text = "FILM GRAIN · " + value + "%"
-                        if (fromUser) {
-                            cfg.filmGrain = value
-                            FilmFx.userScale = value / 100f
-                            cfgDirty = true
-                            applyBwLook() // the preview follows at once
-                        }
-                    }
-                    override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                    override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                        store.save("last", cfg)
-                        if (cfg.mode == 0) streamChanged() // the recorder reads the grain when it starts
-                    }
-                })
-            }, LinearLayout.LayoutParams(MATCH, WRAP))
-            box.addView(TextView(this).apply {
-                text = "Lower it for a cleaner picture; 0% keeps the film colours and removes the grain."
-                setTextColor(0xFFBDB8C5.toInt()); textSize = 10f; setPadding(0, dp(2), 0, dp(4))
-            })
-        }
         val lensId = if (cfg.cameraId == "5") activeCalibrationLensId ?: "5" else cfg.cameraId
         val lensName = runCatching { cam.cameraLabel(lensId) }.getOrDefault(lensId)
         box.addView(TextView(this).apply {
@@ -992,6 +960,37 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     }
                 })
             }, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(6) })
+        }
+        if (FilmFx.isFilm(cfg.filterId)) {
+            val grainLabel = TextView(this).apply {
+                text = "FILM GRAIN · ${cfg.filmGrainPct}%"
+                setTextColor(0xFFF3F0E8.toInt()); textSize = 12f; setPadding(0, dp(10), 0, 0)
+            }
+            box.addView(grainLabel, LinearLayout.LayoutParams(MATCH, WRAP))
+            box.addView(SeekBar(this).apply {
+                max = 100
+                progress = cfg.filmGrainPct
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                        grainLabel.text = "FILM GRAIN · $value%"
+                        if (fromUser) {
+                            cfg.filmGrainPct = value
+                            FilmFx.userScale = value / 100f
+                            cfgDirty = true
+                            applyBwLook()
+                        }
+                    }
+                    override fun onStartTrackingTouch(bar: SeekBar?) {}
+                    override fun onStopTrackingTouch(bar: SeekBar?) {
+                        store.save("last", cfg)
+                        if (cfg.mode == 0) streamChanged()
+                    }
+                })
+            }, LinearLayout.LayoutParams(MATCH, WRAP))
+            box.addView(TextView(this).apply {
+                text = "Lowers the artificial grain of the four Vintage Film looks. Photos, preview and video all follow it."
+                setTextColor(0xFFBDB8C5.toInt()); textSize = 10f; setPadding(0, dp(2), 0, dp(6))
+            })
         }
         addRgbChannel("RED", cfg.rgbRed) { cfg.rgbRed = it }
         addRgbChannel("GREEN", cfg.rgbGreen) { cfg.rgbGreen = it }
@@ -1257,11 +1256,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     /** Selects look [id] (0 = none) for photo and video and rebuilds what depends on it. */
     private fun selectLook(id: Int, announce: Boolean) {
-        // Vintage film looks default to 1080p (720p stays available for them); 720p is not offered for other looks.
-        if (cfg.mode == 0 && ::cam.isInitialized) {
+        // The vintage film looks default to 1080p video (grain and film artifacts are made for it); 720p stays selectable.
+        if (FilmFx.isFilm(id) && cfg.mode == 0 && !cfg.portraitVideo) {
             val shownH = if (cfg.outH in 1 until cfg.height) cfg.outH else cfg.height
-            if (FilmFx.isFilm(id) && shownH > 1080) selectVideoHeight(1080)
-            else if (!FilmFx.isFilm(id) && shownH < 1080) selectVideoHeight(1080)
+            if (shownH > 1080 && selectVideoHeight(1080)) toast("Vintage looks use 1080p video")
         }
         cfg.filterId = id
         cfg.bw = id == 1
@@ -2577,7 +2575,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val group = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
         val smart = RadioButton(this).apply {
             id = View.generateViewId()
-            text = if (video) "Smart blur: follows the subject's distance (0-12%)" else "Smart blur: follows the subject's distance"
+            text = if (video) "Smart blur: follows the subject's distance (0-16%, selfie 0-11%)" else "Smart blur: follows the subject's distance"
             setTextColor(light)
         }
         val manual = RadioButton(this).apply {
@@ -2868,7 +2866,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 "10.7% on the telephoto, 0% on the 0.5x ultrawide, up to 11% on the selfie camera, 0% with more than 2 faces. " +
                 "Manual keeps the blur at the amount you set. It starts only when a face is detected and rolls in and out over " +
                 "2 seconds. Looks and stabilization work together up to 1440p 30 fps; 1080p 60 fps keeps stabilization but " +
-                "records without a look. Above 6% blur the cut-out edge is refined automatically (hair and fine edges). The blur is applied to the recording, not the live preview."
+                "records without a look. The blur is applied to the recording, not the live preview."
             setTextColor(0xFFB9B4C0.toInt())
             textSize = 12f
             setPadding(0, 0, 0, dp(8))
@@ -3132,10 +3130,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
             "Cinema LUT · Vintage Teal Cross-Process" to 37,
             "Cinema LUT · Vintage Sea Mist" to 38,
             "Cinema LUT · Vintage Lavender Haze" to 39,
+            "Cinema LUT · VHS Tape" to 43,
             "Infrared · False Colour" to 40,
             "Infrared · Black and White" to 41,
             "RAW Monochrome (photo)" to 42,
-            "Cinematic · VHS Tape" to 43,
         ) + (if (CineLut.has(CineLut.CUSTOM_ID)) listOf("Cinema LUT · Imported .cube" to CineLut.CUSTOM_ID) else emptyList())
         val items = presets.map { (label, id) ->
             val title = (if (cfg.filterId == id) "✓ " else "") + label
@@ -3841,10 +3839,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (!idle()) return
         val available = cam.sizes
         if (available.isEmpty()) return
-        // 4K, 3K, 1440p and 1080p. A size the camera lists is recorded natively; 3K and 1440p fall back to
+        // 4K, 3K, 1440p, 1080p and 720p. A size the camera lists is recorded natively; 3K and 1440p fall back to
         // being rendered by the GPU from the next larger camera size when the camera doesn't list them.
-        // 720p is offered only while one of the four vintage film looks is selected (their grain and artifacts are heavy)
-        val preferred = if (FilmFx.isFilm(cfg.filterId)) listOf(2160, 1728, 1440, 1080, 720) else listOf(2160, 1728, 1440, 1080)
+        val preferred = listOf(2160, 1728, 1440, 1080, 720)
         class ResChoice(val source: android.util.Size, val outH: Int, val label: String)
         val choices = preferred.mapNotNull { h ->
             val native = available.firstOrNull { it.height == h }
@@ -4217,6 +4214,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             return
         }
         cfg.copyFrom(p)
+        FilmFx.userScale = cfg.filmGrainPct / 100f
         store.save("last", cfg)
         beginCameraTransition()
         cam.reopen()
@@ -4945,7 +4943,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (gl) {
             // The GPU preview draws the look itself (colour matrix + optional 3D LUT).
             val sat = if (cfg.mode == 0) cfg.videoSaturation / 100f else 1f
-            val glKey = listOf(lookId, intensity, cfg.rgbRed, cfg.rgbGreen, cfg.rgbBlue, contrast, cfg.mode, cam.lutFlat(), sat, cfg.filmGrain).hashCode()
+            val glKey = listOf(lookId, intensity, cfg.rgbRed, cfg.rgbGreen, cfg.rgbBlue, contrast, cfg.mode, cam.lutFlat(), sat).hashCode()
             if (appliedPreviewGl && glKey == lastGlKey) return
             lastGlKey = glKey
             runCatching { tv.setLayerPaint(null) }
@@ -4960,7 +4958,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
             g.useLut(if (lookId > 0) CineLut.get(lookId, cam.lutFlat()) else null)
             g.filmGrain = if (lookId > 0) FilmFx.grain(lookId) else 0f
             g.filmArt = if (lookId > 0 && cfg.mode == 0) FilmFx.artifacts(lookId) else 0f
-            g.vhs = lookId > 0 && FilmFx.isVhs(lookId)
             g.lutStrength = intensity.coerceIn(0, 100) / 100f
             appliedPreviewGl = true
             appliedPreviewFilterId = Int.MIN_VALUE
