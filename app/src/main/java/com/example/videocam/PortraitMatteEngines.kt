@@ -27,12 +27,17 @@ object AiModels {
     // Layout/normalisation of the exported files. Check against the .tflite input signature if the mask looks wrong.
     const val NCHW = true
 
-    fun has(asset: String): Boolean = runCatching { ctx.assets.open(asset).close(); true }.getOrDefault(false)
+    /** A model can be bundled in assets/models/ or copied to the app's files/models/ folder (no rebuild needed). */
+    private fun file(asset: String) = java.io.File(ctx.filesDir, asset)
 
-    fun open(asset: String): CompiledModel = try {
-        CompiledModel.create(ctx.assets, asset, CompiledModel.Options(Accelerator.GPU))
-    } catch (_: Throwable) {
-        CompiledModel.create(ctx.assets, asset, CompiledModel.Options(Accelerator.CPU)) // GPU compile failed
+    fun has(asset: String): Boolean = file(asset).isFile || runCatching { ctx.assets.open(asset).close(); true }.getOrDefault(false)
+
+    fun open(asset: String): CompiledModel {
+        val f = file(asset)
+        fun make(acc: Accelerator) =
+            if (f.isFile) CompiledModel.create(f.absolutePath, CompiledModel.Options(acc))
+            else CompiledModel.create(ctx.assets, asset, CompiledModel.Options(acc))
+        return try { make(Accelerator.GPU) } catch (_: Throwable) { make(Accelerator.CPU) } // GPU compile failed
     }
 
     /** RGBA bitmap -> float tensor 0..1 (or -1..1 when [signed]), NCHW or NHWC. */
