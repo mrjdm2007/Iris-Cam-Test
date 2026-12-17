@@ -1496,7 +1496,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
         top.addView(meter, LinearLayout.LayoutParams(dp(70), dp(8)).apply { setMargins(0, 0, dp(8), 0) })
         chipRow = row(formatChip, imageChip, filtersChip, gridChip, toolsChip)
         top.addView(chipRow, LinearLayout.LayoutParams(0, WRAP, 1f))
-        }
         statusText.isSingleLine = true
         top.addView(statusText, LinearLayout.LayoutParams(WRAP, WRAP).apply { setMargins(dp(8), 0, 0, 0) })
         topBar = top
