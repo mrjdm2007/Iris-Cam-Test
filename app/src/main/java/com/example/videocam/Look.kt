@@ -177,7 +177,8 @@ object Look {
         "Panasonic Lumix Cinelike D (inspired)", "Nikon Natural Colour (inspired)", "RED Komodo Cinema (inspired)", "Alexa 35 (inspired)", "Custom LUT",
         "Cinema Natural", "Cinema Rich", "Cinema Soft",
         "Vintage Film · Faded Rose", "Vintage Film · Teal Cross-Process", "Vintage Film · Sea Mist", "Vintage Film · Lavender Haze",
-        "Infrared · False Colour", "Infrared · Black and White", "RAW Monochrome (photo, from the raw sensor data)"
+        "Infrared · False Colour", "Infrared · Black and White", "RAW Monochrome (photo, from the raw sensor data)",
+        "VHS Tape"
     )
 
     private fun filterMatrix(id: Int): ColorMatrix {
@@ -369,7 +370,12 @@ object Look {
         val strength = intensity.coerceIn(0, 100)
         CineLut.get(id, lutFlat)?.let {
             val graded = CineLut.applyBitmap(src, it, strength)
-            return if (FilmFx.isFilm(id) && graded !== src) FilmFx.applyPhoto(graded, id) else graded
+            if (graded === src) return graded
+            return when {
+                FilmFx.isFilm(id) -> FilmFx.applyPhoto(graded, id)
+                FilmFx.isVhs(id) -> FilmFx.applyVhsPhoto(FilmFx.applyPhoto(graded, id))
+                else -> graded
+            }
         }
         var base = src
         val matrix = intensityMatrix(id, intensity)

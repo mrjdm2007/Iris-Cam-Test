@@ -105,14 +105,10 @@ class VerticalSlider(ctx: Context) : View(ctx) {
         if (isEnabled) canvas.drawText(distanceText(fraction), cx, yFor(fraction) + 3.5f * density, thumbText)
     }
 
-    private val tilt by lazy { Anim.VelocityTilt(this, 5f) }
-
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (!isEnabled) return false
         when (e.actionMasked) {
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> tilt.release()
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
-                tilt.move(e.rawY)
                 parent?.requestDisallowInterceptTouchEvent(true)
                 fraction = ((e.y - pad) / (height - 2 * pad)).coerceIn(0f, 1f)
                 invalidate()

@@ -65,7 +65,6 @@ data class Config(
     var gridFlip: Int = 0,
     var previewP: Int = 540,         // video preview stream height: 540p by default (light on the GPU/CPU)
     var previewPhotoP: Int = 720,    // photo preview stream height: 720p by default
-    var filmGrainPct: Int = 100,     // vintage film looks: how much of the artificial grain to keep (0-100%)
     var antiband: Int = 0,           // 0 = auto, 1 = 50 Hz, 2 = 60 Hz, 3 = off
     var zoomMethod: Int = 0,         // 0 = zoom ratio, 1 = crop region
     var peak: Int = 0,               // focus peaking: 0 = off, 1 = low, 2 = medium, 3 = high
@@ -118,7 +117,7 @@ data class Config(
     var outH: Int = 0,                 // 0 = record at the camera size; otherwise record this height (16:9) rendered by the GPU
     var portraitVideo: Boolean = false, // video: subtle background blur from selfie segmentation (1080p30 and below)
     var portraitVideoBlur: Int = 10,    // portrait video blur amount 0..100 (10 = very subtle)
-    var portraitVideoHeavy: Boolean = false,   // portrait video model at 1080p/1440p 30 fps: false = Basic, true = Heavy (alpha matting + edge refinement)
+    var filmGrain: Int = 100,                  // vintage film looks: grain amount in percent (100 = as designed)
     var portraitVideoSubject: Boolean = false, // portrait video: also find objects (Subject Segmentation, heavier) instead of people only
     var sensorDisableStab: Boolean = false, // sensor output: also switch stabilization off (default: keep it)
     var sensorDisableNr: Boolean = false,   // sensor output: also switch noise reduction off (default: keep it)
@@ -160,7 +159,6 @@ data class Config(
         gridFlip = o.gridFlip
         previewP = o.previewP
         previewPhotoP = o.previewPhotoP
-        filmGrainPct = o.filmGrainPct
         antiband = o.antiband
         zoomMethod = o.zoomMethod
         peak = o.peak
@@ -214,7 +212,7 @@ data class Config(
         portraitVideo = o.portraitVideo
         portraitVideoBlur = o.portraitVideoBlur
         portraitVideoSubject = o.portraitVideoSubject
-        portraitVideoHeavy = o.portraitVideoHeavy
+        filmGrain = o.filmGrain
         sensorDisableStab = o.sensorDisableStab
         sensorDisableNr = o.sensorDisableNr
         chromaticAberrationCorrection = o.chromaticAberrationCorrection
@@ -256,7 +254,6 @@ data class Config(
         .put("gridFlip", gridFlip)
         .put("previewP", previewP)
         .put("previewPhotoP", previewPhotoP)
-        .put("filmGrainPct", filmGrainPct)
         .put("antiband", antiband)
         .put("zoomMethod", zoomMethod)
         .put("peak", peak)
@@ -310,7 +307,7 @@ data class Config(
         .put("portraitVideo", portraitVideo)
         .put("portraitVideoBlur", portraitVideoBlur)
         .put("portraitVideoSubject", portraitVideoSubject)
-        .put("portraitVideoHeavy", portraitVideoHeavy)
+        .put("filmGrain", filmGrain)
         .put("sensorDisableStab", sensorDisableStab)
         .put("sensorDisableNr", sensorDisableNr)
         .put("chromaticAberrationCorrection", chromaticAberrationCorrection)
@@ -344,7 +341,7 @@ data class Config(
             val oldVersion = o.optInt("ver", 0)
             // Upgrade only the old untouched Natural/100% default; preserve explicitly selected looks.
             val migrateDefaultLook = oldVersion < 2 && storedFilter == 0 && o.optInt("filterIntensity", 100) == 100
-            val selectedFilter = if (migrateDefaultLook) 18 else storedFilter.coerceIn(0, 42).let { if (it == 30) 0 else it }
+            val selectedFilter = if (migrateDefaultLook) 18 else storedFilter.coerceIn(0, 43).let { if (it == 30) 0 else it }
             val storedVideoIntensity = o.optInt("filterIntensity", if (migrateDefaultLook) 25 else d.filterIntensity).coerceIn(0, 100)
             val storedPhotoIntensity = o.optInt("photoFilterIntensity", d.photoFilterIntensity).coerceIn(0, 100)
             // Version 3: raise only the untouched previous Zeiss defaults.
@@ -412,7 +409,6 @@ data class Config(
                 // v19: the untouched 720p default becomes 480p; an explicit 1080p/480p choice is kept
                 previewP = o.optInt("previewP", d.previewP).let { if (oldVersion < 19 && it == 720) 540 else if (oldVersion < 24 && it == 480) 540 else it },
                 previewPhotoP = o.optInt("previewPhotoP", d.previewPhotoP),
-                filmGrainPct = o.optInt("filmGrainPct", d.filmGrainPct).coerceIn(0, 100),
                 antiband = o.optInt("antiband", d.antiband),
                 zoomMethod = o.optInt("zoomMethod", d.zoomMethod),
                 peak = o.optInt("peak", d.peak),
@@ -469,7 +465,7 @@ data class Config(
                 portraitVideoBlur = o.optInt("portraitVideoBlur", d.portraitVideoBlur).coerceIn(0, 100)
                     .let { if (oldVersion < 18 && it == 15) 10 else it },
                 portraitVideoSubject = o.optBoolean("portraitVideoSubject", d.portraitVideoSubject),
-                portraitVideoHeavy = o.optBoolean("portraitVideoHeavy", d.portraitVideoHeavy),
+                filmGrain = o.optInt("filmGrain", d.filmGrain).coerceIn(0, 100),
                 sensorDisableStab = o.optBoolean("sensorDisableStab", d.sensorDisableStab),
                 sensorDisableNr = o.optBoolean("sensorDisableNr", d.sensorDisableNr),
                 chromaticAberrationCorrection = o.optBoolean("chromaticAberrationCorrection", d.chromaticAberrationCorrection),

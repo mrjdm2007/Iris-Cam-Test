@@ -269,16 +269,24 @@ The GitHub Actions workflow builds `:app:assembleDebug` using JDK 17 and Gradle 
   reference stills + `FilmFx`: animated grain, vignette; video also flicker, scratches and dust). Same in preview, recording, photo.
 - **Infrared** looks: False Colour (pink foliage, cyan sky) and Black and White (bright foliage, dark sky). **RAW Monochrome**: photo
   built straight from the raw Bayer data (no white balance, colour matrix or demosaic); needs a RAW-capable lens, video uses plain B&W.
-- **Portrait video**: Smart blur max 16% (rear) / 11% (selfie); cut-out runs 5x/s below 3% blur, 7x/s otherwise. 
+- **Portrait video**: Smart blur max 16% (rear) / 11% (selfie); cut-out runs 5x/s below 3% blur, 7x/s otherwise. At 1080p/1440p 30 fps the
+  dialog has Basic / Heavy: Heavy = the cut-out pass runs at 512 px and the mask is refined at two scales against the frame (outline + single hair strands, `MatteRefiner.refineScaled`), eye AF off, looks off,
+  360p preview.
 - **Portrait photo**: no denoise on portraits (it softened faces), firmer detail pass, small mask feather plus edge-refined mask.
 
-## v39 update
-
-- Heavy portrait model removed (Basic only, behaviour as before). New: above 6% blur (back off below 5.5%) portrait video uses better edge
-  refinement: 512 px cut-out pass + two-scale hair-aware matte (`MatteRefiner.refineScaled`).
-- RAW Monochrome fix: the raw plane is now copied out of the camera buffer before processing (reading it lazily from several threads could
-  produce horizontal-line pictures) and the working plane is 16-bit instead of float (half the memory).
-- Looks panel: "Film grain" slider (0-100%) for the four vintage looks (`Config.filmGrainPct`, `FilmFx.userScale`), used by preview, recording and photos.
-- Animations (`Anim.kt`): toggle squash (every chip that toggles), hold to confirm (layout Reset), tap pill glide (Smart/Manual blur selector),
-  velocity tilt (focus slider, zoom/exposure slider, lighting list while scrolling).
-- Settings guide: new entries for lighting conditions, monitor link, LUT button, vintage looks, film grain, infrared, RAW mono, portrait edge refinement, preview quality.
+## v39 changes (on top of v38)
+- Portrait video: Heavy model removed (Basic only). Edge refinement (continuous alpha, guided by the sharp frame) now switches on
+  automatically while the wanted blur is above 6% (off again below 5.5%). Nothing else changes with it.
+- RAW Monochrome: RAW frames are now copied out of the camera's ImageReader buffer the moment they arrive (RawFrame) and the Image
+  is closed at once; both RawDeveloper.develop and developMono read that private copy. Mono uses a 16-bit plane and guards against
+  NaN / zero-range black levels. This removes the random line / stripe pictures (the camera buffer could be reused or closed while
+  the photo was still being developed).
+- Looks panel: FILM GRAIN slider (0-100%) for the four vintage looks (Config.filmGrain -> FilmFx.userScale). Grain 0% keeps dust,
+  scratches and flicker in video.
+- VHS Tape look (id 43, Cinematic group): colour grade (CineLut film params), live tape effects in preview and recorder shader
+  (FilmFx.GLSL: vhsTap + vhsPost), photos via FilmFx.applyVhsPhoto.
+- FilmFx optimised: grain table lookup for photos instead of a hash per pixel, one hash per pixel for grain in the shader, scratch
+  and dust code only run on the pixels they can touch, reversed smoothstep edges fixed.
+- Vintage looks: selecting one switches video to 1080p when it was higher; a 720p resolution is offered only while a vintage look is
+  selected (and leaving the vintage look from 720p returns to 1080p).
+- Settings guide rewritten: only features that are not obvious.

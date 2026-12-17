@@ -170,21 +170,6 @@ object LightingPicker {
             }
         }.start()
         val scroll = ScrollView(activity).apply { addView(col) }
-        // velocity tilt: the list leans a little while it is flung, then settles
-        var lastY = 0
-        var lastT = 0L
-        val settle = Runnable { col.animate().rotation(0f).setDuration(260).setInterpolator(android.view.animation.OvershootInterpolator(2.5f)).start() }
-        scroll.setOnScrollChangeListener { _, _, y, _, _ ->
-            val now = System.nanoTime()
-            if (lastT != 0L) {
-                val dt = (now - lastT) / 1e9f
-                if (dt > 0.001f) col.rotation = ((y - lastY) / dt / d / 3000f * 1.5f).coerceIn(-1.5f, 1.5f)
-            }
-            lastY = y
-            lastT = now
-            scroll.removeCallbacks(settle)
-            scroll.postDelayed(settle, 90)
-        }
         dialog = MaterialAlertDialogBuilder(activity)
             .setTitle("Lighting conditions")
             .setView(scroll)

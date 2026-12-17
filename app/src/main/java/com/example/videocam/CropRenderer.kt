@@ -49,6 +49,7 @@ class CropRenderer(
     /** Vintage film look: grain strength and running-film artifact strength (0 = off). */
     private val filmGrain: Float = 0f,
     private val filmArt: Float = 0f,
+    private val vhs: Boolean = false,
     /** Portrait video: background blur amount 0..1 (0 = off). Uses ML Kit selfie segmentation at ~8 fps. */
     private val portraitBlur: Float = 0f,
     /** Portrait video: true = Subject Segmentation (objects too, heavier), false = Selfie Segmentation (people). */
@@ -151,6 +152,7 @@ class CropRenderer(
     private var uSat = 0
     private var uEvGain = 0
     private var uFilm = 0
+    private var uVhs = 0
     private var lastFrameTs = 0L
     private var framesSinceStart = 0
     @Volatile
@@ -392,7 +394,7 @@ class CropRenderer(
             "vec3 a=texture2D(uLut,vec2((b0*n+rx)/(n*n),y)).rgb;" +
             "vec3 b=texture2D(uLut,vec2((b1*n+rx)/(n*n),y)).rgb;" +
             "return mix(a,b,fb);}" +
-            "void main(){vec4 c=texture2D(sTex,vTc);" +
+            "void main(){vec4 c;if(uVhs>0.5){c=vec4(vhsTap(vTc,vUp),1.0);}else{c=texture2D(sTex,vTc);}" +
             "if(uPortrait>0.5){" +
             "float mk=texture2D(uMask,vec2(vUp.x,1.0-vUp.y)).r;float fg=uMatte>0.5?clamp((mk-0.05)/0.90,0.0,1.0):smoothstep(0.36,0.64,mk);" +
             "if(fg<0.99){c.rgb=mix(c.rgb,mix(texture2D(uBlur,vTc).rgb,c.rgb,fg),uPStrength);}}" +
@@ -445,6 +447,7 @@ class CropRenderer(
         uSat = GLES20.glGetUniformLocation(program, "uSat")
         uEvGain = GLES20.glGetUniformLocation(program, "uEvGain")
         uFilm = GLES20.glGetUniformLocation(program, "uFilm")
+        uVhs = GLES20.glGetUniformLocation(program, "uVhs")
         uMask = GLES20.glGetUniformLocation(program, "uMask")
         uFlipY = GLES20.glGetUniformLocation(program, "uFlipY")
         aPos = GLES20.glGetAttribLocation(program, "aPos")
@@ -586,6 +589,7 @@ class CropRenderer(
             GLES20.glUniform1f(uContrast, activeContrastStrength.coerceIn(0f, 1f))
             GLES20.glUniform2f(uTexel, 1f / srcW.coerceAtLeast(1), 1f / srcH.coerceAtLeast(1))
             GLES20.glUniform1f(uRedChroma, redChroma)
+            GLES20.glUniform1f(uVhs, if (vhs) 1f else 0f)
             GLES20.glUniform4f(uFilm, filmGrain, (System.nanoTime() / 1_000_000L % 3_600_000L) / 1000f, filmArt, maxOf(1f, 1.7f * outH / 1080f))
             val pStrength = portraitStrength.coerceIn(0f, 1f)
             val portraitOn = segmenter != null && pStrength > 0.01f
