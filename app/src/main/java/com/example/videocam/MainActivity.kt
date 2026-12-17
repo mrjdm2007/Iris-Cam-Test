@@ -3496,29 +3496,17 @@ class MainActivity : Activity(), CameraController.Callbacks {
             store.save("last", cfg)
             toast(if (cfg.superSteadyInvert) "Super steady correction inverted" else "Super steady correction normal")
         },
-        "Portrait video model: ${if (cfg.portraitVideoModel == 1 && AiModels.has(AiModels.RVM)) "RVM (MobileNetV3)" else "Basic"}" to {
-            choose("Portrait video model", listOf("Basic (current)", "RVM MobileNetV3 · smoother hair edges")) {
-                if (it == 1 && !AiModels.has(AiModels.RVM)) {
-                    cfg.portraitVideoModel = 0
-                    cfgDirty = true
-                    store.save("last", cfg)
-                    toast("RVM model is not packaged in this build; Basic remains selected")
-                    return@choose
-                }
+        "Portrait video model: ${if (cfg.portraitVideoModel == 1) "MODNet" else "Basic"}" to {
+            choose("Portrait video model", listOf("Basic (current)", "MODNet · soft alpha matte")) {
+                if (it == 1 && !AiModels.hasModnet()) toast("MODNet model file missing from the app; using Basic")
                 cfg.portraitVideoModel = it
                 cfgDirty = true
                 store.save("last", cfg)
             }
         },
-        "Portrait photo model: ${if (cfg.portraitPhotoModel == 1 && AiModels.has(AiModels.MODNET)) "MODNet" else "Basic"}" to {
+        "Portrait photo model: ${if (cfg.portraitPhotoModel == 1) "MODNet" else "Basic"}" to {
             choose("Portrait photo model", listOf("Basic (current)", "MODNet · soft alpha matte")) {
-                if (it == 1 && !AiModels.has(AiModels.MODNET)) {
-                    cfg.portraitPhotoModel = 0
-                    cfgDirty = true
-                    store.save("last", cfg)
-                    toast("MODNet model is not packaged in this build; Basic remains selected")
-                    return@choose
-                }
+                if (it == 1 && !AiModels.hasModnet()) toast("MODNet model file missing from the app; using Basic")
                 cfg.portraitPhotoModel = it
                 cfgDirty = true
                 store.save("last", cfg)

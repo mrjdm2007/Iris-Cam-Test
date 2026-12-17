@@ -1,4 +1,4 @@
-Put these two files here (exact names), then rebuild:
-  rvm_mobilenetv3_fp16.tflite
-  modnet_fp16.tflite
-Or copy them to the app's files/models/ folder on the phone (no rebuild).
+Put the MODNet LiteRT model here, then rebuild:
+  modnet.tflite   (or modnet_fp16.tflite)
+Used for both portrait photo and portrait video.
+Or copy it to the app's files/models/ folder on the phone (no rebuild).

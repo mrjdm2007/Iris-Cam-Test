@@ -22,8 +22,9 @@ interface PortraitSegmenter {
 /** Model options kept in Config: 0 = current ML Kit model (unchanged), 1 = the new LiteRT model. */
 object AiModels {
     lateinit var ctx: Context
-    const val RVM = "models/rvm_mobilenetv3_fp16.tflite"
-    const val MODNET = "models/modnet.tflite"
+    /** Either file name works; the model repo calls it modnet.tflite. */
+    fun modnet(): String = listOf("models/modnet.tflite", "models/modnet_fp16.tflite").firstOrNull { has(it) } ?: "models/modnet.tflite"
+    fun hasModnet() = has("models/modnet.tflite") || has("models/modnet_fp16.tflite")
     // Layout/normalisation of the exported files. Check against the .tflite input signature if the mask looks wrong.
     const val NCHW = true
 
@@ -41,9 +42,10 @@ object AiModels {
     }
 
     /** RGBA bitmap -> float tensor 0..1 (or -1..1 when [signed]), NCHW or NHWC. */
+    private val pxLocal = ThreadLocal<IntArray>()
     fun toTensor(b: Bitmap, signed: Boolean, out: FloatArray) {
         val w = b.width; val h = b.height; val n = w * h
-        val px = IntArray(n)
+        val px = pxLocal.get()?.takeIf { it.size == n } ?: IntArray(n).also { pxLocal.set(it) }
         b.getPixels(px, 0, w, 0, 0, w, h)
         val k = if (signed) 2f / 255f else 1f / 255f
         val o = if (signed) -1f else 0f
@@ -58,27 +60,26 @@ object AiModels {
     }
 
     fun factory(model: Int, subject: Boolean, onMask: (FloatArray, Int, Int, Any?) -> Unit): PortraitSegmenter =
-        if (model == 1 && has(RVM)) RvmMatte(onMask) else PortraitVideoSegmenter(subject, 3, onMask)
+        if (model == 1 && hasModnet()) ModNetVideoMatte(onMask) else PortraitVideoSegmenter(subject, 3, onMask)
 }
 
 /**
- * Video portrait: RVM MobileNetV3 (FP16) on LiteRT CompiledModel + GPU. Inputs: src, r1..r4 (recurrent state),
- * optional downsample_ratio; outputs: fgr, pha, r1o..r4o. Runs on the existing 512 px render pass, never on the
- * 1080p stream. Falls back to the ML Kit model if the model can't be loaded.
+ * Video portrait: MODNet (same file as photo) on LiteRT CompiledModel + GPU, run on the existing 512 px render pass,
+ * never on the 1080p stream. The model stays loaded while the renderer lives and is released in [close].
+ * Capped at ~8-12 fps; each new alpha is blended with the previous one. Falls back to ML Kit if it can't load.
  */
-class RvmMatte(private val onMask: (FloatArray, Int, Int, Any?) -> Unit) : PortraitSegmenter {
+class ModNetVideoMatte(private val onMask: (FloatArray, Int, Int, Any?) -> Unit) : PortraitSegmenter {
     private val exec = Executors.newSingleThreadExecutor()
     @Volatile private var busy = false
     @Volatile private var closed = false
-    @Volatile private var needReset = true
-    @Volatile private var ratio = 0.375f
     @Volatile private var gapNs = 83_000_000L // ~12 fps; 125 ms (8 fps) when the subject is small
     private var model: CompiledModel? = null
     private var ins: List<TensorBuffer> = emptyList()
     private var outs: List<TensorBuffer> = emptyList()
-    private var states = intArrayOf()
-    private var src = FloatArray(0)
-    private var prev: FloatArray? = null
+    private val src = FloatArray(512 * 512 * 3)
+    @Volatile private var prev: FloatArray? = null
+    private val bufs = arrayOf(FloatArray(512 * 512), FloatArray(512 * 512))
+    private var bi = 0
     private val fallback by lazy { PortraitVideoSegmenter(false, 2, onMask) }
     private var failed = false
 
@@ -86,7 +87,8 @@ class RvmMatte(private val onMask: (FloatArray, Int, Int, Any?) -> Unit) : Portr
     override var refine = false
     override val minIntervalNs get() = if (failed) 0L else gapNs
 
-    override fun reset() { needReset = true; prev = null }
+    /** Subject lost / portrait off / lens switch: drop the old alpha so no ghost edge is blended in. */
+    override fun reset() { prev = null }
 
     override fun submit(bitmap: Bitmap, tag: Any?) {
         if (failed) { fallback.submit(bitmap, tag); return }
@@ -100,30 +102,33 @@ class RvmMatte(private val onMask: (FloatArray, Int, Int, Any?) -> Unit) : Portr
 
     private fun run(b0: Bitmap, tag: Any?) {
         if (model == null) {
-            val m = AiModels.open(AiModels.RVM)
+            val m = AiModels.open(AiModels.modnet())
             ins = m.createInputBuffers(); outs = m.createOutputBuffers()
-            states = IntArray(4) { ins[1 + it].readFloat().size }
             model = m
         }
         val m = model ?: return
         val b = if (b0.width == 512 && b0.height == 512) b0 else Bitmap.createScaledBitmap(b0, 512, 512, true)
-        if (src.size != 512 * 512 * 3) src = FloatArray(512 * 512 * 3)
-        AiModels.toTensor(b, false, src)
+        AiModels.toTensor(b, true, src)
         if (b !== b0) b.recycle()
-        if (needReset) { for (i in 0 until 4) ins[1 + i].writeFloat(FloatArray(states[i])); needReset = false }
         ins[0].writeFloat(src)
-        if (ins.size > 5) ins[5].writeFloat(floatArrayOf(ratio))
         m.run(ins, outs)
-        val a = outs[1].readFloat()
-        for (i in 0 until 4) ins[1 + i].writeFloat(outs[2 + i].readFloat()) // carry state to the next frame
-        // blend with the previous alpha: smooths between the 8-15 fps passes, the shader composite does the rest
+        val r = outs[0].readFloat()
+        val n = 512 * 512
+        if (r.size < n) return
+        val a = bufs[bi]; bi = 1 - bi // two rotating output buffers: no per-frame allocation
         val p = prev
-        if (p != null && p.size == a.size) for (i in a.indices) a[i] = 0.7f * a[i] + 0.3f * p[i]
-        prev = a.copyOf()
-        var s = 0f; for (i in a.indices step 16) s += a[i]
-        val cover = s / (a.size / 16)
-        ratio = if (cover < 0.08f) 0.25f else 0.375f
-        gapNs = if (cover < 0.08f) 125_000_000L else 83_000_000L
+        var cover = 0f; var diff = 0f
+        for (i in 0 until n) {
+            val v = r[i].coerceIn(0f, 1f)
+            val o = if (p != null) 0.7f * v + 0.3f * p[i] else v
+            if (i and 15 == 0) { cover += o; if (p != null) diff += kotlin.math.abs(v - p[i]) }
+            a[i] = o
+        }
+        prev = a
+        val samples = n / 16
+        cover /= samples; diff /= samples
+        // 12 fps while the subject moves, 8 fps when it is small or the mask is steady (saves GPU, battery and heat)
+        gapNs = if (cover < 0.08f || diff < 0.004f) 125_000_000L else 83_000_000L
         if (!closed) onMask(a, 512, 512, tag)
     }
 
@@ -137,14 +142,14 @@ class RvmMatte(private val onMask: (FloatArray, Int, Int, Any?) -> Unit) : Portr
 
 /** Photo portrait: MODNet (FP16, 512x512, soft alpha 0..1). Loaded at the shutter, released straight after. */
 object ModNetMatte {
-    fun available() = AiModels.has(AiModels.MODNET)
+    fun available() = AiModels.hasModnet()
 
     /** [b] must be 512x512. Returns 512*512 alpha or null (caller keeps the ML Kit path). */
     fun run(b: Bitmap): FloatArray? {
         if (b.width != 512 || b.height != 512 || !available()) return null
         var m: CompiledModel? = null
         return try {
-            m = AiModels.open(AiModels.MODNET)
+            m = AiModels.open(AiModels.modnet())
             val i = m.createInputBuffers(); val o = m.createOutputBuffers()
             val t = FloatArray(512 * 512 * 3)
             AiModels.toTensor(b, true, t)

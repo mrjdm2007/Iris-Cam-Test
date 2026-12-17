@@ -170,7 +170,7 @@ class CropRenderer(
     private var mlFbo = 0
     private var mlTex = 0
     private var segmenter: PortraitSegmenter? = null
-    private val rvm get() = segmenter is RvmMatte
+    private val rvm get() = segmenter is ModNetVideoMatte
     private var lastSegNs = 0L
     private val mlSize = 512 // largest picture handed to the segmenter (Heavy model); Basic uses the top-left 256 x 256
     @Volatile

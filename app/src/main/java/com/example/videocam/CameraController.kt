@@ -2884,7 +2884,7 @@ class CameraController(
     private fun finishLook(bmp: Bitmap, sh: Shot): Bitmap {
         // The person cut-out only depends on the picture's shape, not its colours, so it is made on another thread
         // WHILE the look / detail / contrast passes run below (a standby cut-out from the preview skips the model entirely).
-        val needsCutout = sh.backgroundColorShift || autoPortraitSubject(sh)
+        val needsCutout = sh.backgroundColorShift || sh.bokehEnhancement || (autoPortraitSubject(sh) && !(cfg.portraitPhotoModel == 1 && ModNetMatte.available()))
         var cut: CutoutCache.Cutout? = sh.cutout?.takeIf { needsCutout && CutoutCache.matches(it, bmp.width, bmp.height) }
         var cutFuture: java.util.concurrent.Future<CutoutCache.Cutout?>? = null
         if (needsCutout && cut == null) {
