@@ -23,7 +23,7 @@ interface PortraitSegmenter {
 object AiModels {
     lateinit var ctx: Context
     const val RVM = "models/rvm_mobilenetv3_fp16.tflite"
-    const val MODNET = "models/modnet_fp16.tflite"
+    const val MODNET = "models/modnet.tflite"
     // Layout/normalisation of the exported files. Check against the .tflite input signature if the mask looks wrong.
     const val NCHW = true
 
