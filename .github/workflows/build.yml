@@ -22,6 +22,12 @@ jobs:
         with:
           gradle-version: 8.11.1
 
+      - name: Fetch MODNet LiteRT model
+        run: |
+          mkdir -p app/src/main/assets/models
+          curl --fail --location --retry 3 --output app/src/main/assets/models/modnet.tflite https://huggingface.co/litert-community/MODNet-LiteRT/resolve/main/modnet.tflite
+          echo "f7d1e9eca9562abddb60e4b0a3ed0c29441ef09cd621954978f1613914cc64bc  app/src/main/assets/models/modnet.tflite" | sha256sum --check
+
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon
 
