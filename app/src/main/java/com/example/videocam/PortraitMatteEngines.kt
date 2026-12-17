@@ -22,6 +22,8 @@ interface PortraitSegmenter {
 /** Model options kept in Config: 0 = current ML Kit model (unchanged), 1 = the new LiteRT model. */
 object AiModels {
     lateinit var ctx: Context
+    /** PowerManager thermal status (0 none .. 6 shutdown), kept up to date by MainActivity. */
+    @Volatile var thermal = 0
     /** Either file name works; the model repo calls it modnet.tflite. */
     fun modnet(): String = listOf("models/modnet.tflite", "models/modnet_fp16.tflite").firstOrNull { has(it) } ?: "models/modnet.tflite"
     fun hasModnet() = has("models/modnet.tflite") || has("models/modnet_fp16.tflite")
@@ -59,6 +61,20 @@ object AiModels {
         }
     }
 
+    private val lutSigned = FloatArray(256) { it * 2f / 255f - 1f }
+    private val lutUnsigned = FloatArray(256) { it / 255f }
+
+    /** Straight from the GL read-back bytes (RGBA) to the tensor: no Bitmap, no per-frame allocation. */
+    fun rgbaToTensor(px: ByteArray, n: Int, signed: Boolean, out: FloatArray) {
+        val t = if (signed) lutSigned else lutUnsigned
+        for (i in 0 until n) {
+            val o = i * 4
+            val r = t[px[o].toInt() and 255]; val g = t[px[o + 1].toInt() and 255]; val b = t[px[o + 2].toInt() and 255]
+            if (NCHW) { out[i] = r; out[n + i] = g; out[2 * n + i] = b }
+            else { out[i * 3] = r; out[i * 3 + 1] = g; out[i * 3 + 2] = b }
+        }
+    }
+
     fun factory(model: Int, subject: Boolean, onMask: (FloatArray, Int, Int, Any?) -> Unit): PortraitSegmenter =
         if (model == 1 && hasModnet()) ModNetVideoMatte(onMask) else PortraitVideoSegmenter(subject, 3, onMask)
 }
@@ -69,7 +85,8 @@ object AiModels {
  * Capped at ~8-12 fps; each new alpha is blended with the previous one. Falls back to ML Kit if it can't load.
  */
 class ModNetVideoMatte(private val onMask: (FloatArray, Int, Int, Any?) -> Unit) : PortraitSegmenter {
-    private val exec = Executors.newSingleThreadExecutor()
+    private val exec = Executors.newSingleThreadScheduledExecutor()
+    @Volatile private var gatedSince = 0L
     @Volatile private var busy = false
     @Volatile private var closed = false
     @Volatile private var gapNs = 83_000_000L // ~12 fps; 125 ms (8 fps) when the subject is small
@@ -83,12 +100,41 @@ class ModNetVideoMatte(private val onMask: (FloatArray, Int, Int, Any?) -> Unit)
     private val fallback by lazy { PortraitVideoSegmenter(false, 2, onMask) }
     private var failed = false
 
+    /** Gate is open (blur > 0, 1-2 faces): load the GPU model ahead of the first frame. Never called while gated off. */
+    fun warm() {
+        gatedSince = 0L
+        if (model == null && !busy && !failed && !closed) exec.execute { try { load() } catch (_: Throwable) { failed = true } }
+    }
+
+    /** Gated off for 5 s: free the model (RAM + GPU); it reloads when the gate opens again. */
+    private fun releaseModel() {
+        runCatching { ins.forEach { it.close() }; outs.forEach { it.close() }; model?.close() }
+        model = null; ins = emptyList(); outs = emptyList()
+    }
+
+    private fun load() {
+        if (model != null || closed) return
+        val m = AiModels.open(AiModels.modnet())
+        ins = m.createInputBuffers(); outs = m.createOutputBuffers()
+        model = m
+    }
+
     override val isBusy get() = if (failed) fallback.isBusy else busy
     override var refine = false
-    override val minIntervalNs get() = if (failed) 0L else gapNs
+    // same quality, fewer passes when the phone is warm: 8 fps at "moderate" heat, 5 fps at "severe"
+    override val minIntervalNs get() = if (failed) 0L else gapNs.coerceAtLeast(when { AiModels.thermal >= 3 -> 200_000_000L; AiModels.thermal >= 2 -> 125_000_000L; else -> 0L })
 
     /** Subject lost / portrait off / lens switch: drop the old alpha so no ghost edge is blended in. */
-    override fun reset() { prev = null }
+    override fun reset() {
+        prev = null
+        if (model != null && !closed && gatedSince == 0L) { // reset() runs every frame while gated: schedule once
+            gatedSince = System.nanoTime()
+            exec.schedule({
+                if (gatedSince != 0L && !busy && System.nanoTime() - gatedSince >= 4_900_000_000L) releaseModel()
+                gatedSince = 0L
+            }, 5, java.util.concurrent.TimeUnit.SECONDS)
+        }
+    }
 
     override fun submit(bitmap: Bitmap, tag: Any?) {
         if (failed) { fallback.submit(bitmap, tag); return }
@@ -101,15 +147,33 @@ class ModNetVideoMatte(private val onMask: (FloatArray, Int, Int, Any?) -> Unit)
     }
 
     private fun run(b0: Bitmap, tag: Any?) {
-        if (model == null) {
-            val m = AiModels.open(AiModels.modnet())
-            ins = m.createInputBuffers(); outs = m.createOutputBuffers()
-            model = m
-        }
+        load()
         val m = model ?: return
         val b = if (b0.width == 512 && b0.height == 512) b0 else Bitmap.createScaledBitmap(b0, 512, 512, true)
         AiModels.toTensor(b, true, src)
         if (b !== b0) b.recycle()
+        infer(tag)
+    }
+
+    private val rgba = ByteArray(512 * 512 * 4)
+
+    /** True when the renderer can hand over raw GL bytes (skips the Bitmap round trip). */
+    fun canRaw(size: Int) = !failed && !closed && size == 512
+
+    /** Called on the GL thread right after glReadPixels: one 1 MB copy, the conversion runs on the worker. */
+    fun submitRaw(buf: java.nio.ByteBuffer, tag: Any?) {
+        if (busy || closed || failed) return
+        busy = true
+        buf.rewind(); buf.get(rgba, 0, 512 * 512 * 4)
+        exec.execute {
+            try { load(); if (model != null) { AiModels.rgbaToTensor(rgba, 512 * 512, true, src); infer(tag) } }
+            catch (_: Throwable) { if (model == null) failed = true }
+            finally { busy = false }
+        }
+    }
+
+    private fun infer(tag: Any?) {
+        val m = model ?: return
         ins[0].writeFloat(src)
         m.run(ins, outs)
         val r = outs[0].readFloat()

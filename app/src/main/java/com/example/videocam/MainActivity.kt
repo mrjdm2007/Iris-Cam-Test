@@ -4733,7 +4733,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun registerThermal() {
         if (Build.VERSION.SDK_INT >= 29 && thermalListener == null) {
             val pm = getSystemService(POWER_SERVICE) as PowerManager
-            val listener = PowerManager.OnThermalStatusChangedListener { thermal = it }
+            val listener = PowerManager.OnThermalStatusChangedListener { thermal = it; AiModels.thermal = it }
             thermalListener = listener
             pm.addThermalStatusListener(mainExecutor, listener)
         }

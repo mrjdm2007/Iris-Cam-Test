@@ -713,8 +713,11 @@ class CropRenderer(
         // Cut-outs are only taken while recording (or while peaking needs them in the preview), not in standby,
         // and only while a face is present (or the blur is still easing out).
         if (!segmentWhen()) return
-        if (!segAllowed && !forcePeakMask) return
-        if (!portraitFace && portraitStrength <= 0.01f && !forcePeakMask) { seg.reset(); return } // subject lost / portrait off
+        // MODNet stays completely off at 0% blur, with more than 2 faces or with no face (even for peaking); the other model is unchanged
+        val peak = forcePeakMask && !rvm
+        if (!segAllowed && !peak) { seg.reset(); return }
+        if (!portraitFace && portraitStrength <= 0.01f && !peak) { seg.reset(); return } // subject lost / portrait off
+        (seg as? ModNetVideoMatte)?.warm()
         lastSegNs = now
         // every third pass sees the whole frame (new people, recovery); the others zoom in on the subject
         val rect: FloatArray = synchronized(compLock) {
@@ -764,6 +767,7 @@ class CropRenderer(
             val ps = passSizeRendered
             GLES20.glReadPixels(0, 0, ps, ps, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, mlBuf)
             mlBuf.rewind()
+            if (seg is ModNetVideoMatte && seg.canRaw(ps)) { seg.submitRaw(mlBuf, rect); return }
             val bmp = Bitmap.createBitmap(ps, ps, Bitmap.Config.ARGB_8888)
             bmp.copyPixelsFromBuffer(mlBuf)
             seg.submit(bmp, rect)
