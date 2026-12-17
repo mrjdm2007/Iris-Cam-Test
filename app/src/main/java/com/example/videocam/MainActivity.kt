@@ -3496,17 +3496,29 @@ class MainActivity : Activity(), CameraController.Callbacks {
             store.save("last", cfg)
             toast(if (cfg.superSteadyInvert) "Super steady correction inverted" else "Super steady correction normal")
         },
-        "Portrait video model: ${if (cfg.portraitVideoModel == 1) "RVM (MobileNetV3)" else "Basic"}" to {
+        "Portrait video model: \${if (cfg.portraitVideoModel == 1 && AiModels.has(AiModels.RVM)) "RVM (MobileNetV3)" else "Basic"}" to {
             choose("Portrait video model", listOf("Basic (current)", "RVM MobileNetV3 · smoother hair edges")) {
-                if (it == 1 && !AiModels.has(AiModels.RVM)) toast("RVM model file missing from the app; using Basic")
+                if (it == 1 && !AiModels.has(AiModels.RVM)) {
+                    cfg.portraitVideoModel = 0
+                    cfgDirty = true
+                    store.save("last", cfg)
+                    toast("RVM model is not packaged in this build; Basic remains selected")
+                    return@choose
+                }
                 cfg.portraitVideoModel = it
                 cfgDirty = true
                 store.save("last", cfg)
             }
         },
-        "Portrait photo model: ${if (cfg.portraitPhotoModel == 1) "MODNet" else "Basic"}" to {
+        "Portrait photo model: \${if (cfg.portraitPhotoModel == 1 && AiModels.has(AiModels.MODNET)) "MODNet" else "Basic"}" to {
             choose("Portrait photo model", listOf("Basic (current)", "MODNet · soft alpha matte")) {
-                if (it == 1 && !AiModels.has(AiModels.MODNET)) toast("MODNet model file missing from the app; using Basic")
+                if (it == 1 && !AiModels.has(AiModels.MODNET)) {
+                    cfg.portraitPhotoModel = 0
+                    cfgDirty = true
+                    store.save("last", cfg)
+                    toast("MODNet model is not packaged in this build; Basic remains selected")
+                    return@choose
+                }
                 cfg.portraitPhotoModel = it
                 cfgDirty = true
                 store.save("last", cfg)
