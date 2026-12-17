@@ -53,6 +53,8 @@ class CropRenderer(
     private val portraitBlur: Float = 0f,
     /** Portrait video: true = Subject Segmentation (objects too, heavier), false = Selfie Segmentation (people). */
     private val portraitSubject: Boolean = false,
+    /** 0 = ML Kit (current), 1 = RVM on LiteRT. */
+    private val portraitModel: Int = 0,
     /** Segmentation only runs while this returns true (recording, or portrait peaking in the preview). */
     private val segmentWhen: () -> Boolean = { true },
     /** Receives every new mask (upright camera frame, row 0 = top) so the preview can show it. */
@@ -167,7 +169,8 @@ class CropRenderer(
     private var maskTex = 0
     private var mlFbo = 0
     private var mlTex = 0
-    private var segmenter: PortraitVideoSegmenter? = null
+    private var segmenter: PortraitSegmenter? = null
+    private val rvm get() = segmenter is RvmMatte
     private var lastSegNs = 0L
     private val mlSize = 512 // largest picture handed to the segmenter (Heavy model); Basic uses the top-left 256 x 256
     @Volatile
@@ -368,7 +371,7 @@ class CropRenderer(
             blurVerts = ByteBuffer.allocateDirect(bq.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
             blurVerts.put(bq).position(0)
             if (status == GLES20.GL_FRAMEBUFFER_COMPLETE && blurStatus == GLES20.GL_FRAMEBUFFER_COMPLETE) {
-                segmenter = PortraitVideoSegmenter(portraitSubject, 3) { vals, w, h, tag ->
+                segmenter = AiModels.factory(portraitModel, portraitSubject) { vals, w, h, tag ->
                     val rect = (tag as? FloatArray) ?: floatArrayOf(0f, 0f, 1f, 1f)
                     val out = composite(vals, w, h, rect)
                     maskSink?.invoke(out, gridN, gridN)
@@ -591,7 +594,7 @@ class CropRenderer(
             val portraitOn = segmenter != null && pStrength > 0.01f
             GLES20.glUniform1f(uPortrait, if (portraitOn) 1f else 0f)
             GLES20.glUniform1f(uPStrength, pStrength)
-            GLES20.glUniform1f(uMatte, if (matting) 1f else 0f)
+            GLES20.glUniform1f(uMatte, if (matting || rvm) 1f else 0f)
             segmenter?.refine = matting
             GLES20.glUniform1f(uSat, saturation)
             GLES20.glUniform1f(uEvGain, Perf.evGain * Perf.gentleGain)
@@ -706,12 +709,12 @@ class CropRenderer(
         }
         val now = System.nanoTime()
         // 6 masks per second (the analysis runs on its own workers, so the recorder never waits for it)
-        if (seg.isBusy || now - lastSegNs < segIntervalNs) return
+        if (seg.isBusy || now - lastSegNs < maxOf(segIntervalNs, seg.minIntervalNs)) return
         // Cut-outs are only taken while recording (or while peaking needs them in the preview), not in standby,
         // and only while a face is present (or the blur is still easing out).
         if (!segmentWhen()) return
         if (!segAllowed && !forcePeakMask) return
-        if (!portraitFace && portraitStrength <= 0.01f && !forcePeakMask) return
+        if (!portraitFace && portraitStrength <= 0.01f && !forcePeakMask) { seg.reset(); return } // subject lost / portrait off
         lastSegNs = now
         // every third pass sees the whole frame (new people, recovery); the others zoom in on the subject
         val rect: FloatArray = synchronized(compLock) {
@@ -719,7 +722,7 @@ class CropRenderer(
             passIndex++
             if (full) floatArrayOf(0f, 0f, 1f, 1f) else roi.copyOf()
         }
-        passSize = if (matting) 512 else 256
+        passSize = if (matting || rvm) 512 else 256
         renderMlPass(rect)
         mlPending = rect
     }
@@ -753,7 +756,7 @@ class CropRenderer(
         }
     }
 
-    private fun readMlPass(seg: PortraitVideoSegmenter, rect: FloatArray) {
+    private fun readMlPass(seg: PortraitSegmenter, rect: FloatArray) {
         if (seg.isBusy) return // every worker is still busy: skip this picture
         try {
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mlFbo)

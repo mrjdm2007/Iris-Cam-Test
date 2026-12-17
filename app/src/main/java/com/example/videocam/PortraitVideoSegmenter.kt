@@ -27,7 +27,7 @@ class PortraitVideoSegmenter(
     workers: Int = 2,
     /** Called off the GL thread with a raw 0..1 mask of [width] x [height] and the tag given to [submit]. */
     private val onMask: (mask: FloatArray, width: Int, height: Int, tag: Any?) -> Unit
-) {
+) : PortraitSegmenter {
     private class Worker(
         val people: Segmenter?,
         val subject: SubjectSegmenter?,
@@ -66,16 +66,16 @@ class PortraitVideoSegmenter(
 
     /** Heavy model: turn the confidence mask into a refined continuous alpha matte (guided by the frame's own edges). */
     @Volatile
-    var refine = false
+    override var refine = false
     private val lock = Any()
     private var submitted = 0L
     private var delivered = 0L
 
     /** True when every worker is still busy with an earlier frame. */
-    val isBusy: Boolean get() = pool.all { it.busy }
+    override val isBusy: Boolean get() = pool.all { it.busy }
 
     /** Takes ownership of [bitmap] (recycled when the model is done with it). */
-    fun submit(bitmap: Bitmap, tag: Any? = null) {
+    override fun submit(bitmap: Bitmap, tag: Any?) {
         val worker = pool.firstOrNull { !it.busy }
         if (worker == null || closed) {
             bitmap.recycle()
@@ -141,7 +141,7 @@ class PortraitVideoSegmenter(
         if (!closed) onMask(values, w, h, tag)
     }
 
-    fun close() {
+    override fun close() {
         closed = true
         pool.forEach {
             try {

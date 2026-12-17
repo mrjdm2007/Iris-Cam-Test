@@ -915,6 +915,7 @@ class CameraController(
                     // slider, lens and face count (see tickPortraitRamp).
                     portraitBlur = if (pvEligible) portraitMaxPct() / 100f else 0f,
                     portraitSubject = false,
+                    portraitModel = cfg.portraitVideoModel,
                     saturation = videoSat,
                     expectedFps = cfg.fps,
                     onFrameDrop = { n -> onDropped(n) },
@@ -2942,7 +2943,7 @@ class CameraController(
         // Blur follows Smart (distance based) or the Manual amount; 0 = no blur is applied.
         if (autoPortraitSubject(sh) && sh.portraitBlurPercent > 0) {
             val blurPercent = sh.portraitBlurPercent
-            val blurred = runCatching { PhotoPortraitBlur.apply(out, blurPercent, sh.detectedFaceCount, cut) }.getOrNull()
+            val blurred = runCatching { PhotoPortraitBlur.apply(out, blurPercent, sh.detectedFaceCount, cut, cfg.portraitPhotoModel) }.getOrNull()
             if (blurred != null) { out.recycle(); out = blurred }
             else handler.post { ui.onMessage("Portrait Photo Mode could not detect a clear subject; saved without blur.") }
         }

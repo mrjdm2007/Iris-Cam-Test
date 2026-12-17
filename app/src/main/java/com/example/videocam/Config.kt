@@ -134,6 +134,8 @@ data class Config(
     var autoLut: Boolean = true,         // video: LUT strength follows the scene (outdoors 25%, indoors 35%)
     var evExtra: Float = 0f,             // exposure compensation (stops) beyond the camera's own EV range, applied digitally
     var portraitSmart: Boolean = true,   // portrait blur: true = Smart blur (distance based algorithm), false = Manual (fixed amount)
+    var portraitVideoModel: Int = 0,     // portrait video model: 0 = Basic (ML Kit), 1 = RVM MobileNetV3 (LiteRT GPU)
+    var portraitPhotoModel: Int = 0,     // portrait photo model: 0 = Basic (ML Kit), 1 = MODNet (LiteRT GPU)
     var ver: Int = 24
 ) {
     fun copyFrom(o: Config) {
@@ -224,6 +226,8 @@ data class Config(
         smartFocus = o.smartFocus
         smartFocusSec = o.smartFocusSec
         portraitSmart = o.portraitSmart
+        portraitVideoModel = o.portraitVideoModel
+        portraitPhotoModel = o.portraitPhotoModel
         evExtra = o.evExtra
         autoLut = o.autoLut
         superSteady = o.superSteady
@@ -320,6 +324,8 @@ data class Config(
         .put("smartFocus", smartFocus)
         .put("smartFocusSec", smartFocusSec)
         .put("portraitSmart", portraitSmart)
+        .put("portraitVideoModel", portraitVideoModel)
+        .put("portraitPhotoModel", portraitPhotoModel)
         .put("evExtra", evExtra.toDouble())
         .put("autoLut", autoLut)
         .put("superSteady", superSteady)
@@ -479,6 +485,8 @@ data class Config(
                 smartFocus = o.optInt("smartFocus", 0),
                 smartFocusSec = o.optInt("smartFocusSec", 2),
                 portraitSmart = o.optBoolean("portraitSmart", d.portraitSmart),
+                portraitVideoModel = o.optInt("portraitVideoModel", 0).coerceIn(0, 1),
+                portraitPhotoModel = o.optInt("portraitPhotoModel", 0).coerceIn(0, 1),
                 evExtra = o.optDouble("evExtra", 0.0).toFloat().coerceIn(-5f, 5f),
                 autoLut = o.optBoolean("autoLut", d.autoLut),
                 superSteady = o.optBoolean("superSteady", false),

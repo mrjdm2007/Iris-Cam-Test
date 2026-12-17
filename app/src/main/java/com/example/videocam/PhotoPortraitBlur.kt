@@ -38,20 +38,24 @@ object PhotoPortraitBlur {
         }
     }
 
-    fun apply(source: Bitmap, percent: Int, detectedFaceCount: Int = 0, pre: CutoutCache.Cutout? = null): Bitmap? {
+    fun apply(source: Bitmap, percent: Int, detectedFaceCount: Int = 0, preIn: CutoutCache.Cutout? = null, engine: Int = 0): Bitmap? {
+        val modnet = engine == 1 && ModNetMatte.available()
+        val pre = if (modnet) null else preIn // MODNet makes its own matte
         val manual = percent.coerceIn(0, 200) != 40
         if (source.width < 2 || source.height < 2) return source.copy(Bitmap.Config.ARGB_8888, true)
         if (manual && percent.coerceIn(0, 200) == 0) return source.copy(Bitmap.Config.ARGB_8888, true)
         if (!manual && detectedFaceCount <= 0) return source.copy(Bitmap.Config.ARGB_8888, true)
         val scale = min(1f, 1024f / max(source.width, source.height))
         // With a ready-made cut-out (from standby or shared with the other effects) the model is not run again.
-        val sw = pre?.w ?: max(1, (source.width * scale).roundToInt())
-        val sh = pre?.h ?: max(1, (source.height * scale).roundToInt())
+        val sw = pre?.w ?: if (modnet) 512 else max(1, (source.width * scale).roundToInt())
+        val sh = pre?.h ?: if (modnet) 512 else max(1, (source.height * scale).roundToInt())
         val small = if (pre != null || (sw == source.width && sh == source.height)) source else Bitmap.createScaledBitmap(source, sw, sh, true)
         try {
-            val mask: FloatArray
+            var mask: FloatArray = FloatArray(0)
             if (pre != null) {
                 mask = pre.mask.copyOf()
+            } else if (modnet && ModNetMatte.run(small)?.also { mask = it } != null) {
+                // soft alpha from MODNet (model already released)
             } else {
                 val result = Tasks.await(segmenter.process(InputImage.fromBitmap(small, 0)), 60, TimeUnit.SECONDS)
                 val buf = result.foregroundConfidenceMask?.duplicate() ?: return null

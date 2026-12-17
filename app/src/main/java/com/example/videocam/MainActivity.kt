@@ -331,6 +331,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     // ---------- lifecycle ----------
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        AiModels.ctx = applicationContext
         super.onCreate(savedInstanceState)
         CineLut.customDir = filesDir
         pendingQ14Exit = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("q14_active", false)
@@ -3080,7 +3081,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     )
 
-    private val photoOnly = listOf("Fast moving objects", "Double exposure")
+    private val photoOnly = listOf("Fast moving objects", "Double exposure", "Portrait photo model")
     private val videoOnly = listOf(
         "Video saturation", "Portrait video", "Stabilization", "Super steady", "Sensor output settings", "Match Cut Guide",
         "Dolly zoom", "Gentle exposure", "Focus pull time", "Auto LUT strength", "Preview quality", "2x method", "Autofocus:"
@@ -3494,6 +3495,22 @@ class MainActivity : Activity(), CameraController.Callbacks {
             cfgDirty = true
             store.save("last", cfg)
             toast(if (cfg.superSteadyInvert) "Super steady correction inverted" else "Super steady correction normal")
+        },
+        "Portrait video model: ${if (cfg.portraitVideoModel == 1) "RVM (MobileNetV3)" else "Basic"}" to {
+            choose("Portrait video model", listOf("Basic (current)", "RVM MobileNetV3 · smoother hair edges")) {
+                if (it == 1 && !AiModels.has(AiModels.RVM)) toast("RVM model file missing from the app; using Basic")
+                cfg.portraitVideoModel = it
+                cfgDirty = true
+                store.save("last", cfg)
+            }
+        },
+        "Portrait photo model: ${if (cfg.portraitPhotoModel == 1) "MODNet" else "Basic"}" to {
+            choose("Portrait photo model", listOf("Basic (current)", "MODNet · soft alpha matte")) {
+                if (it == 1 && !AiModels.has(AiModels.MODNET)) toast("MODNet model file missing from the app; using Basic")
+                cfg.portraitPhotoModel = it
+                cfgDirty = true
+                store.save("last", cfg)
+            }
         },
         "Performance: ${if (Perf.cores == 0) "Auto" else "${Perf.cores} of ${Perf.total()} cores"}…" to { showPerformanceDialog() },
         "Location tag: ${if (locationOn()) "On" else "Off"}" to { toggleLocation() },
