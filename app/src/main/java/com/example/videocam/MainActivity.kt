@@ -3524,21 +3524,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
         "Purkinje shift: ${ToneFx.PURK_NAMES[cfg.purkinje.coerceIn(0, 3)]}" to {
             choose("Purkinje shift (low-light colour)", ToneFx.PURK_NAMES) { cfg.purkinje = it; cfgDirty = true; store.save("last", cfg); streamChanged() }
         },
-        "Depth photo: ${if (cfg.depthPhoto) "On" else "Off"}" to {
-            choose("Depth photo (Depth Anything V2)", listOf("Off", "On · depth map after each photo, refocus later")) {
-                if (it == 1 && !DepthAnything.available()) toast("Depth model missing from the app")
-                cfg.depthPhoto = it == 1
-                cfgDirty = true
-                store.save("last", cfg)
-            }
-        },
-        "Refocus last photo…" to {
-            if (!DepthAnything.available()) toast("Depth model missing from the app")
-            else {
-                val u = queryPhotos(40).firstOrNull { DepthAnything.has(this, it.first) }?.first
-                if (u == null) toast("No photo with a depth map yet. Turn on Depth photo and take a photo.") else DepthRefocus.show(this, u)
-            }
-        },
         "Performance: ${if (Perf.cores == 0) "Auto" else "${Perf.cores} of ${Perf.total()} cores"}…" to { showPerformanceDialog() },
         "Location tag: ${if (locationOn()) "On" else "Off"}" to { toggleLocation() },
         "Auto LUT strength: ${if (cfg.autoLut) "On" else "Off"}" to {
