@@ -376,22 +376,31 @@ object CineLut {
         val w = src.width
         val h = src.height
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val row = IntArray(w)
-        val rgb = FloatArray(3)
-        for (y in 0 until h) {
-            src.getPixels(row, 0, w, 0, y, w, 1)
-            for (x in 0 until w) {
-                val px = row[x]
-                val r = ((px shr 16) and 0xFF) / 255f
-                val g = ((px shr 8) and 0xFF) / 255f
-                val b = (px and 0xFF) / 255f
+        val roll = ToneFx.roll().coerceIn(0, 2)
+        val skinA = ToneFx.skinAmount()
+        // 32-row bands spread over the cores the Performance setting allows
+        val band = 32
+        Perf.parallelFor((h + band - 1) / band) { bi ->
+            val y0 = bi * band
+            val rows = minOf(band, h - y0)
+            val buf = IntArray(w * rows)
+            val rgb = FloatArray(3)
+            val tmp = FloatArray(3)
+            src.getPixels(buf, 0, w, 0, y0, w, rows)
+            for (i in buf.indices) {
+                val px = buf[i]
+                var r = ((px shr 16) and 0xFF) / 255f
+                var g = ((px shr 8) and 0xFF) / 255f
+                var b = (px and 0xFF) / 255f
+                if (roll > 0) { ToneFx.rollOffCpu(r, g, b, roll, tmp); r = tmp[0].coerceIn(0f, 1f); g = tmp[1].coerceIn(0f, 1f); b = tmp[2].coerceIn(0f, 1f) }
                 sample(d.floats, d.n, r, g, b, rgb)
-                val nr = r + (rgb[0] - r) * amount
-                val ng = g + (rgb[1] - g) * amount
-                val nb = b + (rgb[2] - b) * amount
-                row[x] = (px and 0xFF000000.toInt()) or (q(nr) shl 16) or (q(ng) shl 8) or q(nb)
+                var nr = r + (rgb[0] - r) * amount
+                var ng = g + (rgb[1] - g) * amount
+                var nb = b + (rgb[2] - b) * amount
+                if (skinA > 0f) { ToneFx.skinLockCpu(r, g, b, nr, ng, nb, skinA, tmp); nr = tmp[0]; ng = tmp[1]; nb = tmp[2] }
+                buf[i] = (px and 0xFF000000.toInt()) or (q(nr) shl 16) or (q(ng) shl 8) or q(nb)
             }
-            out.setPixels(row, 0, w, 0, y, w, 1)
+            out.setPixels(buf, 0, w, 0, y0, w, rows)
         }
         return out
     }

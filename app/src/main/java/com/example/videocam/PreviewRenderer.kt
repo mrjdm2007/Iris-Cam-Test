@@ -132,6 +132,10 @@ class PreviewRenderer(
     private var uSat = 0
     private var uEvGain = 0
     private var uFilm = 0
+    private var uRollLoc = 0
+    private var uSkinLoc = 0
+    private var uCALoc = 0
+    private var uPurkLoc = 0
     private var maskTex = 0
     private var uploadedMaskVersion = -1
     private var maskUploadBuf: ByteBuffer? = null
@@ -229,16 +233,17 @@ class PreviewRenderer(
         one.put(byteArrayOf(0, 0, 0, -1)).position(0)
         GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, 1, 1, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, one)
 
-        val vs = "uniform mat4 uTex;attribute vec4 aPos;attribute vec2 aTc;varying vec2 vTc;varying vec2 vUp;" +
-            "void main(){gl_Position=aPos;vUp=aTc;vTc=(uTex*vec4(aTc,0.0,1.0)).xy;}"
+        val vs = "uniform mat4 uTex;attribute vec4 aPos;attribute vec2 aTc;varying vec2 vTc;varying vec2 vUp;varying vec2 vCtr;" +
+            "void main(){gl_Position=aPos;vUp=aTc;vTc=(uTex*vec4(aTc,0.0,1.0)).xy;vCtr=(uTex*vec4(0.5,0.5,0.0,1.0)).xy;}"
         val fs = "#extension GL_OES_EGL_image_external : require\n" +
-            "precision highp float;varying vec2 vTc;varying vec2 vUp;" +
+            "precision highp float;varying vec2 vTc;varying vec2 vUp;varying vec2 vCtr;" +
             "uniform samplerExternalOES sTex;uniform sampler2D uLut;" +
             "uniform vec4 uR;uniform vec4 uG;uniform vec4 uB;uniform vec4 uA;uniform vec4 uOffset;" +
             "uniform float uLutOn;uniform float uLutN;uniform float uLutStrength;" +
             "uniform float uPeak;uniform float uFalse;uniform vec2 uTexel;uniform float uRedChroma;" +
             "uniform sampler2D uMask;uniform float uPortraitPeak;uniform float uSat;uniform float uEvGain;uniform vec4 uFilm;" +
             FilmFx.GLSL +
+            ToneFx.GLSL +
             "float luma(vec3 c){return dot(c,vec3(0.2126,0.7152,0.0722));}" +
             "vec3 lutSample(vec3 c){" +
             "float n=uLutN;float bz=c.b*(n-1.0);float b0=floor(bz);float b1=min(b0+1.0,n-1.0);float fb=bz-b0;" +
@@ -256,12 +261,15 @@ class PreviewRenderer(
             "return vec3(y);}" +
             "void main(){" +
             "vec4 c=texture2D(sTex,vTc);" +
+            "if(uCA>0.0){vec2 dc=vUp-vec2(0.5);float kc=uCA*dot(dc,dc)*2.0;vec2 oc=(vTc-vCtr)*kc;c.r=texture2D(sTex,vTc+oc).r;c.b=texture2D(sTex,vTc-oc).b;}" +
             "vec4 g=vec4(dot(uR,c),dot(uG,c),dot(uB,c),dot(uA,c))+uOffset;" +
             "vec3 rgb=clamp(g.rgb,0.0,1.0);" +
-            "if(uLutOn>0.5){rgb=mix(rgb,lutSample(rgb),uLutStrength);}" +
+            "if(uRoll>0.5){rgb=rollOff(rgb);}" +
+            "if(uLutOn>0.5){vec3 lc=rgb;rgb=mix(rgb,lutSample(rgb),uLutStrength);if(uSkin>0.001){rgb=skinLock(lc,rgb,1.0);}}" +
             "if(abs(uSat-1.0)>0.001){float sl=luma(rgb);rgb=mix(vec3(sl),rgb,uSat);}" +
             "rgb*=uEvGain;" +
             "float rl=dot(rgb,vec3(0.2126,0.7152,0.0722));rgb.r=rl+(rgb.r-rl)*uRedChroma;" +
+            "if(uPurk>0.5){rgb=purkinje(clamp(rgb,0.0,1.0));}" +
             "rgb=clamp(rgb,0.0,1.0);" +
             "rgb=filmFx(rgb,gl_FragCoord.xy,vUp);" +
             "vec3 outc=rgb;" +
@@ -306,6 +314,10 @@ class PreviewRenderer(
         uSat = GLES20.glGetUniformLocation(program, "uSat")
         uEvGain = GLES20.glGetUniformLocation(program, "uEvGain")
         uFilm = GLES20.glGetUniformLocation(program, "uFilm")
+        uRollLoc = GLES20.glGetUniformLocation(program, "uRoll")
+        uSkinLoc = GLES20.glGetUniformLocation(program, "uSkin")
+        uCALoc = GLES20.glGetUniformLocation(program, "uCA")
+        uPurkLoc = GLES20.glGetUniformLocation(program, "uPurk")
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aTc = GLES20.glGetAttribLocation(program, "aTc")
 
@@ -464,6 +476,10 @@ class PreviewRenderer(
             GLES20.glUniform1f(uRedChroma, if (clean) 1f else grade.redChroma)
             GLES20.glUniform4f(uFilm, if (clean) 0f else grade.filmGrain, (System.nanoTime() / 1_000_000L % 3_600_000L) / 1000f,
                 if (clean) 0f else grade.filmArt, maxOf(1f, 1.7f * outH / 1080f))
+            GLES20.glUniform1f(uRollLoc, if (clean) 0f else ToneFx.roll().toFloat())
+            GLES20.glUniform1f(uSkinLoc, if (clean) 0f else ToneFx.skinAmount())
+            GLES20.glUniform1f(uCALoc, if (clean) 0f else ToneFx.caAmount(grade.filmArt))
+            GLES20.glUniform1f(uPurkLoc, if (clean) 0f else ToneFx.purk().toFloat())
             GLES20.glUniform1f(uSat, if (clean) 1f else grade.saturation)
             GLES20.glUniform1f(uEvGain, if (clean) 1f else Perf.evGain * Perf.gentleGain)
             GLES20.glUniform1f(uLutOn, if (!clean && lut != null) 1f else 0f)

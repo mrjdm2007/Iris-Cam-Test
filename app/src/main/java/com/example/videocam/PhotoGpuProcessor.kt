@@ -92,6 +92,55 @@ internal object PhotoGpuProcessor {
                 float alpha = max(core * vPointColor.a, halo * vPointColor.a * 1.8);
                 if (alpha < 0.003) discard;
                 gl_FragColor = vec4(vPointColor.rgb, alpha);
+            } else if (uMode == 10) {
+                vec3 tc = original.rgb;
+                if (uRadius > 0.0) {
+                    vec2 dc2 = vTexCoord - vec2(0.5);
+                    vec2 fo2 = dc2 * (uRadius * dot(dc2, dc2) * 2.0);
+                    tc.r = texture2D(uSource, vTexCoord + fo2).r;
+                    tc.b = texture2D(uSource, vTexCoord - fo2).b;
+                }
+                if (uDenoise > 0.5) {
+                    float ty = dot(tc, vec3(0.2126, 0.7152, 0.0722));
+                    float tw = 1.0 - smoothstep(0.09, 0.15, ty);
+                    if (tw > 0.001) {
+                        float trr = uDenoise < 1.5 ? 0.05 : (uDenoise < 2.5 ? 0.075 : 0.10);
+                        float tbb = uDenoise < 1.5 ? 0.03 : (uDenoise < 2.5 ? 0.045 : 0.06);
+                        float tss = uDenoise < 1.5 ? 0.08 : (uDenoise < 2.5 ? 0.12 : 0.16);
+                        tc.r *= 1.0 - trr * tw; tc.b *= 1.0 + tbb * tw; tc.g *= 1.0 + tbb * 0.4 * tw;
+                        float ty2 = dot(tc, vec3(0.2126, 0.7152, 0.0722));
+                        tc = mix(vec3(ty2), tc, 1.0 - tss * tw);
+                    }
+                }
+                gl_FragColor = vec4(tc, original.a);
+            } else if (uMode == 9) {
+                vec3 pc = original.rgb;
+                float py = dot(pc, vec3(0.2126, 0.7152, 0.0722));
+                float pw = 1.0 - smoothstep(0.09, 0.15, py);
+                if (pw > 0.001) {
+                    float prr = uRadius < 1.5 ? 0.05 : (uRadius < 2.5 ? 0.075 : 0.10);
+                    float pbb = uRadius < 1.5 ? 0.03 : (uRadius < 2.5 ? 0.045 : 0.06);
+                    float pss = uRadius < 1.5 ? 0.08 : (uRadius < 2.5 ? 0.12 : 0.16);
+                    pc.r *= 1.0 - prr * pw; pc.b *= 1.0 + pbb * pw; pc.g *= 1.0 + pbb * 0.4 * pw;
+                    float py2 = dot(pc, vec3(0.2126, 0.7152, 0.0722));
+                    pc = mix(vec3(py2), pc, 1.0 - pss * pw);
+                }
+                gl_FragColor = vec4(pc, original.a);
+            } else if (uMode == 7) {
+                vec2 dc = vTexCoord - vec2(0.5);
+                vec2 fo = dc * (uRadius * dot(dc, dc) * 2.0);
+                gl_FragColor = vec4(texture2D(uSource, vTexCoord + fo).r, original.g, texture2D(uSource, vTexCoord - fo).b, original.a);
+            } else if (uMode == 8) {
+                vec3 rc = original.rgb;
+                float rl = dot(rc, vec3(0.2126, 0.7152, 0.0722));
+                float rn = rl;
+                if (rl > 0.75) {
+                    float rx = (rl - 0.75) / 0.25;
+                    float ry = uRadius < 1.5 ? rx / (1.0 + 0.35 * rx) : 1.0 - exp(-rx);
+                    rn = 0.75 + 0.25 * ry;
+                }
+                if (uRadius > 1.5 && rl < 0.1) { rn = rl * (0.88 + 0.12 * smoothstep(0.0, 0.1, rl)); }
+                gl_FragColor = vec4(rc * (rn / max(rl, 0.0001)), original.a);
             } else if (uMode == 6) {
                 gl_FragColor = original;
             } else {
@@ -185,6 +234,30 @@ internal object PhotoGpuProcessor {
     fun applyColorMatrix(source: Bitmap, values: FloatArray): Bitmap? {
         if (values.size < 20) return null
         return render(source, null, FloatArray(1), 1, 1, 3, 0f, 1f, 0f, values)
+    }
+
+    /** Vintage-glass lateral colour fringing, growing toward the corners (amount = fringe at the corners, ~0.004..0.008). */
+    fun chromaticFringe(source: Bitmap, amount: Float): Bitmap? {
+        if (source.isRecycled || amount <= 0f) return null
+        return render(source, null, FloatArray(1), 1, 1, 7, 0f, 1f, 0f, radiusPixels = amount)
+    }
+
+    /** Chromatic fringe (amount 0 = off) and Purkinje shift (level 0 = off) in a single pass. */
+    fun toneFinish(source: Bitmap, caAmount: Float, purkLevel: Int): Bitmap? {
+        if (source.isRecycled || (caAmount <= 0f && purkLevel <= 0)) return null
+        return render(source, null, FloatArray(1), 1, 1, 10, 0f, 1f, 0f, radiusPixels = caAmount, denoiseStrength = purkLevel.toFloat())
+    }
+
+    /** Purkinje shift (mesopic low-light colour shift), level 1..3. */
+    fun purkinjeShift(source: Bitmap, level: Int): Bitmap? {
+        if (source.isRecycled || level <= 0) return null
+        return render(source, null, FloatArray(1), 1, 1, 9, 0f, 1f, 0f, radiusPixels = level.toFloat())
+    }
+
+    /** Highlight roll-off before a non-LUT look (level 1 = soft knee, 2 = filmic). */
+    fun highlightRollOff(source: Bitmap, level: Int): Bitmap? {
+        if (source.isRecycled || level <= 0) return null
+        return render(source, null, FloatArray(1), 1, 1, 8, 0f, 1f, 0f, radiusPixels = level.toFloat())
     }
 
     /** Full-resolution GPU portrait defocus. */

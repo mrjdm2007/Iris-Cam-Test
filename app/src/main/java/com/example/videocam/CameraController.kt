@@ -1940,6 +1940,7 @@ class CameraController(
     }
 
     // ---- portrait video: starts only when a face is present, rolls in and out over 2 seconds ----
+    private var recStartMs = 0L
     private var pvStrength = 0f
     private var pvTarget = 0f
     private var pvLastMs = 0L
@@ -1960,8 +1961,15 @@ class CameraController(
             c.forcePeakMask = grade.portraitPeak && grade.peak > 0
             return
         }
+        // the blur engine (segmentation + model) starts 0.8 s after the record button, then rolls in as usual
+        if (recording && now - recStartMs < 800L) {
+            pvStrength = 0f; pvTarget = 0f
+            c.portraitStrength = 0f; c.portraitFace = false; c.segAllowed = false; c.forcePeakMask = false
+            faceSeenMs = now - 250L // the usual 250 ms "face seen" wait is already served
+            return
+        }
         // without face detection on this camera the portrait effect simply stays on
-        val face = if (faceAfSupported) liveFaceCount > 0 else true
+        val face = if (aiVideoModel()) true else if (faceAfSupported) liveFaceCount > 0 else true
         if (face) {
             faceLostMs = 0L
             if (faceSeenMs == 0L) faceSeenMs = now
@@ -1979,6 +1987,7 @@ class CameraController(
         val maxPct = portraitMaxPct()
         // Smart: blur radius fixed at the 12% maximum, strength 0..1 of it. Manual: the radius is the chosen amount
         // and the strength is simply on (1) whenever a face is there.
+        c.bgToneLevel = cfg.bgToneLevel
         c.blurAmount = if (cfg.portraitSmart) maxPct / 100f else (cfg.portraitVideoBlur.coerceIn(1, 100) / 100f)
         val wantStrength = if (cfg.portraitSmart) (wantPct / maxPct).coerceIn(0f, 1f) else if (wantPct > 0f) 1f else 0f
         if (face && now - faceSeenMs >= 250) pvTarget = wantStrength
@@ -2080,6 +2089,8 @@ class CameraController(
     private var lastRegionMs = 0L
     private var clearPending = false
 
+    fun setEyeRadial(x: Float, y: Float) { crop?.setEyeRadial(x, y) }
+
     fun setEyeFocus(nx0: Float, ny0: Float, sizeFrac: Float = 0.05f) {
         if (highSpeed || session == null || manualFocus || afRegion != null || afLocked) return
         if (pointingVertical) return
@@ -2089,11 +2100,11 @@ class CameraController(
         val nowMs = SystemClock.elapsedRealtime()
         if (recording) {
             // Smooth focus transitions: while recording the target is low-pass filtered and re-aimed at most once
-            // every 0.8 s, so a subject turning toward the camera never makes the lens snap or hunt.
-            if (nowMs - lastRegionMs < 800L) return
+            // every 0.35 s, so a subject turning toward the camera never makes the lens snap or hunt.
+            if (nowMs - lastRegionMs < 350L) return
             if (smValid) {
-                nx = smX + (nx0 - smX) * 0.3f
-                ny = smY + (ny0 - smY) * 0.3f
+                nx = smX + (nx0 - smX) * 0.55f
+                ny = smY + (ny0 - smY) * 0.55f
             }
             smX = nx
             smY = ny
@@ -2140,7 +2151,7 @@ class CameraController(
         if (r.width() <= 0 || r.height() <= 0) return
         val old = faceRegion
         // only re-aim when the target has really moved (half a box), so autofocus doesn't hunt
-        val thr = maxOf(a.width() * 0.012f, half * 0.5f) * (if (recording) 2f else 1f)
+        val thr = maxOf(a.width() * 0.012f, half * 0.5f) * (if (recording) 1.5f else 1f)
         val moved = old == null ||
             abs(old.rect.centerX() - r.centerX()) > thr ||
             abs(old.rect.centerY() - r.centerY()) > thr ||
@@ -2459,6 +2470,7 @@ class CameraController(
      */
     private fun zeroShutterLagEligible(): Boolean =
         Build.VERSION.SDK_INT >= 23 &&
+            cfg.zsl &&
             effMode() == 0 &&
             cfg.scene == 0 &&
             cfg.photoExposureMode == 0 &&
@@ -2780,6 +2792,7 @@ class CameraController(
                 hasValidAutoPortraitConfirmation(),
                 if (bracket != null) 8f else 1f
             )
+            if (modnetPhoto() && sh.autoPortraitConfirmed && sh.portraitBlurPercent > 0) { if (cfg.portraitPhotoModel == 2) OnnxMatte.preload() else ModNetMatte.preload() } // compile while the shot is taken
             sh.cutout = pendingCutout?.takeIf { SystemClock.elapsedRealtime() - it.atMs < 2_500L }
             pendingCutout = null
             synchronized(lock) { shot = sh }
@@ -2878,13 +2891,20 @@ class CameraController(
     private fun autoPortraitSubject(sh: Shot): Boolean =
         sh.autoPortraitConfirmed && sh.detectedFaceCount in 1..2
 
+    private fun modnetPhoto() = (cfg.portraitPhotoModel == 1 && ModNetMatte.available()) || (cfg.portraitPhotoModel == 2 && OnnxMatte.available())
+    private fun aiVideoModel() = (cfg.portraitVideoModel == 1 && ModNetMatte.available()) || (cfg.portraitVideoModel == 2 && OnnxMatte.available())
+
+    /** Portrait blur subject rule: 1-2 faces, or no face needed when MODNet makes the matte. */
+    private fun portraitBlurSubject(sh: Shot): Boolean =
+        sh.autoPortraitConfirmed && (sh.detectedFaceCount in 1..2 || (modnetPhoto() && sh.detectedFaceCount == 0))
+
     /** Apply the optional flat profile and/or selected filter; Natural otherwise stays untouched. */
     private val segExec = Executors.newSingleThreadExecutor()
 
     private fun finishLook(bmp: Bitmap, sh: Shot): Bitmap {
         // The person cut-out only depends on the picture's shape, not its colours, so it is made on another thread
         // WHILE the look / detail / contrast passes run below (a standby cut-out from the preview skips the model entirely).
-        val needsCutout = sh.backgroundColorShift || sh.bokehEnhancement || (autoPortraitSubject(sh) && !(cfg.portraitPhotoModel == 1 && ModNetMatte.available()))
+        val needsCutout = sh.backgroundColorShift || sh.bokehEnhancement || (autoPortraitSubject(sh) && !modnetPhoto())
         var cut: CutoutCache.Cutout? = sh.cutout?.takeIf { needsCutout && CutoutCache.matches(it, bmp.width, bmp.height) }
         var cutFuture: java.util.concurrent.Future<CutoutCache.Cutout?>? = null
         if (needsCutout && cut == null) {
@@ -2893,7 +2913,21 @@ class CameraController(
                 try { CutoutCache.segmentSmall(small) } finally { small.recycle() }
             }
         }
-        var out = Look.apply(bmp, sh.bw, sh.flat)
+        // MODNet photo matte: started now, in parallel with the look / detail passes (model load + inference overlap them)
+        var modnetFuture: java.util.concurrent.Future<FloatArray?>? = null
+        if (modnetPhoto() && portraitBlurSubject(sh) && sh.portraitBlurPercent > 0) {
+            val s512 = Bitmap.createScaledBitmap(bmp, 512, 512, true)
+            modnetFuture = segExec.submit<FloatArray?> { try { if (cfg.portraitPhotoModel == 2) OnnxMatte.run(s512) else ModNetMatte.run(s512) } finally { s512.recycle() } }
+        }
+        // highlight roll-off before the look: LUT looks do it inside the LUT pass, every other look gets it here
+        val rollLevel = ToneFx.roll().coerceIn(0, 2)
+        val rolled = if (rollLevel > 0 && !(sh.filterId > 0 && CineLut.has(sh.filterId))) runCatching { PhotoGpuProcessor.highlightRollOff(bmp, rollLevel) }.getOrNull() else null
+        var out = Look.apply(rolled ?: bmp, sh.bw, sh.flat)
+        if (rolled != null && out !== rolled) rolled.recycle()
+        // Purkinje shift (below 0.15 luma) and vintage-glass colour fringing (vintage looks only, follows the look intensity): one GPU pass
+        val purkLvl = ToneFx.purk().coerceIn(0, 3)
+        val caAmt = if (ToneFx.ca() > 0 && sh.filterId > 0 && FilmFx.isFilm(sh.filterId)) ToneFx.caAmount(FilmFx.artifacts(sh.filterId)) else 0f
+        if (purkLvl > 0 || caAmt > 0f) PhotoGpuProcessor.toneFinish(out, caAmt, purkLvl)?.let { fr -> if (out !== bmp) out.recycle(); out = fr }
         if (out !== bmp) bmp.recycle()
         val rawMonoDone = sh.filterId == CineLut.RAW_MONO && sh.format == ImageFormat.RAW_SENSOR
         if (((sh.filterId > 0 && sh.filterIntensity > 0) || sh.flat || sh.bw) && !rawMonoDone) {
@@ -2941,9 +2975,10 @@ class CameraController(
         }
         // Portrait processing requires the user's five-minute confirmation and exactly one or two faces.
         // Blur follows Smart (distance based) or the Manual amount; 0 = no blur is applied.
-        if (autoPortraitSubject(sh) && sh.portraitBlurPercent > 0) {
+        if (portraitBlurSubject(sh) && sh.portraitBlurPercent > 0) {
             val blurPercent = sh.portraitBlurPercent
-            val blurred = runCatching { PhotoPortraitBlur.apply(out, blurPercent, sh.detectedFaceCount, cut, cfg.portraitPhotoModel) }.getOrNull()
+            val mm = runCatching { modnetFuture?.get(60, TimeUnit.SECONDS) }.getOrNull()
+            val blurred = runCatching { PhotoPortraitBlur.apply(out, blurPercent, sh.detectedFaceCount, cut, cfg.portraitPhotoModel, mm, cfg.bgToneLevel) }.getOrNull()
             if (blurred != null) { out.recycle(); out = blurred }
             else handler.post { ui.onMessage("Portrait Photo Mode could not detect a clear subject; saved without blur.") }
         }
@@ -3036,7 +3071,7 @@ class CameraController(
                 val bytes = sh.jpegs[0]
                 saved = if ((sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 ||
                     sh.rgbRed != 100 || sh.rgbGreen != 100 || sh.rgbBlue != 100 ||
-                    sh.flat || sh.bw || sh.photoLook != 0 || sh.backgroundColorShift ||
+                    sh.flat || sh.bw || sh.photoLook != 0 || sh.backgroundColorShift || ToneFx.purk() > 0 || ToneFx.roll() > 0 ||
                     sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh)) {
                     val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                     val out = finishLook(rotateBy(bmp, sh.rotDeg), sh)
@@ -3063,6 +3098,8 @@ class CameraController(
                 ui.onBusy(false)
                 if (u != null) ui.onPhotoSaved(u)
             }
+            // photo mode only, after the picture is saved: depth map for refocusing later (model loads, runs, releases)
+            if (u != null && cfg.depthPhoto && sh.format != ImageFormat.RAW_SENSOR) DepthAnything.enqueue(ctx, u) { jobCount.get() == 0 }
         }
     }
 
@@ -3573,6 +3610,7 @@ class CameraController(
             activeRecorder.start()
             crop?.active = true
             recording = true
+            recStartMs = SystemClock.elapsedRealtime()
             dropsInClip = 0
             lastSensorTs = 0L
             lastLockedEv = Int.MIN_VALUE

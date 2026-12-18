@@ -79,12 +79,17 @@ object FilmFx {
         val cx = w / 2f
         val cy = h / 2f
         val inv = 1f / (cx * cx + cy * cy)
-        Perf.parallelFor(h) { y ->
-            val row = IntArray(w)
-            bmp.getPixels(row, 0, w, 0, y, w, 1)
-            val dy = (y - cy)
-            for (x in 0 until w) {
-                val p = row[x]
+        val band = 16
+        Perf.parallelFor((h + band - 1) / band) { bi ->
+            val y0 = bi * band
+            val rows = min(band, h - y0)
+            val row = IntArray(w * rows)
+            bmp.getPixels(row, 0, w, 0, y0, w, rows)
+            for (idx in 0 until w * rows) {
+                val x = idx % w
+                val y = y0 + idx / w
+                val dy = (y - cy)
+                val p = row[idx]
                 var r = ((p shr 16) and 0xFF) / 255f
                 var g = ((p shr 8) and 0xFF) / 255f
                 var b = (p and 0xFF) / 255f
@@ -98,12 +103,12 @@ object FilmFx {
                 r = (r + (n + n2 * 0.5f) * wgt) * vig
                 g = (g + n * wgt) * vig
                 b = (b + (n - n2 * 0.5f) * wgt) * vig
-                row[x] = (p and 0xFF000000.toInt()) or
+                row[idx] = (p and 0xFF000000.toInt()) or
                     ((r.coerceIn(0f, 1f) * 255f + 0.5f).toInt() shl 16) or
                     ((g.coerceIn(0f, 1f) * 255f + 0.5f).toInt() shl 8) or
                     (b.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
             }
-            synchronized(bmp) { bmp.setPixels(row, 0, w, 0, y, w, 1) }
+            synchronized(bmp) { bmp.setPixels(row, 0, w, 0, y0, w, rows) }
         }
         // a handful of dust specks, like a scanned negative
         val rnd = java.util.Random(seed.toLong())
