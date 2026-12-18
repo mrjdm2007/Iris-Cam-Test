@@ -3096,7 +3096,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     )
 
-    private val photoOnly = listOf("Fast moving objects", "Double exposure", "Portrait photo model", "Depth photo", "Refocus last photo")
+    private val photoOnly = listOf("Fast moving objects", "Double exposure", "Portrait photo model")
     private val videoOnly = listOf(
         "Video saturation", "Portrait video", "Stabilization", "Super steady", "Sensor output settings", "Match Cut Guide",
         "Dolly zoom", "Gentle exposure", "Focus pull time", "Auto LUT strength", "Preview quality", "2x method", "Autofocus:"
