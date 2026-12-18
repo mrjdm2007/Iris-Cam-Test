@@ -26,8 +26,6 @@ object AiModels {
     @Volatile var thermal = 0
     /** Either file name works; the model repo calls it modnet.tflite. */
     fun modnet(): String = listOf("models/modnet.tflite", "models/modnet_fp16.tflite").firstOrNull { has(it) } ?: "models/modnet.tflite"
-    const val DEPTH = "models/depth_anything_v2_small_int8.onnx"
-    fun bytes(asset: String): ByteArray { val f = file(asset); return if (f.isFile) f.readBytes() else ctx.assets.open(asset).use { it.readBytes() } }
     fun hasModnet() = has("models/modnet.tflite") || has("models/modnet_fp16.tflite")
     // Layout/normalisation of the exported files. Check against the .tflite input signature if the mask looks wrong.
     const val NCHW = true
