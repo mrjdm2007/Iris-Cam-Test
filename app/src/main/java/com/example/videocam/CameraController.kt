@@ -915,7 +915,6 @@ class CameraController(
                     // slider, lens and face count (see tickPortraitRamp).
                     portraitBlur = if (pvEligible) portraitMaxPct() / 100f else 0f,
                     portraitSubject = false,
-                    portraitModel = cfg.portraitVideoModel,
                     saturation = videoSat,
                     expectedFps = cfg.fps,
                     onFrameDrop = { n -> onDropped(n) },
@@ -1969,7 +1968,7 @@ class CameraController(
             return
         }
         // without face detection on this camera the portrait effect simply stays on
-        val face = if (aiVideoModel()) true else if (faceAfSupported) liveFaceCount > 0 else true
+        val face = if (faceAfSupported) liveFaceCount > 0 else true
         if (face) {
             faceLostMs = 0L
             if (faceSeenMs == 0L) faceSeenMs = now
@@ -1987,7 +1986,6 @@ class CameraController(
         val maxPct = portraitMaxPct()
         // Smart: blur radius fixed at the 12% maximum, strength 0..1 of it. Manual: the radius is the chosen amount
         // and the strength is simply on (1) whenever a face is there.
-        c.bgToneLevel = cfg.bgToneLevel
         c.blurAmount = if (cfg.portraitSmart) maxPct / 100f else (cfg.portraitVideoBlur.coerceIn(1, 100) / 100f)
         val wantStrength = if (cfg.portraitSmart) (wantPct / maxPct).coerceIn(0f, 1f) else if (wantPct > 0f) 1f else 0f
         if (face && now - faceSeenMs >= 250) pvTarget = wantStrength
@@ -2088,8 +2086,6 @@ class CameraController(
     private var smValid = false
     private var lastRegionMs = 0L
     private var clearPending = false
-
-    fun setEyeRadial(x: Float, y: Float) { crop?.setEyeRadial(x, y) }
 
     fun setEyeFocus(nx0: Float, ny0: Float, sizeFrac: Float = 0.05f) {
         if (highSpeed || session == null || manualFocus || afRegion != null || afLocked) return
@@ -2792,7 +2788,7 @@ class CameraController(
                 hasValidAutoPortraitConfirmation(),
                 if (bracket != null) 8f else 1f
             )
-            if (modnetPhoto() && sh.autoPortraitConfirmed && sh.portraitBlurPercent > 0) { if (cfg.portraitPhotoModel == 2) OnnxMatte.preload() else ModNetMatte.preload() } // compile while the shot is taken
+            if (modnetPhoto() && sh.autoPortraitConfirmed && sh.portraitBlurPercent > 0) ModNetMatte.preload() // compile while the shot is taken
             sh.cutout = pendingCutout?.takeIf { SystemClock.elapsedRealtime() - it.atMs < 2_500L }
             pendingCutout = null
             synchronized(lock) { shot = sh }
@@ -2891,8 +2887,7 @@ class CameraController(
     private fun autoPortraitSubject(sh: Shot): Boolean =
         sh.autoPortraitConfirmed && sh.detectedFaceCount in 1..2
 
-    private fun modnetPhoto() = (cfg.portraitPhotoModel == 1 && ModNetMatte.available()) || (cfg.portraitPhotoModel == 2 && OnnxMatte.available())
-    private fun aiVideoModel() = (cfg.portraitVideoModel == 1 && ModNetMatte.available()) || (cfg.portraitVideoModel == 2 && OnnxMatte.available())
+    private fun modnetPhoto() = cfg.portraitPhotoModel == 1 && ModNetMatte.available()
 
     /** Portrait blur subject rule: 1-2 faces, or no face needed when MODNet makes the matte. */
     private fun portraitBlurSubject(sh: Shot): Boolean =
@@ -2917,7 +2912,7 @@ class CameraController(
         var modnetFuture: java.util.concurrent.Future<FloatArray?>? = null
         if (modnetPhoto() && portraitBlurSubject(sh) && sh.portraitBlurPercent > 0) {
             val s512 = Bitmap.createScaledBitmap(bmp, 512, 512, true)
-            modnetFuture = segExec.submit<FloatArray?> { try { if (cfg.portraitPhotoModel == 2) OnnxMatte.run(s512) else ModNetMatte.run(s512) } finally { s512.recycle() } }
+            modnetFuture = segExec.submit<FloatArray?> { try { ModNetMatte.run(s512) } finally { s512.recycle() } }
         }
         // highlight roll-off before the look: LUT looks do it inside the LUT pass, every other look gets it here
         val rollLevel = ToneFx.roll().coerceIn(0, 2)
@@ -2926,8 +2921,7 @@ class CameraController(
         if (rolled != null && out !== rolled) rolled.recycle()
         // Purkinje shift (below 0.15 luma) and vintage-glass colour fringing (vintage looks only, follows the look intensity): one GPU pass
         val purkLvl = ToneFx.purk().coerceIn(0, 3)
-        val caAmt = if (ToneFx.ca() > 0 && sh.filterId > 0 && FilmFx.isFilm(sh.filterId)) ToneFx.caAmount(FilmFx.artifacts(sh.filterId)) else 0f
-        if (purkLvl > 0 || caAmt > 0f) PhotoGpuProcessor.toneFinish(out, caAmt, purkLvl)?.let { fr -> if (out !== bmp) out.recycle(); out = fr }
+        if (purkLvl > 0) PhotoGpuProcessor.toneFinish(out, 0f, purkLvl)?.let { fr -> if (out !== bmp) out.recycle(); out = fr }
         if (out !== bmp) bmp.recycle()
         val rawMonoDone = sh.filterId == CineLut.RAW_MONO && sh.format == ImageFormat.RAW_SENSOR
         if (((sh.filterId > 0 && sh.filterIntensity > 0) || sh.flat || sh.bw) && !rawMonoDone) {

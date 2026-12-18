@@ -377,7 +377,6 @@ object CineLut {
         val h = src.height
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val roll = ToneFx.roll().coerceIn(0, 2)
-        val skinA = ToneFx.skinAmount()
         // 32-row bands spread over the cores the Performance setting allows
         val band = 32
         Perf.parallelFor((h + band - 1) / band) { bi ->
@@ -397,7 +396,6 @@ object CineLut {
                 var nr = r + (rgb[0] - r) * amount
                 var ng = g + (rgb[1] - g) * amount
                 var nb = b + (rgb[2] - b) * amount
-                if (skinA > 0f) { ToneFx.skinLockCpu(r, g, b, nr, ng, nb, skinA, tmp); nr = tmp[0]; ng = tmp[1]; nb = tmp[2] }
                 buf[i] = (px and 0xFF000000.toInt()) or (q(nr) shl 16) or (q(ng) shl 8) or q(nb)
             }
             out.setPixels(buf, 0, w, 0, y0, w, rows)

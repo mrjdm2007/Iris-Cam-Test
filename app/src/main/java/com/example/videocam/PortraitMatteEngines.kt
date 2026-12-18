@@ -7,7 +7,7 @@ import com.google.ai.edge.litert.CompiledModel
 import com.google.ai.edge.litert.TensorBuffer
 import java.util.concurrent.Executors
 
-/** What CropRenderer needs from a portrait-video segmenter (the existing ML Kit one and the RVM one both fit). */
+/** What CropRenderer needs from a portrait-video segmenter (ML Kit). */
 interface PortraitSegmenter {
     val isBusy: Boolean
     var refine: Boolean
@@ -24,13 +24,9 @@ object AiModels {
     lateinit var ctx: Context
     /** PowerManager thermal status (0 none .. 6 shutdown), kept up to date by MainActivity. */
     @Volatile var thermal = 0
-    /** Portrait video fps chosen in Tools (5..24). */
-    var videoFps: () -> Int = { 12 }
     /** Either file name works; the model repo calls it modnet.tflite. */
     fun modnet(): String = listOf("models/modnet.tflite", "models/modnet_fp16.tflite").firstOrNull { has(it) } ?: "models/modnet.tflite"
-    const val ONNX = "models/rvm_mobilenetv3_fp32.onnx"
     const val DEPTH = "models/depth_anything_v2_small_int8.onnx"
-    fun hasOnnx() = has(ONNX)
     fun bytes(asset: String): ByteArray { val f = file(asset); return if (f.isFile) f.readBytes() else ctx.assets.open(asset).use { it.readBytes() } }
     fun hasModnet() = has("models/modnet.tflite") || has("models/modnet_fp16.tflite")
     // Layout/normalisation of the exported files. Check against the .tflite input signature if the mask looks wrong.
@@ -115,233 +111,8 @@ object AiModels {
         }
     }
 
-    fun factory(model: Int, subject: Boolean, onMask: (FloatArray, Int, Int, Any?) -> Unit): PortraitSegmenter =
-        if (model == 1 && hasModnet()) ModNetVideoMatte(1, onMask)
-        else if (model == 2 && hasOnnx()) ModNetVideoMatte(2, onMask) else PortraitVideoSegmenter(subject, 3, onMask)
-}
-
-/** One model backend behind the video / photo matte code: LiteRT (MODNet) or ONNX Runtime (RVM). */
-interface MatteEngine {
-    val inSize: Int
-    val signed: Boolean
-    fun load()
-    /** [src] = NCHW float tensor of side [inSize]. Returns the alpha (side*side); the array may be reused by the next call. */
-    fun infer(src: FloatArray): FloatArray?
-    fun reset() {}
-    fun release()
-}
-
-class LiteRtEngine : MatteEngine {
-    override var inSize = 512
-    override val signed = true
-    private var model: CompiledModel? = null
-    private var ins: List<TensorBuffer> = emptyList()
-    private var outs: List<TensorBuffer> = emptyList()
-
-    override fun load() {
-        if (model != null) return
-        val m = AiModels.open(AiModels.modnet())
-        ins = m.createInputBuffers(); outs = m.createOutputBuffers()
-        inSize = Math.round(Math.sqrt((ins[0].readFloat().size / 3).toDouble())).toInt().coerceIn(128, 512)
-        model = m
-    }
-
-    override fun infer(src: FloatArray): FloatArray? {
-        val m = model ?: return null
-        ins[0].writeFloat(src)
-        m.run(ins, outs)
-        return outs[0].readFloat()
-    }
-
-    override fun release() {
-        runCatching { ins.forEach { it.close() }; outs.forEach { it.close() }; model?.close() }
-        model = null; ins = emptyList(); outs = emptyList()
-    }
-}
-
-/**
- * RVM MobileNetV3 on ONNX Runtime (XNNPACK on the CPU cores the Performance setting allows, so the GPU stays free for
- * the camera). Dynamic input size: 256 px for video, 512 px for photos. Everything is allocated once: a direct FloatBuffer
- * for the frame, the alpha array, the input map, and the recurrent states r1-r4 are passed from one frame's output straight
- * into the next frame's input (no copies).
- */
-class OnnxRvmEngine(private val size: Int, private val ratio: Float) : MatteEngine {
-    override val inSize get() = size
-    override val signed = false
-    private val env = ai.onnxruntime.OrtEnvironment.getEnvironment()
-    private var session: ai.onnxruntime.OrtSession? = null
-    private val srcBuf = java.nio.ByteBuffer.allocateDirect(3 * size * size * 4).order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer()
-    private val ratioBuf = java.nio.ByteBuffer.allocateDirect(4).order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer()
-    private val zeroBuf = java.nio.ByteBuffer.allocateDirect(4).order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer()
-    private var zeroT: ai.onnxruntime.OnnxTensor? = null
-    private var res: ai.onnxruntime.OrtSession.Result? = null
-    private val inputs = HashMap<String, ai.onnxruntime.OnnxTensor>(8)
-    private val alpha = FloatArray(size * size)
-
-    override fun load() {
-        if (session != null) return
-        val threads = Perf.workers().coerceIn(1, 6)
-        val o = ai.onnxruntime.OrtSession.SessionOptions()
-        o.setIntraOpNumThreads(threads)
-        o.setOptimizationLevel(ai.onnxruntime.OrtSession.SessionOptions.OptLevel.ALL_OPT)
-        runCatching { o.addXnnpack(mapOf("intra_op_num_threads" to threads.toString())) }
-        session = env.createSession(AiModels.bytes(AiModels.ONNX), o)
-        ratioBuf.put(0, ratio); zeroBuf.put(0, 0f)
-        zeroT = ai.onnxruntime.OnnxTensor.createTensor(env, zeroBuf, longArrayOf(1, 1, 1, 1))
-    }
-
-    override fun infer(src: FloatArray): FloatArray? {
-        val s = session ?: return null
-        srcBuf.clear(); srcBuf.put(src, 0, 3 * size * size); srcBuf.rewind()
-        val srcT = ai.onnxruntime.OnnxTensor.createTensor(env, srcBuf, longArrayOf(1, 3, size.toLong(), size.toLong()))
-        val ratioT = ai.onnxruntime.OnnxTensor.createTensor(env, ratioBuf, longArrayOf(1))
-        try {
-            inputs["src"] = srcT; inputs["downsample_ratio"] = ratioT
-            val prev = res
-            for (k in 1..4) inputs["r${k}i"] = if (prev == null) zeroT!! else prev.get(1 + k) as ai.onnxruntime.OnnxTensor
-            val r = s.run(inputs)
-            val fb = (r.get(1) as ai.onnxruntime.OnnxTensor).floatBuffer
-            fb.rewind(); fb.get(alpha, 0, minOf(alpha.size, fb.remaining()))
-            res = r
-            prev?.close()
-        } finally { srcT.close(); ratioT.close() }
-        return alpha
-    }
-
-    /** Zero the recurrent states r1-r4 (lens switch, portrait off, subject lost): no stale ghost edges. */
-    override fun reset() { res?.close(); res = null }
-
-    override fun release() {
-        runCatching { res?.close(); zeroT?.close(); session?.close() }
-        res = null; zeroT = null; session = null
-    }
-}
-
-/**
- * Video portrait matte (MODNet on LiteRT, or RVM on ONNX Runtime). The render pass is only 256 px (a 4x cheaper GL
- * read-back, which is what stalled the render thread); it is scaled up on the worker if the model wants 512. The pace is
- * the Tools fps (5-24) while the subject moves, 60% of it when steady, and never faster than the measured inference time.
- */
-class ModNetVideoMatte(private val kind: Int, private val onMask: (FloatArray, Int, Int, Any?) -> Unit) : PortraitSegmenter {
-    private val exec = Executors.newSingleThreadScheduledExecutor()
-    @Volatile private var gatedSince = 0L
-    @Volatile private var busy = false
-    @Volatile private var closed = false
-    @Volatile private var steady = false
-    @Volatile private var inferNs = 0L
-    @Volatile private var needReset = true
-    private var engine: MatteEngine? = null
-    private var src = FloatArray(0)
-    private var bufs = arrayOf(FloatArray(0), FloatArray(0))
-    private var bi = 0
-    private val rgba = ByteArray(512 * 512 * 4)
-    private var rgbaSize = 256
-    @Volatile private var prev: FloatArray? = null
-    private var lastDiff = 0f
-    private val fallback by lazy { PortraitVideoSegmenter(false, 2, onMask) }
-    private var failed = false
-
-    private fun load() {
-        if (engine != null || closed) return
-        val e: MatteEngine = if (kind == 2) OnnxRvmEngine(256, 0.75f) else LiteRtEngine()
-        e.load()
-        src = FloatArray(e.inSize * e.inSize * 3)
-        engine = e
-    }
-
-    /** Gate is open (blur > 0, 1-2 faces): load the model ahead of the first frame. Never called while gated off. */
-    fun warm() {
-        gatedSince = 0L
-        if (engine == null && !busy && !failed && !closed) exec.execute { try { load() } catch (_: Throwable) { failed = true } }
-    }
-
-    private fun releaseModel() { runCatching { engine?.release() }; engine = null }
-
-    override val isBusy get() = if (failed) fallback.isBusy else busy
-    override var refine = false
-    override val minIntervalNs get() = if (failed) 0L else {
-        val fps = AiModels.videoFps().coerceIn(5, 24)
-        val f = if (steady) maxOf(5, (fps * 0.6f).toInt()) else fps
-        maxOf(1_000_000_000L / f, inferNs * 8 / 5,
-            when { AiModels.thermal >= 4 -> 1_000_000_000L; AiModels.thermal >= 3 -> 125_000_000L; AiModels.thermal >= 2 -> 83_000_000L; else -> 0L })
-    }
-
-    /** Subject lost / portrait off / lens switch: drop the old alpha and states, and free the model after 2 s gated off. */
-    override fun reset() {
-        prev = null; needReset = true
-        if (engine != null && !closed && gatedSince == 0L) { // runs every frame while gated: schedule once
-            gatedSince = System.nanoTime()
-            exec.schedule({
-                if (gatedSince != 0L && !busy && System.nanoTime() - gatedSince >= 1_900_000_000L) releaseModel()
-                gatedSince = 0L
-            }, 2, java.util.concurrent.TimeUnit.SECONDS)
-        }
-    }
-
-    override fun submit(bitmap: Bitmap, tag: Any?) {
-        if (failed) { fallback.submit(bitmap, tag); return }
-        bitmap.recycle()
-    }
-
-    fun canRaw(size: Int) = !failed && !closed && (size == 256 || size == 512)
-
-    /** GL thread, right after glReadPixels: one small copy, everything else runs on the worker. */
-    fun submitRaw(buf: java.nio.ByteBuffer, size: Int, tag: Any?) {
-        if (busy || closed || failed) return
-        busy = true
-        rgbaSize = size
-        buf.rewind(); buf.get(rgba, 0, size * size * 4)
-        exec.execute {
-            try {
-                load()
-                val e = engine
-                if (e != null) {
-                    AiModels.rgbaToTensorScaled(rgba, rgbaSize, e.inSize, e.signed, src)
-                    infer(e, tag)
-                }
-            } catch (_: Throwable) { if (engine == null) failed = true }
-            finally { busy = false }
-        }
-    }
-
-    private fun infer(e: MatteEngine, tag: Any?) {
-        if (needReset) { e.reset(); needReset = false }
-        val t0 = System.nanoTime()
-        val r = e.infer(src) ?: return
-        val dt = System.nanoTime() - t0
-        inferNs = if (inferNs == 0L) dt else (inferNs * 3 + dt) / 4
-        val n = r.size
-        val side = Math.round(Math.sqrt(n.toDouble())).toInt()
-        if (side * side != n) return
-        if (bufs[0].size != n) bufs = arrayOf(FloatArray(n), FloatArray(n))
-        val a = bufs[bi]; bi = 1 - bi
-        val p = prev?.takeIf { it.size == n }
-        val k = if (lastDiff > 0.02f) 0.9f else 0.7f
-        val cs = FloatArray(side); val ds = FloatArray(side)
-        Perf.parallelFor(side) { y ->
-            var c = 0f; var d = 0f
-            val o = y * side
-            for (x in 0 until side) {
-                val i = o + x
-                val v = r[i].coerceIn(0f, 1f)
-                a[i] = if (p != null) k * v + (1f - k) * p[i] else v
-                if (x and 15 == 0) { c += a[i]; if (p != null) d += kotlin.math.abs(v - p[i]) }
-            }
-            cs[y] = c; ds[y] = d
-        }
-        prev = a
-        val samples = side * (side / 16)
-        val cover = cs.sum() / samples; lastDiff = ds.sum() / samples
-        steady = cover < 0.08f || lastDiff < 0.004f
-        if (!closed) onMask(a, side, side, tag)
-    }
-
-    override fun close() {
-        closed = true
-        exec.execute { releaseModel() }
-        exec.shutdown()
-        if (failed) fallback.close()
-    }
+    fun factory(subject: Boolean, onMask: (FloatArray, Int, Int, Any?) -> Unit): PortraitSegmenter =
+        PortraitVideoSegmenter(subject, 3, onMask)
 }
 
 /** Photo portrait: MODNet (FP16, 512x512, soft alpha 0..1). Loaded at the shutter, released straight after. */
@@ -403,39 +174,5 @@ object ModNetMatte {
             }
         }
         return out
-    }
-}
-
-/** Photo portrait with ONNX Runtime (RVM, 512 px). Two passes: the first builds the recurrent state, the second refines edges with it. */
-object OnnxMatte {
-    fun available() = AiModels.hasOnnx()
-
-    private val loadExec = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
-    @Volatile private var pre: java.util.concurrent.Future<OnnxRvmEngine>? = null
-
-    @Synchronized fun preload() {
-        if (pre != null || !available()) return
-        val f = loadExec.submit<OnnxRvmEngine> { OnnxRvmEngine(512, 0.5f).also { it.load() } }
-        pre = f
-        loadExec.schedule({ synchronized(this) { if (pre === f) { pre = null; runCatching { f.get().release() } } } }, 20, java.util.concurrent.TimeUnit.SECONDS)
-    }
-
-    @Synchronized private fun take(): OnnxRvmEngine? {
-        val f = pre ?: return null
-        pre = null
-        return runCatching { f.get() }.getOrNull()
-    }
-
-    fun run(b: Bitmap): FloatArray? {
-        if (b.width != 512 || b.height != 512 || !available()) return null
-        var e: OnnxRvmEngine? = null
-        return try {
-            e = take() ?: OnnxRvmEngine(512, 0.5f).also { it.load() }
-            val t = FloatArray(512 * 512 * 3)
-            AiModels.toTensor(b, false, t)
-            e.infer(t)
-            val a = e.infer(t) ?: return null
-            FloatArray(512 * 512) { a[it].coerceIn(0f, 1f) }
-        } catch (_: Throwable) { null } finally { runCatching { e?.release() } }
     }
 }

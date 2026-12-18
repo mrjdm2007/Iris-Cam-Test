@@ -53,8 +53,6 @@ class CropRenderer(
     private val portraitBlur: Float = 0f,
     /** Portrait video: true = Subject Segmentation (objects too, heavier), false = Selfie Segmentation (people). */
     private val portraitSubject: Boolean = false,
-    /** 0 = ML Kit (current), 1 = RVM on LiteRT. */
-    private val portraitModel: Int = 0,
     /** Segmentation only runs while this returns true (recording, or portrait peaking in the preview). */
     private val segmentWhen: () -> Boolean = { true },
     /** Receives every new mask (upright camera frame, row 0 = top) so the preview can show it. */
@@ -150,26 +148,8 @@ class CropRenderer(
     @Volatile
     var segIntervalNs = 142_857_143L
     private var uPStrength = 0
-    private var uEyeLoc = 0
     private var uRollLoc = 0
-    private var uSkinLoc = 0
-    private var uCALoc = 0
     private var uPurkLoc = 0
-    private var uBgTLoc = 0
-    /** 0 off, 1-3: subtle background tone-down (see BgTone). */
-    @Volatile var bgToneLevel = 0
-    private var uRadial = 0
-    @Volatile private var eyeTx = 0.5f
-    @Volatile private var eyeTy = 0.5f
-    @Volatile private var eyeStampNs = 0L
-    private var radialAmt = 0f
-    private var radialT = 0L
-
-    /** Eye position in upright frame coordinates (x right, y up), or x < 0 for none. Fades in/out over ~0.6 s; expires if not refreshed. */
-    fun setEyeRadial(x: Float, y: Float) {
-        if (x < 0f) { eyeStampNs = 0L; return }
-        eyeTx = x; eyeTy = y; eyeStampNs = System.nanoTime()
-    }
     private var uSat = 0
     private var uEvGain = 0
     private var uFilm = 0
@@ -190,23 +170,11 @@ class CropRenderer(
     private var mlFbo = 0
     private var mlTex = 0
     private var segmenter: PortraitSegmenter? = null
-    private val rvm get() = segmenter is ModNetVideoMatte
-    /** MODNet only: time of the first mask after the model (re)started. The blur fades in over 1.2 s from then, never pops. */
-    @Volatile private var firstMaskNs = 0L
     private fun setToneUniforms(on: Boolean) {
         GLES20.glUniform1f(uRollLoc, if (on) ToneFx.roll().toFloat() else 0f)
-        GLES20.glUniform1f(uSkinLoc, if (on) ToneFx.skinAmount() else 0f)
-        GLES20.glUniform1f(uCALoc, if (on) ToneFx.caAmount(filmArt) else 0f)
         GLES20.glUniform1f(uPurkLoc, if (on) ToneFx.purk().toFloat() else 0f)
     }
 
-    private fun maskFade(): Float {
-        if (!rvm) return 1f
-        val t = firstMaskNs
-        if (t == 0L) return 0f
-        val x = ((System.nanoTime() - t) / 1_200_000_000f).coerceIn(0f, 1f)
-        return x * x * (3f - 2f * x)
-    }
     private var lastSegNs = 0L
     private val mlSize = 512 // largest picture handed to the segmenter (Heavy model); Basic uses the top-left 256 x 256
     @Volatile
@@ -407,8 +375,7 @@ class CropRenderer(
             blurVerts = ByteBuffer.allocateDirect(bq.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
             blurVerts.put(bq).position(0)
             if (status == GLES20.GL_FRAMEBUFFER_COMPLETE && blurStatus == GLES20.GL_FRAMEBUFFER_COMPLETE) {
-                segmenter = AiModels.factory(portraitModel, portraitSubject) { vals, w, h, tag ->
-                    if (firstMaskNs == 0L) firstMaskNs = System.nanoTime()
+                segmenter = AiModels.factory(portraitSubject) { vals, w, h, tag ->
                     val rect = (tag as? FloatArray) ?: floatArrayOf(0f, 0f, 1f, 1f)
                     val out = composite(vals, w, h, rect)
                     maskSink?.invoke(out, gridN, gridN)
@@ -417,17 +384,16 @@ class CropRenderer(
             }
         }
 
-        val vs = "uniform mat4 uTex;uniform float uFlipY;uniform vec2 uEye;attribute vec4 aPos;attribute vec2 aTc;varying vec2 vTc;varying vec2 vUp;varying vec2 vEye;varying vec2 vCtr;" +
-            "void main(){gl_Position=vec4(aPos.x,aPos.y*uFlipY,aPos.z,aPos.w);vUp=aTc;vTc=(uTex*vec4(aTc,0.0,1.0)).xy;vEye=(uTex*vec4(uEye,0.0,1.0)).xy;vCtr=(uTex*vec4(0.5,0.5,0.0,1.0)).xy;}"
+        val vs = "uniform mat4 uTex;uniform float uFlipY;attribute vec4 aPos;attribute vec2 aTc;varying vec2 vTc;varying vec2 vUp;" +
+            "void main(){gl_Position=vec4(aPos.x,aPos.y*uFlipY,aPos.z,aPos.w);vUp=aTc;vTc=(uTex*vec4(aTc,0.0,1.0)).xy;}"
         val fs = "#extension GL_OES_EGL_image_external : require\n" +
-            "precision highp float;varying vec2 vTc;varying vec2 vUp;varying vec2 vEye;varying vec2 vCtr;uniform vec2 uEye;uniform float uRadial;uniform samplerExternalOES sTex;" +
+            "precision highp float;varying vec2 vTc;varying vec2 vUp;uniform samplerExternalOES sTex;" +
             "uniform vec4 uR;uniform vec4 uG;uniform vec4 uB;uniform vec4 uA;uniform vec4 uOffset;" +
             "uniform int uEffect;uniform float uStrength;uniform float uContrast;uniform vec2 uTexel;" +
             "uniform sampler2D uLut;uniform float uLutOn;uniform float uLutN;uniform float uLutStrength;uniform float uRedChroma;" +
-            "uniform sampler2D uMask;uniform sampler2D uBlur;uniform float uPortrait;uniform float uPStrength;uniform vec4 uBgT;uniform float uMatte;uniform vec2 uView;uniform float uSat;uniform float uEvGain;uniform vec4 uFilm;" +
+            "uniform sampler2D uMask;uniform sampler2D uBlur;uniform float uPortrait;uniform float uPStrength;uniform float uMatte;uniform vec2 uView;uniform float uSat;uniform float uEvGain;uniform vec4 uFilm;" +
             FilmFx.GLSL +
             ToneFx.GLSL +
-            "vec3 bgTone(vec3 b){if(uBgT.x<0.999||uBgT.y<0.999){float l=dot(b,vec3(0.2126,0.7152,0.0722));b=mix(vec3(l),b,uBgT.x);b*=uBgT.y;b=(b-0.5)*uBgT.z+0.5;b=b*(1.0-uBgT.w)+uBgT.w;}return b;}" +
             "vec3 lutSample(vec3 c){" +
             "float n=uLutN;float bz=c.b*(n-1.0);float b0=floor(bz);float b1=min(b0+1.0,n-1.0);float fb=bz-b0;" +
             "float y=(c.g*(n-1.0)+0.5)/n;float rx=c.r*(n-1.0)+0.5;" +
@@ -435,17 +401,14 @@ class CropRenderer(
             "vec3 b=texture2D(uLut,vec2((b1*n+rx)/(n*n),y)).rgb;" +
             "return mix(a,b,fb);}" +
             "void main(){vec4 c=texture2D(sTex,vTc);float sfg=1.0;" +
-            "if(uCA>0.0){vec2 dc=vUp-vec2(0.5);float kc=uCA*dot(dc,dc)*2.0;vec2 oc=(vTc-vCtr)*kc;c.r=texture2D(sTex,vTc+oc).r;c.b=texture2D(sTex,vTc-oc).b;}" +
-            "if(uRadial>0.001){float k=0.04*uRadial*smoothstep(0.12,0.65,distance(vUp,uEye));vec2 d=vTc-vEye;" +
-            "vec3 a=c.rgb+texture2D(sTex,vEye+d*(1.0-k*0.33)).rgb+texture2D(sTex,vEye+d*(1.0-k*0.66)).rgb+texture2D(sTex,vEye+d*(1.0-k)).rgb;c.rgb=a*0.25;}" +
             "if(uPortrait>0.5){" +
             "float mk=texture2D(uMask,vec2(vUp.x,1.0-vUp.y)).r;float fg=uMatte>0.5?clamp((mk-0.05)/0.90,0.0,1.0):smoothstep(0.36,0.64,mk);sfg=fg;" +
-            "if(fg<0.99){c.rgb=mix(c.rgb,mix(bgTone(texture2D(uBlur,vTc).rgb),c.rgb,fg),uPStrength);}}" +
+            "if(fg<0.99){c.rgb=mix(c.rgb,mix(texture2D(uBlur,vTc).rgb,c.rgb,fg),uPStrength);}}" +
             "vec4 g=vec4(dot(uR,c),dot(uG,c),dot(uB,c),dot(uA,c))+uOffset;" +
             "float contrast=1.0+clamp(uContrast,0.0,1.0);" +
             "vec3 rgb=(g.rgb-vec3(0.5))*contrast+vec3(0.5);" +
             "if(uRoll>0.5){rgb=rollOff(max(rgb,vec3(0.0)));}" +
-            "if(uLutOn>0.5){vec3 lc=clamp(rgb,0.0,1.0);rgb=mix(lc,lutSample(lc),uLutStrength);if(uSkin>0.001){rgb=skinLock(lc,rgb,sfg);}}" +
+            "if(uLutOn>0.5){vec3 lc=clamp(rgb,0.0,1.0);rgb=mix(lc,lutSample(lc),uLutStrength);}" +
             "if(abs(uSat-1.0)>0.001){float sl=dot(rgb,vec3(0.2126,0.7152,0.0722));rgb=mix(vec3(sl),rgb,uSat);}" +
             "rgb*=uEvGain;" +
             "if(uEffect==14){vec3 b=(texture2D(sTex,vTc+vec2(uTexel.x*3.0,0.0)).rgb+" +
@@ -488,13 +451,8 @@ class CropRenderer(
         uPortrait = GLES20.glGetUniformLocation(program, "uPortrait")
         uBlur = GLES20.glGetUniformLocation(program, "uBlur")
         uPStrength = GLES20.glGetUniformLocation(program, "uPStrength")
-        uEyeLoc = GLES20.glGetUniformLocation(program, "uEye")
         uRollLoc = GLES20.glGetUniformLocation(program, "uRoll")
-        uSkinLoc = GLES20.glGetUniformLocation(program, "uSkin")
-        uCALoc = GLES20.glGetUniformLocation(program, "uCA")
         uPurkLoc = GLES20.glGetUniformLocation(program, "uPurk")
-        uBgTLoc = GLES20.glGetUniformLocation(program, "uBgT")
-        uRadial = GLES20.glGetUniformLocation(program, "uRadial")
         uMatte = GLES20.glGetUniformLocation(program, "uMatte")
         uSat = GLES20.glGetUniformLocation(program, "uSat")
         uEvGain = GLES20.glGetUniformLocation(program, "uEvGain")
@@ -642,24 +600,11 @@ class CropRenderer(
             GLES20.glUniform1f(uRedChroma, redChroma)
             GLES20.glUniform4f(uFilm, filmGrain, (System.nanoTime() / 1_000_000L % 3_600_000L) / 1000f, filmArt, maxOf(1f, 1.7f * outH / 1080f))
             setToneUniforms(true)
-            val pStrength = (portraitStrength * maskFade()).coerceIn(0f, 1f)
+            val pStrength = portraitStrength.coerceIn(0f, 1f)
             val portraitOn = segmenter != null && pStrength > 0.01f
-            run {
-                val nn = System.nanoTime()
-                val dtr = ((nn - radialT) / 1e9f).coerceIn(0f, 0.1f); radialT = nn
-                val want = if (portraitOn && AiModels.thermal < 2 && eyeStampNs != 0L && nn - eyeStampNs < 700_000_000L) 1f else 0f
-                radialAmt += (want - radialAmt).coerceIn(-dtr / 0.6f, dtr / 0.6f)
-                GLES20.glUniform2f(uEyeLoc, eyeTx, eyeTy)
-                GLES20.glUniform1f(uRadial, radialAmt)
-            }
-            run {
-                val bl = if (portraitOn) bgToneLevel else 0
-                if (bl > 0) GLES20.glUniform4f(uBgTLoc, BgTone.sat(bl), BgTone.gain(bl), BgTone.contrast(bl), BgTone.LIFT)
-                else GLES20.glUniform4f(uBgTLoc, 1f, 1f, 1f, 0f)
-            }
             GLES20.glUniform1f(uPortrait, if (portraitOn) 1f else 0f)
             GLES20.glUniform1f(uPStrength, pStrength)
-            GLES20.glUniform1f(uMatte, if (matting || rvm) 1f else 0f)
+            GLES20.glUniform1f(uMatte, if (matting) 1f else 0f)
             segmenter?.refine = matting
             GLES20.glUniform1f(uSat, saturation)
             GLES20.glUniform1f(uEvGain, Perf.evGain * Perf.gentleGain)
@@ -779,10 +724,9 @@ class CropRenderer(
         // and only while a face is present (or the blur is still easing out).
         if (!segmentWhen()) return
         // MODNet stays completely off at 0% blur, with more than 2 faces or with no face (even for peaking); the other model is unchanged
-        val peak = forcePeakMask && !rvm
-        if (!segAllowed && !peak) { seg.reset(); firstMaskNs = 0L; return }
-        if (!portraitFace && portraitStrength <= 0.01f && !peak) { seg.reset(); firstMaskNs = 0L; return } // subject lost / portrait off
-        (seg as? ModNetVideoMatte)?.warm()
+        val peak = forcePeakMask
+        if (!segAllowed && !peak) { seg.reset(); return }
+        if (!portraitFace && portraitStrength <= 0.01f && !peak) { seg.reset(); return } // subject lost / portrait off
         lastSegNs = now
         // every third pass sees the whole frame (new people, recovery); the others zoom in on the subject
         val rect: FloatArray = synchronized(compLock) {
@@ -790,7 +734,7 @@ class CropRenderer(
             passIndex++
             if (full) floatArrayOf(0f, 0f, 1f, 1f) else roi.copyOf()
         }
-        passSize = if (matting && !rvm) 512 else 256 // MODNet video: 256 px pass (cheap read-back)
+        passSize = if (matting) 512 else 256
         renderMlPass(rect)
         mlPending = rect
     }
@@ -810,7 +754,6 @@ class CropRenderer(
             passSizeRendered = passSize
             GLES20.glViewport(0, 0, passSizeRendered, passSizeRendered)
             GLES20.glUniform1f(uPortrait, 0f)
-            GLES20.glUniform1f(uRadial, 0f)
             setToneUniforms(false) // the segmentation picture stays neutral
             GLES20.glUniform1f(uFlipY, -1f)
             mlVerts.position(0)
@@ -822,7 +765,6 @@ class CropRenderer(
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             GLES20.glViewport(0, 0, outW, outH)
             GLES20.glUniform1f(uPortrait, 1f)
-            GLES20.glUniform1f(uRadial, radialAmt)
             setToneUniforms(true)
             GLES20.glUniform1f(uFlipY, 1f)
         }
@@ -836,7 +778,6 @@ class CropRenderer(
             val ps = passSizeRendered
             GLES20.glReadPixels(0, 0, ps, ps, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, mlBuf)
             mlBuf.rewind()
-            if (seg is ModNetVideoMatte && seg.canRaw(ps)) { seg.submitRaw(mlBuf, ps, rect); return }
             val bmp = Bitmap.createBitmap(ps, ps, Bitmap.Config.ARGB_8888)
             bmp.copyPixelsFromBuffer(mlBuf)
             seg.submit(bmp, rect)
