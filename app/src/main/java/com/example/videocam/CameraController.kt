@@ -3092,8 +3092,6 @@ class CameraController(
                 ui.onBusy(false)
                 if (u != null) ui.onPhotoSaved(u)
             }
-            // photo mode only, after the picture is saved: depth map for refocusing later (model loads, runs, releases)
-            if (u != null && cfg.depthPhoto && sh.format != ImageFormat.RAW_SENSOR) DepthAnything.enqueue(ctx, u) { jobCount.get() == 0 }
         }
     }
 
