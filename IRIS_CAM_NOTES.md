@@ -291,3 +291,8 @@ The GitHub Actions workflow builds `:app:assembleDebug` using JDK 17 and Gradle 
   (video and preview); photos get grain, scanlines and line jitter. Film grain slider applies to it too.
 - Optimised: film shader uses one hash per pixel for grain, matte refiner reuses its buffers instead of allocating per frame, lighting view
   draws without anti-aliasing.
+
+## Latest changes
+- Removed: video background desaturation, chromatic edge falloff, skin-tone protection, eye radial blur (and PersonConfirm).
+- Portrait video always uses Basic (no model selector, no portrait video fps). Portrait photo offers Basic and MODNet only; all RVM / ONNX matte code removed (ONNX Runtime stays for Depth photo).
+- New capture mode "HDR fusion - Mertens 4-frame" (Capture mode menu): -2/0/+1/+2 EV bracket, Mertens weights (contrast x saturation x well-exposedness) blended in Laplacian pyramids, finest band rebuilt at full resolution, light S-curve. Saved as a normal JPEG, so looks and portrait effects still apply. Not compiled or device-tested here: build with the GitHub Actions workflow.

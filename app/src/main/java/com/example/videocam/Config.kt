@@ -71,7 +71,7 @@ data class Config(
     var peak: Int = 0,               // focus peaking: 0 = off, 1 = low, 2 = medium, 3 = high
     var timer: Int = 0,              // self-timer seconds (0, 3, 5, 10)
     var mode: Int = 0,               // 0 = video, 1 = photo
-    var photoFormat: Int = 0,        // 0 = phone JPEG, 1 = RAW develop, 2 = Ultra HDR 4-frame bracket, 3 = native Ultra HDR JPEG_R
+    var photoFormat: Int = 0,        // 0 = phone JPEG, 1 = RAW develop, 2 = Ultra HDR 4-frame bracket, 3 = native Ultra HDR JPEG_R, 4 = Mertens exposure fusion (4-frame bracket)
     var saveDng: Boolean = false,
     var photoQuality: Int = 95,
     var photoW: Int = 0,             // 0 = default ~8 MP capture
@@ -139,6 +139,7 @@ data class Config(
     var bgToneLevel: Int = 0,            // subtle background tone-down for portrait blur: 0 off, 1 subtle, 2 medium, 3 strong
     var highlightRollOff: Int = 0,       // pre-LUT highlight shoulder: 0 off, 1 Reinhard knee, 2 filmic
     var purkinje: Int = 0,               // Purkinje shift (mesopic low-light colour shift): 0 off, 1..3
+    var depthPhoto: Boolean = false,     // photo mode: Depth Anything V2 depth map after each photo (refocus later)
     var ver: Int = 24
 ) {
     fun copyFrom(o: Config) {
@@ -234,6 +235,7 @@ data class Config(
         bgToneLevel = o.bgToneLevel
         highlightRollOff = o.highlightRollOff
         purkinje = o.purkinje
+        depthPhoto = o.depthPhoto
         evExtra = o.evExtra
         autoLut = o.autoLut
         superSteady = o.superSteady
@@ -335,6 +337,7 @@ data class Config(
         .put("bgToneLevel", bgToneLevel)
         .put("highlightRollOff", highlightRollOff)
         .put("purkinje", purkinje)
+        .put("depthPhoto", depthPhoto)
         .put("evExtra", evExtra.toDouble())
         .put("autoLut", autoLut)
         .put("superSteady", superSteady)
@@ -499,6 +502,7 @@ data class Config(
                 bgToneLevel = o.optInt("bgToneLevel", 0).coerceIn(0, 3),
                 highlightRollOff = o.optInt("highlightRollOff", 0).coerceIn(0, 2),
                 purkinje = o.optInt("purkinje", 0).coerceIn(0, 3),
+                depthPhoto = o.optBoolean("depthPhoto", false),
                 evExtra = o.optDouble("evExtra", 0.0).toFloat().coerceIn(-5f, 5f),
                 autoLut = o.optBoolean("autoLut", d.autoLut),
                 superSteady = o.optBoolean("superSteady", false),

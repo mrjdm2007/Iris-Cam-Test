@@ -26,7 +26,7 @@ android {
         checkReleaseBuilds = false
     }
     androidResources {
-        noCompress += "tflite" // model files are read straight from the APK, no unzip step
+        noCompress += listOf("onnx", "tflite") // big models are read straight from the APK, no unzip step
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -49,6 +49,7 @@ dependencies {
     implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
     implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("com.google.ai.edge.litert:litert:2.1.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 }
 
 base {

@@ -838,6 +838,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             add("PORTRAIT PHOTO MODE", portraitDetail) { showPortraitPhotoModeDialog() }
             add("CAPTURE FORMAT", when {
                 cam.effMode() == 2 -> "Ultra HDR · 4-frame bracket"
+                cam.effMode() == 4 -> "HDR fusion · Mertens 4-frame"
                 cfg.photoFormat == 3 && cam.ultraHdrAvailable -> "Native Ultra HDR JPEG_R"
                 cam.effMode() == 1 -> "RAW develop"
                 else -> "Standard JPEG"
@@ -3096,7 +3097,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     )
 
-    private val photoOnly = listOf("Fast moving objects", "Double exposure", "Portrait photo model")
+    private val photoOnly = listOf("Fast moving objects", "Double exposure", "Portrait photo model", "Depth photo", "Refocus last photo")
     private val videoOnly = listOf(
         "Video saturation", "Portrait video", "Stabilization", "Super steady", "Sensor output settings", "Match Cut Guide",
         "Dolly zoom", "Gentle exposure", "Focus pull time", "Auto LUT strength", "Preview quality", "2x method", "Autofocus:"
@@ -3420,6 +3421,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val mp = if (sz != null) "%.1fMP".format(sz.width * sz.height / 1e6) else "--"
         val m = when {
             cam.effMode() == 2 -> "ULTRA HDR"
+            cam.effMode() == 4 -> "HDR FUSION"
             cfg.photoFormat == 3 && cam.ultraHdrAvailable && cfg.filterId == 0 && !cfg.flat && !cfg.upscale -> "ULTRA HDR"
             cfg.scene == 1 -> "NIGHT"
             cfg.scene == 2 -> "ASTRO"
@@ -3440,6 +3442,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val mp = if (sz != null) "%.1f MP".format(sz.width * sz.height / 1e6) else "?"
         val mode = when (cam.effMode()) {
             2 -> "Ultra HDR (4-frame bracket)"
+            4 -> "HDR fusion (Mertens 4-frame)"
             1 -> "RAW develop"
             else -> if (cfg.photoFormat == 3 && cam.ultraHdrAvailable && cfg.filterId == 0 && !cfg.flat) {
                 "Ultra HDR (native JPEG_R)"
@@ -3523,6 +3526,21 @@ class MainActivity : Activity(), CameraController.Callbacks {
         },
         "Purkinje shift: ${ToneFx.PURK_NAMES[cfg.purkinje.coerceIn(0, 3)]}" to {
             choose("Purkinje shift (low-light colour)", ToneFx.PURK_NAMES) { cfg.purkinje = it; cfgDirty = true; store.save("last", cfg); streamChanged() }
+        },
+        "Depth photo: ${if (cfg.depthPhoto) "On" else "Off"}" to {
+            choose("Depth photo (Depth Anything V2)", listOf("Off", "On · depth map after each photo, refocus later")) {
+                if (it == 1 && !DepthAnything.available()) toast("Depth model missing from the app")
+                cfg.depthPhoto = it == 1
+                cfgDirty = true
+                store.save("last", cfg)
+            }
+        },
+        "Refocus last photo…" to {
+            if (!DepthAnything.available()) toast("Depth model missing from the app")
+            else {
+                val u = queryPhotos(40).firstOrNull { DepthAnything.has(this, it.first) }?.first
+                if (u == null) toast("No photo with a depth map yet. Turn on Depth photo and take a photo.") else DepthRefocus.show(this, u)
+            }
         },
         "Performance: ${if (Perf.cores == 0) "Auto" else "${Perf.cores} of ${Perf.total()} cores"}…" to { showPerformanceDialog() },
         "Location tag: ${if (locationOn()) "On" else "Off"}" to { toggleLocation() },
@@ -4024,11 +4042,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
             add("Phone JPEG (+ lens colour trim)" to 0)
             add("RAW develop — true colour (lenses with RAW)" to 1)
             add("Ultra HDR — 4-frame bracket (needs manual exposure on the lens)" to 2)
+            add("HDR fusion — Mertens 4-frame blend, natural look (needs manual exposure on the lens)" to 4)
             if (cam.ultraHdrAvailable) add("Ultra HDR — native JPEG_R with HDR gain map" to 3)
         }
         choose("Capture mode", modes.map { it.first }) {
             cfg.photoFormat = modes[it].second
-            if (cfg.photoFormat == 2 || cfg.photoFormat == 3) cfg.scene = 0
+            if (cfg.photoFormat == 2 || cfg.photoFormat == 3 || cfg.photoFormat == 4) cfg.scene = 0
             cfg.photoW = 0
             cfg.photoH = 0
             streamChanged()
