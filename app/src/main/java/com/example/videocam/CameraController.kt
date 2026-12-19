@@ -152,6 +152,10 @@ class CameraController(
     private class ScenePlan(val expNs: Long, val iso: Int, val frames: Int)
 
     companion object {
+        private const val HDR_LOW = 0.5743491774985175   // 2^-0.8
+        private const val HDR_HIGH = 1.7411011265922482  // 2^+0.8
+        /** Largest gain-map boost: the bracket only sees 0.8 EV beyond the reference, so 2x (one stop) is plenty. */
+        private const val HDR_GAIN_RANGE = 2f
         const val SPLIT_BYTES = 3_900_000_000L
     }
 
@@ -562,7 +566,8 @@ class CameraController(
 
     private fun previewSize(): Size {
         if (highSpeed) return Size(cfg.width, cfg.height)
-        val maxH = if (portraitHeavy()) 240 else cfg.previewP.coerceIn(240, 1080) // 1080p60 portrait: 240p preview
+        // PREVIEW button: always 1080p. Otherwise 1080p60 portrait keeps a 240p preview to save work.
+        val maxH = if (cfg.exactPreview) 1080 else if (portraitHeavy()) 240 else cfg.previewP.coerceIn(240, 1080)
         val all = map?.getOutputSizes(SurfaceTexture::class.java)?.filter { it.width * 9 == it.height * 16 } ?: emptyList()
         val opts = all.filter { it.height <= maxH }
         return opts.maxByOrNull { it.width } ?: all.minByOrNull { it.width } ?: Size(1280, 720)
@@ -922,7 +927,7 @@ class CameraController(
                     saturation = videoSat,
                     expectedFps = cfg.fps,
                     onFrameDrop = { n -> onDropped(n) },
-                    segmentWhen = { !analysisPaused && (recording || (grade.portraitPeak && grade.peak > 0)) },
+                    segmentWhen = { !analysisPaused && (recording || grade.exact || (grade.portraitPeak && grade.peak > 0)) },
                     maskSink = { m, w, h -> grade.publishMask(m, w, h) },
                     stabilizer = stab,
                     centerCrop = if (stab == null) superSteadyCrop() else 1f,
@@ -1928,6 +1933,10 @@ class CameraController(
         return smartTargetPct()
     }
 
+    /** Photo preview (PREVIEW button): blur percent the saved photo would get right now, 0 = no portrait effect. */
+    fun photoPreviewBlurPct(): Int =
+        if (cfg.mode == 1 && cfg.portraitPhotoModeEnabled && hasValidAutoPortraitConfirmation() && liveFaceCount in 1..2) photoPortraitBlurPercent() else 0
+
     /**
      * Portrait photo blur in percent for the shot being taken: the same focus-slider / lens / face-count rules as video,
      * but scaled to 30..100% instead of 0..12% (the video value 0 stays 0 = no blur outside the 50-85% range).
@@ -1958,6 +1967,7 @@ class CameraController(
         if (!portraitVideoActive()) {
             pvStrength = 0f
             pvTarget = 0f
+            grade.pStrength = 0f
             c.portraitStrength = 0f
             c.portraitFace = false
             c.segAllowed = false
@@ -1967,6 +1977,7 @@ class CameraController(
         // the blur engine (segmentation + model) starts 0.8 s after the record button, then rolls in as usual
         if (recording && now - recStartMs < 800L) {
             pvStrength = 0f; pvTarget = 0f
+            grade.pStrength = 0f
             c.portraitStrength = 0f; c.portraitFace = false; c.segAllowed = false; c.forcePeakMask = false
             faceSeenMs = now - 250L // the usual 250 ms "face seen" wait is already served
             return
@@ -1999,6 +2010,12 @@ class CameraController(
         pvStrength = if (pvTarget > pvStrength) minOf(pvTarget, pvStrength + dt / 2f)
         else maxOf(pvTarget, pvStrength - dt / 2f)
         c.portraitStrength = pvStrength
+        // PREVIEW button: the preview draws the same cut-out and blur that the recording gets
+        grade.pStrength = if (grade.exact) pvStrength else 0f
+        grade.pBlur = c.blurAmount
+        grade.pMatte = edgeRefine || aiVideoModel()
+        val bl = cfg.bgToneLevel
+        grade.bgTone = if (bl > 0) floatArrayOf(BgTone.sat(bl), BgTone.gain(bl), BgTone.contrast(bl), BgTone.LIFT) else floatArrayOf(1f, 1f, 1f, 0f)
         c.portraitFace = pvTarget > 0f
         // No cut-out analysis at all while the wanted blur is 0%
         c.segAllowed = pvTarget > 0.001f
@@ -2227,7 +2244,7 @@ class CameraController(
     val rawAvail get() = rawSize != null
     val fourFrameHdrAvailable get() = manualSensor && jpegSizes.isNotEmpty()
 
-    /** 0 = phone JPEG, 1 = RAW develop, 2 = Ultra HDR (four-frame bracket), 3 = native Ultra HDR JPEG_R. */
+    /** 0 = phone JPEG, 1 = RAW develop, 2 = Ultra HDR (three-frame bracket), 3 = native Ultra HDR JPEG_R. */
     fun effMode(): Int = when {
         // RAW Monochrome look: always shoot the raw sensor data (the picture is built from it without colour processing)
         cfg.filterId == CineLut.RAW_MONO && rawAvail && cfg.scene == 0 -> 1
@@ -2269,7 +2286,7 @@ class CameraController(
     }
 
     private fun previewSizeForPhoto(cap: Size): Size {
-        val maxHeight = cfg.previewPhotoP.coerceIn(240, 1080)
+        val maxHeight = if (cfg.exactPreview) 1080 else cfg.previewPhotoP.coerceIn(240, 1080)
         val allSizes = map?.getOutputSizes(SurfaceTexture::class.java)?.toList() ?: emptyList()
         val opts = allSizes.filter { it.height <= maxHeight }.ifEmpty { allSizes.sortedBy { it.width * it.height }.take(1) }
         val ar = cap.width.toFloat() / cap.height
@@ -2294,7 +2311,7 @@ class CameraController(
         }
         if (cfg.photoFormat == 2 && effMode() != 2 && warnedLens != cfg.cameraId) {
             warnedLens = cfg.cameraId
-            ui.onMessage("Ultra HDR (4 frames) needs manual exposure, which this lens doesn't offer: using phone JPEG")
+            ui.onMessage("HDR (3 frames) needs manual exposure, which this lens doesn't offer: using phone JPEG")
         }
         val st = tv.surfaceTexture ?: run {
             finishConfiguration()
@@ -2591,8 +2608,9 @@ class CameraController(
         return ScenePlan(per, iso, n)
     }
 
-    /** Four-frame Ultra HDR bracket: -3 EV, 0 EV, +1 EV and +3 EV. */
+    /** Three-frame HDR bracket: -0.8 EV, 0 EV and +0.8 EV. */
     private class HdrPlan(val exp: LongArray, val iso: IntArray)
+
 
     private fun hdrPlan(allowHighIso: Boolean): HdrPlan? {
         val er = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return null
@@ -2610,9 +2628,10 @@ class CameraController(
         e0 = e0.coerceIn(er.lower, er.upper)
         s0 = s0.coerceIn(isoRange.lower, isoRange.upper)
 
-        // Four-frame bracket: -3 EV, 0 EV, +1 EV and +3 EV.
+        // Three-frame bracket: -0.8 EV, 0 EV and +0.8 EV (close enough together to blend without halos or patchy highlights).
         // Keep the dark frame's shutter short; ISO carries the bracket where possible.
-        val targets = doubleArrayOf(0.125, 1.0, 2.0, 8.0).map { e0.toDouble() * s0 * it }
+        val steps = doubleArrayOf(HDR_LOW, 1.0, HDR_HIGH)
+        val targets = steps.map { e0.toDouble() * s0 * it }
         // Camera ID 0 is the physical Main 1x lens; ID 5 is the all-lenses logical switch.
         val fastMain = cfg.fastMovingObjects
         val maxFrame = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) ?: er.upper
@@ -2626,10 +2645,10 @@ class CameraController(
             else -> exposureLimit
         }
         val isoCeiling = if (smartIsoActive && !smartIsoHighAllowed) min(500, isoRange.upper).coerceAtLeast(isoRange.lower) else isoRange.upper
-        val preferredTimes = longArrayOf(e0 / 8L, e0, (e0.toDouble() * 2.0).toLong(), (e0.toDouble() * 8.0).toLong()).map { it.coerceIn(er.lower, maxExposure) }
-        val exposures = LongArray(4)
-        val sensitivities = IntArray(4)
-        for (i in 0..3) {
+        val preferredTimes = steps.map { (e0.toDouble() * it).toLong().coerceIn(er.lower, maxExposure) }
+        val exposures = LongArray(3)
+        val sensitivities = IntArray(3)
+        for (i in 0..2) {
             val preferred = preferredTimes[i]
             val iso = (targets[i] / preferred).roundToInt().coerceIn(isoRange.lower, isoCeiling)
             val exposure = (targets[i] / iso).toLong().coerceIn(er.lower, maxExposure)
@@ -2727,27 +2746,20 @@ class CameraController(
             if (cfg.photoFormat == 3 && ultraHdrAvailable && fmt != ImageFormat.JPEG_R) {
                 handler.post { ui.onMessage("Photo processing is active; using standard JPEG for this shot instead of native Ultra HDR.") }
             }
-            if (effMode() == 2 && (cfg.backgroundColorShiftEnabled || cfg.portraitPhotoModeEnabled || cfg.bokehEnhancementEnabled)) {
-                handler.post { ui.onMessage("Photo effects are enabled; using a normal JPEG for this shot instead of the 4-frame HDR bracket.") }
-            }
             val plan = scenePlan()
             if (cfg.scene in 1..2 && plan == null) {
                 handler.post { ui.onMessage("This lens has no manual exposure, so night / astro can't be used on it") }
                 finishBusy()
                 return
             }
-            val photoEffectsActive = cfg.backgroundColorShiftEnabled || cfg.portraitPhotoModeEnabled || cfg.bokehEnhancementEnabled
-            val bracket = if (effMode() == 2 && !photoEffectsActive) hdrPlan(allowHighIso) else null
-            if (effMode() == 2 && !photoEffectsActive && bracket == null) {
-                handler.post { ui.onMessage("Not enough exposure range for Ultra HDR here, saving a normal JPEG") }
-            }
-            if (bracket != null && (cfg.filterId > 0 || cfg.flat || cfg.bw || cfg.photoLook != 0)) {
-                handler.post { ui.onMessage("Four-frame HDR fuses the camera JPEGs directly; photo looks and the flat profile are bypassed.") }
+            val bracket = if (effMode() == 2) hdrPlan(allowHighIso) else null
+            if (effMode() == 2 && bracket == null) {
+                handler.post { ui.onMessage("Not enough exposure range for HDR here, saving a normal JPEG") }
             }
             val reqs = ArrayList<CaptureRequest>()
             val count = bracket?.exp?.size ?: plan?.frames ?: 1
             for (i in 0 until count) {
-                // Four-frame Ultra HDR uses four still-capture requests in a fixed exposure order.
+                // The three-frame HDR bracket uses still-capture requests in a fixed exposure order (-0.8, 0, +0.8 EV).
                 // Ordinary JPEG photos retain the existing ZSL path.
                 val template = if (zeroShutterLagEligible() && bracket == null) {
                     CameraDevice.TEMPLATE_ZERO_SHUTTER_LAG
@@ -2793,12 +2805,12 @@ class CameraController(
                 cfg.portraitPhotoModeEnabled, photoPortraitBlurPercent(),
                 cfg.bokehEnhancementEnabled, cfg.bokehStrength, cfg.bokehGlow, cfg.bokehShape,
                 hasValidAutoPortraitConfirmation(),
-                if (bracket != null) 8f else 1f
+                if (bracket != null) HDR_GAIN_RANGE else 1f
             )
-            if (modnetPhoto() && sh.autoPortraitConfirmed && sh.portraitBlurPercent > 0) { if (cfg.portraitPhotoModel == 2) OnnxMatte.preload() else ModNetMatte.preload() } // compile while the shot is taken
-            if (bracket != null && bracket.exp.size == 4) {
+            if (modnetPhoto() && sh.autoPortraitConfirmed && sh.portraitBlurPercent > 0) ModNetMatte.preload() // compile while the shot is taken
+            if (bracket != null && bracket.exp.size == 3) {
                 val base = bracket.exp[1].toDouble() * bracket.iso[1]
-                sh.hdrExposure = FloatArray(4) { ((bracket.exp[it].toDouble() * bracket.iso[it]) / base).toFloat().coerceIn(0.02f, 50f) }
+                sh.hdrExposure = FloatArray(3) { ((bracket.exp[it].toDouble() * bracket.iso[it]) / base).toFloat().coerceIn(0.02f, 50f) }
             }
             sh.cutout = pendingCutout?.takeIf { SystemClock.elapsedRealtime() - it.atMs < 2_500L }
             pendingCutout = null
@@ -2898,8 +2910,8 @@ class CameraController(
     private fun autoPortraitSubject(sh: Shot): Boolean =
         sh.autoPortraitConfirmed && sh.detectedFaceCount in 1..2
 
-    private fun modnetPhoto() = (cfg.portraitPhotoModel == 1 && ModNetMatte.available()) || (cfg.portraitPhotoModel == 2 && OnnxMatte.available())
-    private fun aiVideoModel() = (cfg.portraitVideoModel == 1 && ModNetMatte.available()) || (cfg.portraitVideoModel == 2 && OnnxMatte.available())
+    private fun modnetPhoto() = cfg.portraitPhotoModel == 1 && ModNetMatte.available()
+    private fun aiVideoModel() = cfg.portraitVideoModel == 1 && ModNetMatte.available()
 
     /** Portrait blur subject rule: 1-2 faces, or no face needed when MODNet makes the matte. */
     private fun portraitBlurSubject(sh: Shot): Boolean =
@@ -2924,17 +2936,16 @@ class CameraController(
         var modnetFuture: java.util.concurrent.Future<FloatArray?>? = null
         if (modnetPhoto() && portraitBlurSubject(sh) && sh.portraitBlurPercent > 0) {
             val s512 = Bitmap.createScaledBitmap(bmp, 512, 512, true)
-            modnetFuture = segExec.submit<FloatArray?> { try { if (cfg.portraitPhotoModel == 2) OnnxMatte.run(s512) else ModNetMatte.run(s512) } finally { s512.recycle() } }
+            modnetFuture = segExec.submit<FloatArray?> { try { ModNetMatte.run(s512) } finally { s512.recycle() } }
         }
         // highlight roll-off before the look: LUT looks do it inside the LUT pass, every other look gets it here
         val rollLevel = ToneFx.roll().coerceIn(0, 2)
         val rolled = if (rollLevel > 0 && !(sh.filterId > 0 && CineLut.has(sh.filterId))) runCatching { PhotoGpuProcessor.highlightRollOff(bmp, rollLevel) }.getOrNull() else null
         var out = Look.apply(rolled ?: bmp, sh.bw, sh.flat)
         if (rolled != null && out !== rolled) rolled.recycle()
-        // Purkinje shift (below 0.15 luma) and vintage-glass colour fringing (vintage looks only, follows the look intensity): one GPU pass
+        // Purkinje shift (below 0.15 luma): one GPU pass
         val purkLvl = ToneFx.purk().coerceIn(0, 3)
-        val caAmt = if (ToneFx.ca() > 0 && sh.filterId > 0 && FilmFx.isFilm(sh.filterId)) ToneFx.caAmount(FilmFx.artifacts(sh.filterId)) else 0f
-        if (purkLvl > 0 || caAmt > 0f) PhotoGpuProcessor.toneFinish(out, caAmt, purkLvl)?.let { fr -> if (out !== bmp) out.recycle(); out = fr }
+        if (purkLvl > 0) PhotoGpuProcessor.toneFinish(out, 0f, purkLvl)?.let { fr -> if (out !== bmp) out.recycle(); out = fr }
         if (out !== bmp) bmp.recycle()
         val rawMonoDone = sh.filterId == CineLut.RAW_MONO && sh.format == ImageFormat.RAW_SENSOR
         if (((sh.filterId > 0 && sh.filterIntensity > 0) || sh.flat || sh.bw) && !rawMonoDone) {
@@ -3014,58 +3025,31 @@ class CameraController(
         return if (Perf.evGain != 1f) Look.applyGain(out, Perf.evGain).also { if (it !== out) out.recycle() } else out
     }
 
+    /** True when the shot has any look, profile, colour or portrait effect that has to be rendered into the pixels. */
+    private fun needsPixelWork(sh: Shot): Boolean =
+        (sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 ||
+            sh.rgbRed != 100 || sh.rgbGreen != 100 || sh.rgbBlue != 100 ||
+            sh.flat || sh.bw || sh.photoLook != 0 || sh.backgroundColorShift || ToneFx.purk() > 0 || ToneFx.roll() > 0 ||
+            sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh)
+
     private fun processShot(sh: Shot) {
         var saved: Uri? = null
         try {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val base = "IMG_${stamp}_L${sh.lens}"
-            if (Build.VERSION.SDK_INT >= 34 && sh.format == ImageFormat.JPEG_R && !autoPortraitSubject(sh)) {
-                // Preserve native Ultra HDR when portrait confirmation is absent or the scene is not one/two faces.
+            if (Build.VERSION.SDK_INT >= 34 && sh.format == ImageFormat.JPEG_R && !needsPixelWork(sh)) {
+                // Nothing to render into the picture: keep the camera's native Ultra HDR file untouched.
                 saved = saveBytes(sh.jpegs.first(), "$base.jpg", sh)
-            } else if (Build.VERSION.SDK_INT >= 34 && sh.format == ImageFormat.JPEG_R && autoPortraitSubject(sh)) {
-                // Confirmed portrait effects require pixel processing, so this shot is saved as JPEG.
+            } else if (Build.VERSION.SDK_INT >= 34 && sh.format == ImageFormat.JPEG_R) {
+                // Looks and portrait effects are rendered into the pixels, so this shot is saved as a normal JPEG.
                 val bytes = sh.jpegs.first()
                 val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                     ?: throw IllegalStateException("Couldn't decode the Ultra HDR photo for face effects")
                 val out = finishLook(rotateBy(bmp, sh.rotDeg), sh)
                 saved = saveBitmap(out, "$base.jpg", sh.quality, sh)
                 out.recycle()
-            } else if (sh.hdr && sh.jpegs.size >= 4 && autoPortraitSubject(sh)) {
-                // Confirmed portrait effects run on the Mertens-fused picture (or, if fusion fails, the 0 EV frame).
-                val fused = fuseShot(sh)
-                fused?.gainMap?.recycle()
-                val bmp = fused?.bitmap ?: run {
-                    val baseBytes = uprightJpeg(sh.jpegs[1], sh.rotDeg)
-                    BitmapFactory.decodeByteArray(baseBytes, 0, baseBytes.size)
-                        ?: throw IllegalStateException("Couldn't decode the HDR base exposure for face effects")
-                }
-                val out = finishLook(bmp, sh)
-                saved = saveBitmap(out, "$base.jpg", sh.quality, sh)
-                out.recycle()
-            } else if (sh.hdr && sh.jpegs.size >= 4 && fuseAndSave(sh, base).also { saved = it } != null) {
-                // Mertens exposure fusion of the four frames + matching Ultra HDR gain map (see fuseAndSave).
-            } else if (sh.hdr && sh.jpegs.size >= 4) {
-                // Fallback (fusion failed, e.g. out of memory): the 0 EV frame untouched plus a gain map.
-                // Four-frame order: -3 EV, 0 EV, +1 EV, +3 EV.
-                // Rotate each frame to upright pixels before analysing and building the gain map.
-                val darkBytes = uprightJpeg(sh.jpegs[0], sh.rotDeg)
-                val baseBytes = uprightJpeg(sh.jpegs[1], sh.rotDeg)
-                val midBrightBytes = uprightJpeg(sh.jpegs[2], sh.rotDeg)
-                val brightBytes = uprightJpeg(sh.jpegs[3], sh.rotDeg)
-                val blob = UltraHdr.build(baseBytes, darkBytes, midBrightBytes, brightBytes, sh.hdrFactor)
-                if (blob != null) {
-                    saved = saveBytes(blob, "$base.jpg", sh)
-                    handler.post {
-                        if (UltraHdr.recognised(blob) == false) {
-                            ui.onMessage("Saved, but this phone's decoder didn't report an HDR gain map")
-                        } else {
-                            ui.onMessage("Four-frame Ultra HDR saved to Pictures/Iris Cam")
-                        }
-                    }
-                } else {
-                    saved = saveBytes(baseBytes, "$base.jpg", sh)
-                    handler.post { ui.onMessage("Ultra HDR encoding failed; saved the normal 0 EV JPEG instead") }
-                }
+            } else if (sh.hdr && sh.jpegs.size >= 3) {
+                saved = processHdr(sh, base)
             } else if (sh.format == ImageFormat.RAW_SENSOR) {
                 val img = sh.image!!
                 val res = sh.result!!
@@ -3083,10 +3067,7 @@ class CameraController(
                 out.recycle()
             } else {
                 val bytes = sh.jpegs[0]
-                saved = if ((sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 ||
-                    sh.rgbRed != 100 || sh.rgbGreen != 100 || sh.rgbBlue != 100 ||
-                    sh.flat || sh.bw || sh.photoLook != 0 || sh.backgroundColorShift || ToneFx.purk() > 0 || ToneFx.roll() > 0 ||
-                    sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh)) {
+                saved = if (needsPixelWork(sh)) {
                     val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                     val out = finishLook(rotateBy(bmp, sh.rotDeg), sh)
                     val u = saveBitmap(out, "$base.jpg", sh.quality, sh)
@@ -3112,13 +3093,35 @@ class CameraController(
                 ui.onBusy(false)
                 if (u != null) ui.onPhotoSaved(u)
             }
-            // photo mode only, after the picture is saved: depth map for refocusing later (model loads, runs, releases)
-            if (u != null && cfg.depthPhoto && sh.format != ImageFormat.RAW_SENSOR) DepthAnything.enqueue(ctx, u) { jobCount.get() == 0 }
         }
     }
 
     /**
-     * Mertens exposure fusion of the 4-frame bracket (order -3, 0, +1, +3 EV; the 0 EV frame is the reference).
+     * Three-frame HDR: fuse, then (if any look / profile / portrait / colour effect is on) render those effects into the
+     * fused picture exactly as for a normal photo. Without effects the fused picture is saved with an Ultra HDR gain map;
+     * with effects the gain map would no longer match the pixels, so a standard JPEG is saved.
+     */
+    private fun processHdr(sh: Shot, base: String): Uri? {
+        if (!needsPixelWork(sh)) {
+            fuseAndSave(sh, base)?.let { return it }
+            // fusion failed (e.g. out of memory): the 0 EV frame untouched
+            return saveBytes(uprightJpeg(sh.jpegs[1], sh.rotDeg), "$base.jpg", sh)
+        }
+        val fused = fuseShot(sh)
+        fused?.gainMap?.recycle()
+        val bmp = fused?.bitmap ?: run {
+            val b = BitmapFactory.decodeByteArray(sh.jpegs[1], 0, sh.jpegs[1].size)
+                ?: throw IllegalStateException("Couldn't decode the HDR base exposure")
+            rotateBy(b, sh.rotDeg)
+        }
+        val out = finishLook(bmp, sh)
+        val uri = saveBitmap(out, "$base.jpg", sh.quality, sh)
+        out.recycle()
+        return uri
+    }
+
+    /**
+     * Mertens exposure fusion of the 3-frame bracket (order -0.8, 0, +0.8 EV; the 0 EV frame is the reference).
      * Returns the fused upright picture and its gain map, or null (after telling the user) if anything goes wrong.
      */
     private fun fuseShot(sh: Shot): MertensHdr.Result? {
@@ -3126,7 +3129,7 @@ class CameraController(
             MertensHdr.fuse(sh.jpegs, 1, sh.rotDeg, sh.hdrExposure, sh.hdrFactor)
         } catch (t: Throwable) {
             Log.w("IrisCam", "Mertens fusion failed", t)
-            handler.post { ui.onMessage("HDR fusion failed (${t.javaClass.simpleName}); using the standard HDR path") }
+            handler.post { ui.onMessage("HDR fusion failed (${t.javaClass.simpleName}); using the normal 0 EV frame") }
             null
         }
     }
@@ -3149,7 +3152,7 @@ class CameraController(
                 when {
                     blob == null -> ui.onMessage("HDR fusion saved (no gain map could be added)")
                     UltraHdr.recognised(blob) == false -> ui.onMessage("Saved, but this phone's decoder didn't report an HDR gain map")
-                    else -> ui.onMessage("Fused 4-frame Ultra HDR saved to Pictures/Iris Cam")
+                    else -> ui.onMessage("Fused 3-frame Ultra HDR saved to Pictures/Iris Cam")
                 }
             }
         } catch (t: Throwable) {

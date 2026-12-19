@@ -122,7 +122,7 @@ The GitHub Actions workflow builds `:app:assembleDebug` using JDK 17 and Gradle 
   coordinates, smoothed over time (EMA 0.4/0.6), and the crop for the next passes is derived from the mask's bounding box
   (25% margin). Edge transition in the shader is a little crisper (0.36-0.64).
 - `PortraitVideoSegmenter` now returns raw masks plus the crop used (tag); smoothing moved to the compositor.
-- Next step if more quality is wanted: a dedicated video-matting TFLite model (for example RVM) instead of Selfie Segmentation.
+- Next step if more quality is wanted: a dedicated video-matting TFLite model instead of Selfie Segmentation.
 
 ## 1.4x mode, eye AF Kalman, highlight metering, frame-drop warning
 
@@ -292,7 +292,63 @@ The GitHub Actions workflow builds `:app:assembleDebug` using JDK 17 and Gradle 
 - Optimised: film shader uses one hash per pixel for grain, matte refiner reuses its buffers instead of allocating per frame, lighting view
   draws without anti-aliasing.
 
-## Latest changes
-- Removed: video background desaturation, chromatic edge falloff, skin-tone protection, eye radial blur (and PersonConfirm).
-- Portrait video always uses Basic (no model selector, no portrait video fps). Portrait photo offers Basic and MODNet only; all RVM / ONNX matte code removed (ONNX Runtime stays for Depth photo).
-- New capture mode "HDR fusion - Mertens 4-frame" (Capture mode menu): -2/0/+1/+2 EV bracket, Mertens weights (contrast x saturation x well-exposedness) blended in Laplacian pyramids, finest band rebuilt at full resolution, light S-curve. Saved as a normal JPEG, so looks and portrait effects still apply. Not compiled or device-tested here: build with the GitHub Actions workflow.
+## Mertens exposure fusion (4-frame HDR)
+
+The 4-frame HDR mode (-3, 0, +1, +3 EV) now fuses the frames with real Mertens-Kautz-Van Reeth exposure fusion instead of
+saving the 0 EV frame untouched. Files: `MertensCore.kt` (pure Kotlin maths, no Android classes), `MertensHdr.kt` (Android glue),
+`UltraHdr.assemble()` (wraps the fused JPEG + gain map), and `fuseShot()` / `fuseAndSave()` in `CameraController.kt`.
+`HdrFusion.kt` (the old single-scale blend) is no longer used.
+
+- Weights per pixel = local contrast x saturation x well-exposedness; Gaussian pyramid of the weights, Laplacian pyramid of
+  each exposure, blended per level and collapsed. Identical frames give back the original frame exactly.
+- Pyramid depth stops when the coarsest level is ~8 px (`minTopSize`). The textbook "all levels" version averages the weights
+  over the whole picture, which washes skies out and gives the flat "HDR look"; stopping there keeps colours local without halos.
+- Sub-pixel alignment (median-threshold bitmaps, then Lucas-Kanade). Ghost detection compares each frame with the 0 EV frame
+  after a measured brightness transfer function (plus an exposure-invariant colour check, and a "clipped reference" rule for
+  frames darker than the reference). Differences a half-pixel misalignment could explain on steep edges are forgiven, lone noisy
+  pixels are ignored, and weaker evidence only counts next to a clear mover. The detected core is then dilated by
+  `ghostMargin` (9 px at working size) before it is softened, so no faint rim of the moved object is left blended in.
+  Moved pixels are replaced by brightness-matched reference content. A mask covering more than half the frame is treated as a
+  failed match and dropped.
+- Natural look: the 0 EV frame gets extra weight wherever it is well exposed (`refBias`), so the picture keeps the mood and
+  contrast you framed and the other frames only repair clipped highlights and buried shadows. Saturation weighting is softened
+  (`saturationExp` 0.6) and chroma restoration lowered (0.6), the finish adds no extra saturation, and the S-curve is slightly
+  stronger (0.2).
+- Colour restoration: chromaticity (channel/luma) is exposure-invariant, so where frames are not clipped the fused picture gets
+  the colour they agree on (stops clipped frames tinting skies and highlights).
+- Finish: black/white point (stretch only), soft S-curve, 1 LSB dither.
+- Memory: the pyramid runs on ~1.7 MP copies; the full-size picture is written in strips straight from the JPEGs via
+  `BitmapRegionDecoder`, rotated while writing: `out = sum Wk*Ik + upsample(F - sum Wk*Ik_work)`.
+- The Ultra HDR gain map is derived from scene radiance estimated from the bracket, relative to the finished SDR picture
+  (shadows keep the lifted SDR look; only genuinely bright areas get the HDR boost, up to 3 stops).
+- If fusion throws (e.g. out of memory) the previous behaviour (0 EV frame + gain map) is used and a message is shown.
+- Tunables are in `MertensParams` (`minTopSize`, `refBias`, `ghostMargin`, `sCurve`, `saturation`, `saturationExp`, `chromaRestore`, `contrastFloor`, ...).
+- Not compiled with the Android toolchain in the authoring environment (the core was compiled and tested on a JVM; the Android
+  glue was compiled against stubs). Build with the GitHub Actions workflow and check on a device: speed with 50 MP frames and
+  how the gain map looks on an HDR display are the two things only the phone can tell.
+
+## Removed: RVM (ONNX) and Depth Anything
+
+The ONNX Runtime RVM portrait models and the Depth Anything V2 photo depth / Refocus feature were removed together with their
+model files: `DepthAnything.kt`, `DepthRefocus.kt`, `OnnxRvmEngine`, `OnnxMatte`, the "Depth photo" and "Refocus last photo"
+tools, the `depthPhoto` setting, and the `onnxruntime-android` dependency. Portrait models are now Basic (ML Kit) or MODNet
+(LiteRT). Saved settings that still say "ONNX RVM" (value 2) load as MODNet. `GuidedMatte.kt` stays: the portrait photo blur
+uses it to refine its matte.
+
+## Photo processing, HDR button, PREVIEW button (this round)
+
+- HDR is a 3-frame bracket (-0.8, 0, +0.8 EV; `HDR_LOW` / `HDR_HIGH` in CameraController). It is no longer dropped when looks /
+  portrait / colour shift / bokeh are on: `processHdr` fuses, then runs the normal `finishLook` on the fused picture. With no
+  effects the fused picture gets an Ultra HDR gain map (range 2x); with effects a plain JPEG is saved. Native Ultra HDR
+  (JPEG_R) shots also go through `finishLook` now when any look or portrait effect is on (`needsPixelWork`).
+- Speed: the full-size blend of the original frames runs on the GPU (`MertensGpu`, GLES2, 16-bit packed weights, strips of rows);
+  the CPU loop in `Mertens.render` is the fallback if EGL / shader / texture sizes are not available. JPEG strips are decoded on
+  separate threads. The CPU parts (alignment, ghost masks, pyramid at ~1.2 MP) now follow TOOLS > Performance (`MPar` reads
+  `Perf.workers()`; before it always used every core). Logcat tag `IrisCam` prints prepare / blend times and GPU or CPU.
+- Performance slider = CPU worker threads only (photo colour pipeline, portrait mask merge, portrait video analysis, HDR fusion).
+  It has no GPU setting; the GPU work is not throttled by it.
+- Buttons: second column left of the strip = Fast moving objects (it used to sit exactly on top of the LUT button in photo mode),
+  HDR (photo only), PREVIEW. LUT: tap on/off, long press video = LUT preview, photo = looks / LUT list.
+- PREVIEW (`cfg.exactPreview`, `PreviewGrade.exact`): preview stream is 1080p, the look is drawn in video too, and the preview shader
+  blurs the background through the same mask the recorder uses (video: `CropRenderer` mask via `maskSink`, kept running by
+  `segmentWhen`; photo: the standby cut-out). Strength / blur size / matte style / background tone come from `tickPortraitRamp`.

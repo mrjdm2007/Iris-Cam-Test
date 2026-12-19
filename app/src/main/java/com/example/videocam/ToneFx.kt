@@ -5,12 +5,10 @@ import kotlin.math.max
 import kotlin.math.sqrt
 
 /**
- * Three grading helpers shared by the preview, the recording shader and the photo passes:
+ * Grading helpers shared by the preview, the recording shader and the photo passes:
  *  - Highlight roll-off (before the LUT): a soft shoulder above 0.75 luma that also takes over-range values from the
  *    contrast / gain stage instead of clipping them. 1 = Reinhard-style knee, 2 = filmic (exponential shoulder plus a gentle
  *    toe). Hue is kept because the colour is scaled by the luma ratio.
- *  - Chromatic edge falloff: lateral colour fringing that grows toward the corners (vintage glass), only with a vintage
- *    film look; it follows the look intensity. Preview, video and photos.
  *  - Skin-tone protection (hue vector lock): pixels on the skin line (the I axis of YIQ) keep their original hue angle
  *    while the LUT still sets their brightness and saturation, blended back by 20 / 30 / 40 %. In recording with portrait
  *    blur on it is limited to the subject by the portrait alpha.
@@ -18,16 +16,12 @@ import kotlin.math.sqrt
 object ToneFx {
     @Volatile var roll: () -> Int = { 0 }
     @Volatile var skin: () -> Int = { 0 }
-    @Volatile var ca: () -> Int = { 0 }
     @Volatile var purk: () -> Int = { 0 }
 
     private val SKIN = floatArrayOf(0f, 0.2f, 0.3f, 0.4f)
-    private val CA = floatArrayOf(0f, 0.004f, 0.008f)
     fun skinAmount() = SKIN[skin().coerceIn(0, 3)]
-    fun caAmount(filmArt: Float) = CA[ca().coerceIn(0, 2)] * filmArt
 
     val ROLL_NAMES = listOf("Off", "Soft knee (Reinhard)", "Filmic (shoulder + toe)")
-    val CA_NAMES = listOf("Off", "Subtle", "Medium")
     val PURK_NAMES = listOf("Off", "Subtle · red −5%, blue +3%", "Medium · red −7.5%, blue +4.5%", "Strong · red −10%, blue +6%")
     val SKIN_NAMES = listOf("Off", "20% hue lock", "30% hue lock", "40% hue lock")
 
@@ -35,7 +29,7 @@ object ToneFx {
     private const val SK_C = 0.995004f
     private const val SK_S = 0.099833f
 
-    const val GLSL = "uniform float uRoll;uniform float uSkin;uniform float uCA;uniform float uPurk;" +
+    const val GLSL = "uniform float uRoll;uniform float uSkin;uniform float uPurk;" +
         "vec3 rollOff(vec3 c){float L=dot(c,vec3(0.2126,0.7152,0.0722));float n=L;" +
         "if(L>0.75){float x=(L-0.75)/0.25;float y=uRoll<1.5?x/(1.0+0.35*x):1.0-exp(-x);n=0.75+0.25*y;}" +
         "if(uRoll>1.5&&L<0.1){n=L*(0.88+0.12*smoothstep(0.0,0.1,L));}" +

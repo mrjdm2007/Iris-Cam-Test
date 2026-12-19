@@ -49,7 +49,8 @@ interface MertensSink {
 
 class MertensParams(
     val contrastExp: Float = 1f,
-    val saturationExp: Float = 1f,
+    /** Below 1: strongly saturated frames (usually the dark ones) win less often, which stops the over-colourful "HDR" look. */
+    val saturationExp: Float = 0.6f,
     val exposureExp: Float = 1f,
     /** Width of the well-exposedness bell (0.2 in the paper). */
     val sigma: Float = 0.2f,
@@ -60,10 +61,17 @@ class MertensParams(
     /** Box-blur radius (working pixels, applied twice) of the weights that choose fine detail. */
     val weightBlur: Int = 3,
     /** Strength of the soft S-curve in the finish (0 = none). */
-    val sCurve: Float = 0.15f,
-    val saturation: Float = 1.06f,
+    val sCurve: Float = 0.2f,
+    val saturation: Float = 1.0f,
     /** 0..1: how strongly colour is pulled back to what the unclipped frames actually show (fixes washed-out / tinted highlights). */
-    val chromaRestore: Float = 0.9f,
+    val chromaRestore: Float = 0.6f,
+    /**
+     * Extra weight for the reference (0 EV) frame wherever it is well exposed: the result keeps the mood and contrast of
+     * the picture you framed, and the other frames only repair what the reference clipped or buried. 0 = textbook Mertens.
+     */
+    val refBias: Float = 1.6f,
+    /** Half-size (working pixels) of the safety margin grown around every moving object before it is cut out of the frame. */
+    val ghostMargin: Int = 9,
     /** Largest gain-map boost (linear). 8 = three stops, matching the -3 EV frame. */
     val hdrFactor: Float = 8f,
     /**
@@ -102,7 +110,11 @@ class MertensPrepared internal constructor(
     val debugGhost: Array<FloatArray?>? = null
 )
 
-internal class MertensTone(val lut: FloatArray, val sat: Float) {
+internal class MertensTone(
+    val lut: FloatArray, val sat: Float,
+    /** The same curve in closed form (for the GPU): black / white point and S-curve strength. */
+    val black: Float = 0f, val white: Float = 1f, val sCurve: Float = 0f
+) {
     /** r,g,b in 0..1. Returns packed ARGB with a tiny dither so lifted shadows do not band. */
     fun argb(r0: Float, g0: Float, b0: Float, x: Int, y: Int): Int {
         val y0 = 0.299f * r0 + 0.587f * g0 + 0.114f * b0
@@ -136,8 +148,32 @@ internal class MertensTone(val lut: FloatArray, val sat: Float) {
 }
 
 internal object MPar {
-    private val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
-    private val pool = Executors.newFixedThreadPool(threads) { r -> Thread(r, "mertens").also { it.isDaemon = true } }
+    /** Follows TOOLS > Performance (number of cores); read on every call so a change applies to the next photo. */
+    private fun want(): Int = Perf.workers().coerceIn(1, 8)
+    private var poolSize = 0
+    private var poolRef: java.util.concurrent.ExecutorService? = null
+
+    @get:Synchronized
+    private val pool: java.util.concurrent.ExecutorService
+        get() {
+            val n = want()
+            val cur = poolRef
+            if (cur != null && poolSize == n) return cur
+            cur?.shutdown()
+            return Executors.newFixedThreadPool(n) { r -> Thread(r, "mertens").also { it.isDaemon = true } }.also { poolRef = it; poolSize = n }
+        }
+    private val threads: Int get() = want()
+
+    /** Runs body(k) for k in [0, n) concurrently (one task each, for a handful of heavy independent jobs such as JPEG decodes). */
+    fun each(n: Int, body: (Int) -> Unit) {
+        if (threads == 1 || n < 2) {
+            for (k in 0 until n) body(k)
+            return
+        }
+        val fs = ArrayList<Future<*>>()
+        for (k in 0 until n) fs.add(pool.submit { body(k) })
+        for (f in fs) f.get()
+    }
 
     /** Runs body(from, toExclusive) over [0, n) on several threads. Bodies must not call [rows] themselves. */
     fun rows(n: Int, body: (Int, Int) -> Unit) {
@@ -491,6 +527,27 @@ object Mertens {
         return o
     }
 
+    /** 3x3 box blur of one colour channel (shift 16 = R, 8 = G, 0 = B) of an ARGB image. */
+    private fun blurChan(px: IntArray, shift: Int, w: Int, h: Int): FloatArray {
+        val o = FloatArray(w * h)
+        MPar.rows(h) { y0, y1 ->
+            for (y in y0 until y1) {
+                val ym = max(0, y - 1) * w
+                val yc = y * w
+                val yp = min(h - 1, y + 1) * w
+                for (x in 0 until w) {
+                    val xm = max(0, x - 1)
+                    val xp = min(w - 1, x + 1)
+                    val s = ((px[ym + xm] shr shift) and 255) + ((px[ym + x] shr shift) and 255) + ((px[ym + xp] shr shift) and 255) +
+                        ((px[yc + xm] shr shift) and 255) + ((px[yc + x] shr shift) and 255) + ((px[yc + xp] shr shift) and 255) +
+                        ((px[yp + xm] shr shift) and 255) + ((px[yp + x] shr shift) and 255) + ((px[yp + xp] shr shift) and 255)
+                    o[yc + x] = s / 9f
+                }
+            }
+        }
+        return o
+    }
+
     private fun bil(a: FloatArray, w: Int, h: Int, x: Float, y: Float): Float {
         val xi = floor(x).toInt()
         val yi = floor(y).toInt()
@@ -607,39 +664,92 @@ object Mertens {
 
     // ------------------------------------------------------------------ ghost detection
 
-    /** 1 where [oth] agrees with [ref] after brightness matching, 0 where something moved. Null = nothing moved. */
-    private fun ghostMask(ref: ByteArray, oth: ByteArray, w: Int, h: Int, btf: Btf): FloatArray? {
+    /**
+     * 1 where [oth] agrees with [ref] after brightness matching, 0 where something moved. Null = nothing moved.
+     *
+     * A moved object is cut out with a generous margin: the edge of a mover is where it is faintest, and a mask that stops
+     * on the edge leaves a see-through copy of the object ("ghost ring") behind. So the detected core is dilated by
+     * [margin] pixels and only then softened. Differences that a sub-pixel alignment error could explain (steep edges)
+     * are discounted, and isolated noisy pixels are ignored, so the margin does not eat static, detailed areas.
+     */
+    private fun ghostMask(ref: ByteArray, oth: ByteArray, refPx: IntArray, othPx: IntArray, w: Int, h: Int, btf: Btf, margin: Int): FloatArray? {
         if (!btf.valid.any { it }) return null
         val rb = blur3(ref, w, h)
         val ob = blur3(oth, w, h)
+        // colour check: chromaticity (R, B share of the total) does not change with exposure, so a mover of the same
+        // brightness as its background but another colour still shows up
+        val rr = blurChan(refPx, 16, w, h); val rg = blurChan(refPx, 8, w, h); val rbl = blurChan(refPx, 0, w, h)
+        val or0 = blurChan(othPx, 16, w, h); val og = blurChan(othPx, 8, w, h); val obl = blurChan(othPx, 0, w, h)
+        // only a frame darker than the reference can contradict a clipped reference pixel ("at least this bright")
+        val clipRule = btf.lut[255] >= 215f
         val score = FloatArray(w * h)
         MPar.rows(h) { a, b ->
-            for (y in a until b) for (x in 0 until w) {
-                val i = y * w + x
-                val zr = rb[i]
-                val zo = ob[i]
-                // a dark reference pixel is noisy but a large disagreement is still real; a clipped one tells us nothing
-                if (zr > 243f || zo < 10f) continue
-                val zi = (zo + 0.5f).toInt().coerceIn(0, 255)
-                if (!btf.valid[zi]) continue
-                val z0 = zo.toInt().coerceIn(0, 255)
-                val z1 = min(255, z0 + 1)
-                val f = zo - z0
-                val mapped = btf.lut[z0] * (1f - f) + btf.lut[z1] * f
-                val slope = (btf.lut[min(255, zi + 8)] - btf.lut[max(0, zi - 8)]) / 16f
-                val sc = max(1f, sqrt(max(slope, 0.01f)))
-                // a clipped pixel only says "at least this bright": it contradicts the reference only if the reference is darker
-                val d = if (zo > 243f) max(0f, mapped - zr) else abs(mapped - zr)
-                score[i] = smooth(18f * sc, 46f * sc, d)
+            for (y in a until b) {
+                val ym = max(0, y - 1) * w
+                val yc = y * w
+                val yp = min(h - 1, y + 1) * w
+                for (x in 0 until w) {
+                    val i = yc + x
+                    val zr = rb[i]
+                    val zo = ob[i]
+                    // a dark reference pixel is noisy but a large disagreement is still real; a clipped one tells us nothing
+                    if (zo < 10f) continue
+                    val refClipped = zr > 243f
+                    if (refClipped && !clipRule) continue
+                    val zi = (zo + 0.5f).toInt().coerceIn(0, 255)
+                    if (!btf.valid[zi]) continue
+                    val z0 = zo.toInt().coerceIn(0, 255)
+                    val z1 = min(255, z0 + 1)
+                    val f = zo - z0
+                    val mapped = btf.lut[z0] * (1f - f) + btf.lut[z1] * f
+                    val slope = (btf.lut[min(255, zi + 8)] - btf.lut[max(0, zi - 8)]) / 16f
+                    val sc = max(1f, sqrt(max(slope, 0.01f)))
+                    // a clipped pixel only says "at least this bright": it contradicts the reference only if the reference is darker
+                    // The reverse holds for a clipped reference ("at least this bright"): the other frame contradicts it only if it
+                    // is clearly darker, e.g. an object that moved over a blown window. The generous gap keeps the BTF's
+                    // imprecise bright end from flagging real highlights.
+                    var d = if (refClipped) max(0f, 200f - mapped) else if (zo > 243f) max(0f, mapped - zr) else abs(mapped - zr)
+                    // forgive what half a pixel of residual misalignment does on a steep edge
+                    val gx = abs(rb[yc + min(w - 1, x + 1)] - rb[yc + max(0, x - 1)]) * 0.5f
+                    val gy = abs(rb[yp + x] - rb[ym + x]) * 0.5f
+                    d = max(0f, d - 0.75f * max(gx, gy))
+                    var sco = smooth(12f * sc, 34f * sc, d)
+                    val sr = rr[i] + rg[i] + rbl[i]
+                    val so = or0[i] + og[i] + obl[i]
+                    if (sr > 120f && so > 120f && max(rr[i], max(rg[i], rbl[i])) < 236f && max(or0[i], max(og[i], obl[i])) < 236f) {
+                        val dc = max(abs(rr[i] / sr - or0[i] / so), abs(rbl[i] / sr - obl[i] / so))
+                        val edge = 1f - smooth(8f, 24f, max(gx, gy)) // colour fringes on steep edges are alignment, not motion
+                        sco = max(sco, smooth(0.07f, 0.15f, dc) * edge)
+                    }
+                    score[i] = sco
+                }
             }
         }
-        var any = false
-        for (v in score) if (v > 0.5f) { any = true; break }
-        if (!any) return null
-        // grow the mask so its edge sits on undisturbed pixels, then soften it
-        val grown = boxBlur(boxBlur(score, w, h, 4), w, h, 4)
+        // a real mover covers an area; lone pixels are noise
+        val density = boxBlur(score, w, h, 2)
+        val core = FloatArray(w * h)
+        var coreCount = 0
+        for (i in core.indices) {
+            if (score[i] > 0.5f && density[i] > 0.28f) { core[i] = 1f; coreCount++ }
+        }
+        if (coreCount < 12) return null
+        // hysteresis: weaker evidence counts too, but only right next to something that clearly moved (the faint rim of an
+        // object whose colour or brightness is close to its background would otherwise be left behind)
+        val wide = boxBlur(core, w, h, max(2, margin * 2))
+        for (i in core.indices) {
+            if (core[i] == 0f && score[i] > 0.1f && density[i] > 0.18f && wide[i] > 5e-4f) core[i] = 1f
+        }
+        // dilate (one box blur of a 0/1 image is non-zero exactly within the box), then soften the edge
+        val r = max(1, margin)
+        val spread = boxBlur(core, w, h, r)
+        val dil = FloatArray(w * h)
+        var cnt = 0L
+        for (i in dil.indices) if (spread[i] > 5e-4f) { dil[i] = 1f; cnt++ }
+        // a mask over half the frame means alignment or brightness matching failed, not that everything moved
+        if (cnt * 2 > w.toLong() * h) return null
+        val soft = boxBlur(boxBlur(dil, w, h, 3), w, h, 3)
         val m = FloatArray(w * h)
-        for (i in m.indices) m[i] = 1f - (grown[i] * 4f).coerceIn(0f, 1f)
+        for (i in m.indices) m[i] = 1f - (soft[i] * 1.5f).coerceIn(0f, 1f)
         return m
     }
 
@@ -674,7 +784,7 @@ object Mertens {
 
     // ------------------------------------------------------------------ weights
 
-    private fun rawWeights(px: IntArray, w: Int, h: Int, ghost: FloatArray?, p: MertensParams, gray: FloatArray, out: FloatArray) {
+    private fun rawWeights(px: IntArray, w: Int, h: Int, ghost: FloatArray?, p: MertensParams, bias: Float, gray: FloatArray, out: FloatArray) {
         MPar.rows(h) { a, b ->
             for (y in a until b) for (x in 0 until w) {
                 val q = px[y * w + x]
@@ -703,6 +813,7 @@ object Mertens {
                     if (p.contrastExp > 0f) wgt *= pw(lap + p.contrastFloor, p.contrastExp)
                     if (p.saturationExp > 0f) wgt *= pw(sat + p.saturationFloor, p.saturationExp)
                     if (p.exposureExp > 0f) wgt *= pw(e, p.exposureExp)
+                    if (bias > 0f) wgt *= 1f + bias * e // reference frame: preferred wherever it is well exposed
                     if (ghost != null) wgt *= ghost[yc + x]
                     out[yc + x] = wgt + 1e-12f
                 }
@@ -743,7 +854,7 @@ object Mertens {
             for (k in 0 until count) {
                 if (k == ref) continue
                 val btf = estimateBtf(alLuma[ref], alLuma[k], w, h, 0, 0)
-                val m = ghostMask(alLuma[ref], alLuma[k], w, h, btf)
+                val m = ghostMask(alLuma[ref], alLuma[k], al[ref], al[k], w, h, btf, p.ghostMargin)
                 ghost[k] = m
                 if (m != null) {
                     for (v in m) if (v < 0.5f) ghostPix++
@@ -759,9 +870,11 @@ object Mertens {
         val gray = FloatArray(n)
         val raw = FloatArray(n)
         val sumW = FloatArray(n)
+        val rawK = Array(count) { FloatArray(n) } // kept so the second pass does not recompute them
         for (k in 0 until count) {
-            rawWeights(al[k], w, h, ghost[k], p, gray, raw)
-            for (i in 0 until n) sumW[i] += raw[i]
+            rawWeights(al[k], w, h, ghost[k], p, if (k == ref) p.refBias else 0f, gray, rawK[k])
+            val rk = rawK[k]
+            MPar.rows(n) { a, b -> for (i in a until b) sumW[i] += rk[i] }
         }
 
         // ---- pyramids (levels as in the paper / OpenCV: floor(log2(min side)) + 1) ----
@@ -775,8 +888,8 @@ object Mertens {
         val wb = Array(count) { FloatArray(0) }
 
         for (k in 0 until count) {
-            rawWeights(al[k], w, h, ghost[k], p, gray, raw)
-            for (i in 0 until n) raw[i] = raw[i] / sumW[i]
+            val rk = rawK[k]
+            MPar.rows(n) { a, b -> for (i in a until b) raw[i] = rk[i] / sumW[i] }
             wb[k] = boxBlur(boxBlur(raw, w, h, p.weightBlur), w, h, p.weightBlur) // ~gaussian; still sums to 1 over k
             val wp = ArrayList<FloatArray>(levels)
             wp.add(raw.copyOf())
@@ -939,7 +1052,7 @@ object Mertens {
             v = (v - p.sCurve * sin(twoPi * v) / twoPi).coerceIn(0f, 1f) // soft S-curve
             lut[i] = v
         }
-        return MertensTone(lut, p.saturation)
+        return MertensTone(lut, p.saturation, black, white, p.sCurve)
     }
 
     private fun gainMap(
@@ -1019,12 +1132,11 @@ object Mertens {
             val rowLo = IntArray(count)
             val rowHi = IntArray(count)
             for (k in 0 until count) {
-                val lo = (y0 + floor(fdy[k]).toInt() - 1).coerceIn(0, fh - 1)
-                val hi = (y1 + floor(fdy[k]).toInt() + 3).coerceIn(lo + 1, fh)
-                rowLo[k] = lo
-                rowHi[k] = hi
-                src[k].readRows(lo, hi, bufs[k])
+                rowLo[k] = (y0 + floor(fdy[k]).toInt() - 1).coerceIn(0, fh - 1)
+                rowHi[k] = (y1 + floor(fdy[k]).toInt() + 3).coerceIn(rowLo[k] + 1, fh)
             }
+            // the frames are separate JPEGs with separate decoders: decode them side by side
+            MPar.each(count) { k -> src[k].readRows(rowLo[k], rowHi[k], bufs[k]) }
             val sy0 = y0
             MPar.rows(y1 - sy0) { ra, rb ->
                 for (r in ra until rb) {

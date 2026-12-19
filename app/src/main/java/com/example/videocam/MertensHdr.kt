@@ -14,7 +14,7 @@ import kotlin.math.roundToInt
  * Input: the camera JPEGs of one bracket, exactly as they came from Camera2 (sensor orientation).
  * Output: the fused, upright SDR picture, plus (optionally) the matching Ultra HDR gain map.
  *
- * The frames are never all held at full size: the pyramid runs on ~1.7 MP copies, and the full-size result is produced
+ * The frames are never all held at full size: the pyramid runs on ~1.2 MP copies, and the full-size result is produced
  * strip by strip straight from the JPEGs ([BitmapRegionDecoder]), rotated while it is written. A 50 MP bracket therefore
  * needs a few hundred MB, not several GB.
  */
@@ -22,7 +22,7 @@ object MertensHdr {
     class Result(val bitmap: Bitmap, val gainMap: Bitmap?, val ghostFraction: Float, val shifts: Array<FloatArray>)
 
     /** Long side of the working copies the pyramid runs on. */
-    private const val WORK_LONG = 1500
+    private const val WORK_LONG = 1280
 
     private class JpegSource(private val bytes: ByteArray, override val width: Int, override val height: Int) : MertensSource {
         private var dec: BitmapRegionDecoder? = null
@@ -123,8 +123,10 @@ object MertensHdr {
         val work = ArrayList<IntArray>(jpegs.size)
         for (j in jpegs) work.add(decodeWork(j, fw, fh, ww, wh) ?: return null)
 
-        val params = MertensParams(hdrFactor = hdrFactor)
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        val params = MertensParams(hdrFactor = hdrFactor, ghostMargin = 8)
         val prep = Mertens.prepare(work.toTypedArray(), ww, wh, ref, exposure, params)
+        val t1 = android.os.SystemClock.elapsedRealtime()
 
         val rot = ((rotDeg % 360) + 360) % 360
         val ow = if (rot == 90 || rot == 270) fh else fw
@@ -132,7 +134,11 @@ object MertensHdr {
         val out = Bitmap.createBitmap(ow, oh, Bitmap.Config.ARGB_8888)
         val sources = jpegs.map { JpegSource(it, fw, fh) }
         try {
-            Mertens.render(Array<MertensSource>(sources.size) { sources[it] }, prep, RotatingSink(out, fw, fh, rot))
+            val srcArr = Array<MertensSource>(sources.size) { sources[it] }
+            // the blend of the full-size frames runs on the GPU; the CPU loop is the fallback if the GPU can't do it
+            val onGpu = MertensGpu.render(srcArr, prep, rot, out)
+            if (!onGpu) Mertens.render(srcArr, prep, RotatingSink(out, fw, fh, rot))
+            android.util.Log.i("IrisCam", "Mertens ${jpegs.size} frames ${fw}x$fh: prepare ${t1 - t0} ms, full-size blend ${android.os.SystemClock.elapsedRealtime() - t1} ms (${if (onGpu) "GPU" else "CPU"}), ${Perf.workers()} worker threads")
         } catch (t: Throwable) {
             out.recycle()
             throw t

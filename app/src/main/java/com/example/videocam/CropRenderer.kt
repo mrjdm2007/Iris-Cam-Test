@@ -53,7 +53,7 @@ class CropRenderer(
     private val portraitBlur: Float = 0f,
     /** Portrait video: true = Subject Segmentation (objects too, heavier), false = Selfie Segmentation (people). */
     private val portraitSubject: Boolean = false,
-    /** 0 = ML Kit (current), 1 = RVM on LiteRT. */
+    /** 0 = ML Kit (current), 1 = MODNet on LiteRT. */
     private val portraitModel: Int = 0,
     /** Segmentation only runs while this returns true (recording, or portrait peaking in the preview). */
     private val segmentWhen: () -> Boolean = { true },
@@ -153,7 +153,6 @@ class CropRenderer(
     private var uEyeLoc = 0
     private var uRollLoc = 0
     private var uSkinLoc = 0
-    private var uCALoc = 0
     private var uPurkLoc = 0
     private var uBgTLoc = 0
     /** 0 off, 1-3: subtle background tone-down (see BgTone). */
@@ -190,18 +189,17 @@ class CropRenderer(
     private var mlFbo = 0
     private var mlTex = 0
     private var segmenter: PortraitSegmenter? = null
-    private val rvm get() = segmenter is ModNetVideoMatte
+    private val modnetVid get() = segmenter is ModNetVideoMatte
     /** MODNet only: time of the first mask after the model (re)started. The blur fades in over 1.2 s from then, never pops. */
     @Volatile private var firstMaskNs = 0L
     private fun setToneUniforms(on: Boolean) {
         GLES20.glUniform1f(uRollLoc, if (on) ToneFx.roll().toFloat() else 0f)
         GLES20.glUniform1f(uSkinLoc, if (on) ToneFx.skinAmount() else 0f)
-        GLES20.glUniform1f(uCALoc, if (on) ToneFx.caAmount(filmArt) else 0f)
         GLES20.glUniform1f(uPurkLoc, if (on) ToneFx.purk().toFloat() else 0f)
     }
 
     private fun maskFade(): Float {
-        if (!rvm) return 1f
+        if (!modnetVid) return 1f
         val t = firstMaskNs
         if (t == 0L) return 0f
         val x = ((System.nanoTime() - t) / 1_200_000_000f).coerceIn(0f, 1f)
@@ -435,7 +433,6 @@ class CropRenderer(
             "vec3 b=texture2D(uLut,vec2((b1*n+rx)/(n*n),y)).rgb;" +
             "return mix(a,b,fb);}" +
             "void main(){vec4 c=texture2D(sTex,vTc);float sfg=1.0;" +
-            "if(uCA>0.0){vec2 dc=vUp-vec2(0.5);float kc=uCA*dot(dc,dc)*2.0;vec2 oc=(vTc-vCtr)*kc;c.r=texture2D(sTex,vTc+oc).r;c.b=texture2D(sTex,vTc-oc).b;}" +
             "if(uRadial>0.001){float k=0.04*uRadial*smoothstep(0.12,0.65,distance(vUp,uEye));vec2 d=vTc-vEye;" +
             "vec3 a=c.rgb+texture2D(sTex,vEye+d*(1.0-k*0.33)).rgb+texture2D(sTex,vEye+d*(1.0-k*0.66)).rgb+texture2D(sTex,vEye+d*(1.0-k)).rgb;c.rgb=a*0.25;}" +
             "if(uPortrait>0.5){" +
@@ -491,7 +488,6 @@ class CropRenderer(
         uEyeLoc = GLES20.glGetUniformLocation(program, "uEye")
         uRollLoc = GLES20.glGetUniformLocation(program, "uRoll")
         uSkinLoc = GLES20.glGetUniformLocation(program, "uSkin")
-        uCALoc = GLES20.glGetUniformLocation(program, "uCA")
         uPurkLoc = GLES20.glGetUniformLocation(program, "uPurk")
         uBgTLoc = GLES20.glGetUniformLocation(program, "uBgT")
         uRadial = GLES20.glGetUniformLocation(program, "uRadial")
@@ -659,7 +655,7 @@ class CropRenderer(
             }
             GLES20.glUniform1f(uPortrait, if (portraitOn) 1f else 0f)
             GLES20.glUniform1f(uPStrength, pStrength)
-            GLES20.glUniform1f(uMatte, if (matting || rvm) 1f else 0f)
+            GLES20.glUniform1f(uMatte, if (matting || modnetVid) 1f else 0f)
             segmenter?.refine = matting
             GLES20.glUniform1f(uSat, saturation)
             GLES20.glUniform1f(uEvGain, Perf.evGain * Perf.gentleGain)
@@ -779,7 +775,7 @@ class CropRenderer(
         // and only while a face is present (or the blur is still easing out).
         if (!segmentWhen()) return
         // MODNet stays completely off at 0% blur, with more than 2 faces or with no face (even for peaking); the other model is unchanged
-        val peak = forcePeakMask && !rvm
+        val peak = forcePeakMask && !modnetVid
         if (!segAllowed && !peak) { seg.reset(); firstMaskNs = 0L; return }
         if (!portraitFace && portraitStrength <= 0.01f && !peak) { seg.reset(); firstMaskNs = 0L; return } // subject lost / portrait off
         (seg as? ModNetVideoMatte)?.warm()
@@ -790,7 +786,7 @@ class CropRenderer(
             passIndex++
             if (full) floatArrayOf(0f, 0f, 1f, 1f) else roi.copyOf()
         }
-        passSize = if (matting && !rvm) 512 else 256 // MODNet video: 256 px pass (cheap read-back)
+        passSize = if (matting && !modnetVid) 512 else 256 // MODNet video: 256 px pass (cheap read-back)
         renderMlPass(rect)
         mlPending = rect
     }

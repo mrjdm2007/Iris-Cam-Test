@@ -71,7 +71,7 @@ data class Config(
     var peak: Int = 0,               // focus peaking: 0 = off, 1 = low, 2 = medium, 3 = high
     var timer: Int = 0,              // self-timer seconds (0, 3, 5, 10)
     var mode: Int = 0,               // 0 = video, 1 = photo
-    var photoFormat: Int = 0,        // 0 = phone JPEG, 1 = RAW develop, 2 = Ultra HDR 4-frame bracket, 3 = native Ultra HDR JPEG_R
+    var photoFormat: Int = 0,        // 0 = phone JPEG, 1 = RAW develop, 2 = Ultra HDR 3-frame bracket, 3 = native Ultra HDR JPEG_R
     var saveDng: Boolean = false,
     var photoQuality: Int = 95,
     var photoW: Int = 0,             // 0 = default ~8 MP capture
@@ -90,7 +90,7 @@ data class Config(
     var backgroundTemperature: Int = 0,        // neutral temperature
     var portrait: Boolean = false,
     var scene: Int = 0,              // photo scene: 0 normal, 1 night, 2 astro, 3 multi-frame HDR fusion
-    var hdrFrames: Int = 4,          // four-frame Ultra HDR bracket
+    var hdrFrames: Int = 3,          // three-frame HDR bracket (-0.8, 0, +0.8 EV)
     var upscale: Boolean = true,     // default: upscale 8 MP photos to 12.6 MP
     var bw: Boolean = false,         // photo black and white, high contrast
     var blue: Boolean = false,        // cool blue cinematic photo filter
@@ -132,19 +132,18 @@ data class Config(
     var superSteadyHeavy: Boolean = false, // Super steady strength: false = Subtle (1440p crop, camera EIS + OIS), true = Heavy (3K crop, gyro + rolling shutter)
     var superSteady: Boolean = false,   // gyro stabilization: record 4K, stabilize, output 1080p
     var superSteadyInvert: Boolean = false, // debug: invert the gyro correction
+    var exactPreview: Boolean = false,   // PREVIEW button: 1080p preview that shows exactly what will be recorded / saved (LUT, portrait cut-out, ...)
     var autoLut: Boolean = true,         // video: LUT strength follows the scene (outdoors 25%, indoors 35%)
     var evExtra: Float = 0f,             // exposure compensation (stops) beyond the camera's own EV range, applied digitally
     var portraitSmart: Boolean = true,   // portrait blur: true = Smart blur (distance based algorithm), false = Manual (fixed amount)
-    var portraitVideoModel: Int = 0,     // portrait video model: 0 = Basic (ML Kit), 1 = RVM MobileNetV3 (LiteRT GPU)
-    var portraitPhotoModel: Int = 0,     // portrait photo model: 0 = Basic (ML Kit), 1 = MODNet (LiteRT GPU), 2 = ONNX Runtime (RVM)
+    var portraitVideoModel: Int = 0,     // portrait video model: 0 = Basic (ML Kit), 1 = MODNet (LiteRT GPU)
+    var portraitPhotoModel: Int = 0,     // portrait photo model: 0 = Basic (ML Kit), 1 = MODNet (LiteRT GPU)
     var eyeRadialBlur: Boolean = false,  // subtle radial blur centred on the detected eye (video / preview)
-    var portraitVideoFps: Int = 12,      // MODNet / ONNX video portrait pace, 5..24 fps
+    var portraitVideoFps: Int = 12,      // MODNet video portrait pace, 5..24 fps
     var bgToneLevel: Int = 0,            // subtle background tone-down for portrait blur: 0 off, 1 subtle, 2 medium, 3 strong
     var highlightRollOff: Int = 0,       // pre-LUT highlight shoulder: 0 off, 1 Reinhard knee, 2 filmic
-    var vintageCA: Int = 0,              // chromatic edge falloff for vintage looks: 0 off, 1 subtle, 2 medium
     var skinLock: Int = 0,               // skin-tone hue lock: 0 off, 1..3 = 20/30/40%
     var purkinje: Int = 0,               // Purkinje shift (mesopic low-light colour shift): 0 off, 1..3
-    var depthPhoto: Boolean = false,     // photo mode: Depth Anything V2 depth map after each photo (refocus later)
     var ver: Int = 24
 ) {
     fun copyFrom(o: Config) {
@@ -242,12 +241,11 @@ data class Config(
         portraitVideoFps = o.portraitVideoFps
         bgToneLevel = o.bgToneLevel
         highlightRollOff = o.highlightRollOff
-        vintageCA = o.vintageCA
         skinLock = o.skinLock
         purkinje = o.purkinje
-        depthPhoto = o.depthPhoto
         evExtra = o.evExtra
         autoLut = o.autoLut
+        exactPreview = o.exactPreview
         superSteady = o.superSteady
         superSteadyHeavy = o.superSteadyHeavy
         superSteadyInvert = o.superSteadyInvert
@@ -349,12 +347,11 @@ data class Config(
         .put("portraitVideoFps", portraitVideoFps)
         .put("bgToneLevel", bgToneLevel)
         .put("highlightRollOff", highlightRollOff)
-        .put("vintageCA", vintageCA)
         .put("skinLock", skinLock)
         .put("purkinje", purkinje)
-        .put("depthPhoto", depthPhoto)
         .put("evExtra", evExtra.toDouble())
         .put("autoLut", autoLut)
+        .put("exactPreview", exactPreview)
         .put("superSteady", superSteady)
         .put("superSteadyHeavy", superSteadyHeavy)
         .put("superSteadyInvert", superSteadyInvert)
@@ -470,7 +467,7 @@ data class Config(
                 backgroundTemperature = (o.optInt("backgroundTemperature", d.backgroundTemperature).let { if (it == 4) 0 else it }).coerceIn(-100, 100),
                 portrait = o.optBoolean("portrait", d.portrait),
                 scene = o.optInt("scene", d.scene),
-                hdrFrames = 4,
+                hdrFrames = 3,
                 upscale = if (o.optInt("ver", 0) < 1) true else o.optBoolean("upscale", d.upscale),
                 bw = selectedFilter == 1,
                 blue = false,
@@ -513,18 +510,17 @@ data class Config(
                 smartFocus = o.optInt("smartFocus", 0),
                 smartFocusSec = o.optInt("smartFocusSec", 2),
                 portraitSmart = o.optBoolean("portraitSmart", d.portraitSmart),
-                portraitVideoModel = o.optInt("portraitVideoModel", 0).coerceIn(0, 2),
-                portraitPhotoModel = o.optInt("portraitPhotoModel", 0).coerceIn(0, 2),
+                portraitVideoModel = o.optInt("portraitVideoModel", 0).coerceIn(0, 1),
+                portraitPhotoModel = o.optInt("portraitPhotoModel", 0).coerceIn(0, 1),
                 eyeRadialBlur = o.optBoolean("eyeRadialBlur", false),
                 portraitVideoFps = o.optInt("portraitVideoFps", 12).coerceIn(5, 24),
                 bgToneLevel = o.optInt("bgToneLevel", 0).coerceIn(0, 3),
                 highlightRollOff = o.optInt("highlightRollOff", 0).coerceIn(0, 2),
-                vintageCA = o.optInt("vintageCA", 0).coerceIn(0, 2),
                 skinLock = o.optInt("skinLock", 0).coerceIn(0, 3),
                 purkinje = o.optInt("purkinje", 0).coerceIn(0, 3),
-                depthPhoto = o.optBoolean("depthPhoto", false),
                 evExtra = o.optDouble("evExtra", 0.0).toFloat().coerceIn(-5f, 5f),
                 autoLut = o.optBoolean("autoLut", d.autoLut),
+                exactPreview = o.optBoolean("exactPreview", d.exactPreview),
                 superSteady = o.optBoolean("superSteady", false),
                 superSteadyHeavy = o.optBoolean("superSteadyHeavy", false),
                 superSteadyInvert = o.optBoolean("superSteadyInvert", false),

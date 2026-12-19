@@ -64,6 +64,15 @@ class PreviewGrade {
     @Volatile var filmGrain: Float = 0f
     @Volatile var filmArt: Float = 0f
 
+    /** PREVIEW button on: the preview shows exactly what is recorded / saved (the controller also keeps segmentation running). */
+    @Volatile var exact: Boolean = false
+
+    /** Portrait cut-out in the preview: blur strength 0..1 (0 = off), blur size 0..1, edge-matte mask style, background tone (sat, gain, contrast, lift). */
+    @Volatile var pStrength: Float = 0f
+    @Volatile var pBlur: Float = 0f
+    @Volatile var pMatte: Boolean = false
+    @Volatile var bgTone: FloatArray = floatArrayOf(1f, 1f, 1f, 0f)
+
     fun publishMask(m: ByteArray, w: Int, h: Int) {
         mask = m
         maskW = w
@@ -134,8 +143,11 @@ class PreviewRenderer(
     private var uFilm = 0
     private var uRollLoc = 0
     private var uSkinLoc = 0
-    private var uCALoc = 0
     private var uPurkLoc = 0
+    private var uPStrengthLoc = 0
+    private var uPMatteLoc = 0
+    private var uPRadLoc = 0
+    private var uBgTLoc = 0
     private var maskTex = 0
     private var uploadedMaskVersion = -1
     private var maskUploadBuf: ByteBuffer? = null
@@ -242,6 +254,7 @@ class PreviewRenderer(
             "uniform float uLutOn;uniform float uLutN;uniform float uLutStrength;" +
             "uniform float uPeak;uniform float uFalse;uniform vec2 uTexel;uniform float uRedChroma;" +
             "uniform sampler2D uMask;uniform float uPortraitPeak;uniform float uSat;uniform float uEvGain;uniform vec4 uFilm;" +
+            "uniform float uPStrength;uniform float uPMatte;uniform float uPRad;uniform vec4 uBgT;" +
             FilmFx.GLSL +
             ToneFx.GLSL +
             "float luma(vec3 c){return dot(c,vec3(0.2126,0.7152,0.0722));}" +
@@ -251,6 +264,10 @@ class PreviewRenderer(
             "vec3 a=texture2D(uLut,vec2((b0*n+rx)/(n*n),y)).rgb;" +
             "vec3 b=texture2D(uLut,vec2((b1*n+rx)/(n*n),y)).rgb;" +
             "return mix(a,b,fb);}" +
+            "vec3 bgTone(vec3 b){if(uBgT.x<0.999||uBgT.y<0.999){float l=dot(b,vec3(0.2126,0.7152,0.0722));b=mix(vec3(l),b,uBgT.x);b*=uBgT.y;b=(b-0.5)*uBgT.z+0.5;b=b*(1.0-uBgT.w)+uBgT.w;}return b;}" +
+            // background blur for the portrait cut-out: 12 taps on a spiral, radius in camera pixels
+            "vec3 blurBg(){vec3 acc=vec3(0.0);for(int i=0;i<12;i++){float fi=float(i)+0.5;float r=sqrt(fi/12.0);float a=fi*2.39996;" +
+            "acc+=texture2D(sTex,vTc+vec2(cos(a),sin(a))*r*uPRad*uTexel).rgb;}return acc/12.0;}" +
             "vec3 falseColor(float y){float p=y*100.0;" +
             "if(p<2.0)return vec3(0.482,0.122,0.635);" +
             "if(p<8.0)return vec3(0.082,0.396,0.753);" +
@@ -261,7 +278,9 @@ class PreviewRenderer(
             "return vec3(y);}" +
             "void main(){" +
             "vec4 c=texture2D(sTex,vTc);" +
-            "if(uCA>0.0){vec2 dc=vUp-vec2(0.5);float kc=uCA*dot(dc,dc)*2.0;vec2 oc=(vTc-vCtr)*kc;c.r=texture2D(sTex,vTc+oc).r;c.b=texture2D(sTex,vTc-oc).b;}" +
+            "if(uPStrength>0.01){float mk0=texture2D(uMask,vec2(vUp.x,1.0-vUp.y)).r;" +
+            "float fg0=uPMatte>0.5?clamp((mk0-0.05)/0.90,0.0,1.0):smoothstep(0.36,0.64,mk0);" +
+            "if(fg0<0.99){c.rgb=mix(c.rgb,mix(bgTone(blurBg()),c.rgb,fg0),uPStrength);}}" +
             "vec4 g=vec4(dot(uR,c),dot(uG,c),dot(uB,c),dot(uA,c))+uOffset;" +
             "vec3 rgb=clamp(g.rgb,0.0,1.0);" +
             "if(uRoll>0.5){rgb=rollOff(rgb);}" +
@@ -316,8 +335,11 @@ class PreviewRenderer(
         uFilm = GLES20.glGetUniformLocation(program, "uFilm")
         uRollLoc = GLES20.glGetUniformLocation(program, "uRoll")
         uSkinLoc = GLES20.glGetUniformLocation(program, "uSkin")
-        uCALoc = GLES20.glGetUniformLocation(program, "uCA")
         uPurkLoc = GLES20.glGetUniformLocation(program, "uPurk")
+        uPStrengthLoc = GLES20.glGetUniformLocation(program, "uPStrength")
+        uPMatteLoc = GLES20.glGetUniformLocation(program, "uPMatte")
+        uPRadLoc = GLES20.glGetUniformLocation(program, "uPRad")
+        uBgTLoc = GLES20.glGetUniformLocation(program, "uBgT")
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aTc = GLES20.glGetAttribLocation(program, "aTc")
 
@@ -478,7 +500,6 @@ class PreviewRenderer(
                 if (clean) 0f else grade.filmArt, maxOf(1f, 1.7f * outH / 1080f))
             GLES20.glUniform1f(uRollLoc, if (clean) 0f else ToneFx.roll().toFloat())
             GLES20.glUniform1f(uSkinLoc, if (clean) 0f else ToneFx.skinAmount())
-            GLES20.glUniform1f(uCALoc, if (clean) 0f else ToneFx.caAmount(grade.filmArt))
             GLES20.glUniform1f(uPurkLoc, if (clean) 0f else ToneFx.purk().toFloat())
             GLES20.glUniform1f(uSat, if (clean) 1f else grade.saturation)
             GLES20.glUniform1f(uEvGain, if (clean) 1f else Perf.evGain * Perf.gentleGain)
@@ -498,6 +519,12 @@ class PreviewRenderer(
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glUniform1i(uMask, 2)
             GLES20.glUniform1f(uPortraitPeak, if (!clean && grade.portraitPeak && maskBytes != null) 1f else 0f)
+            val pOn = !clean && grade.exact && maskBytes != null && grade.pStrength > 0.01f
+            GLES20.glUniform1f(uPStrengthLoc, if (pOn) grade.pStrength.coerceIn(0f, 1f) else 0f)
+            GLES20.glUniform1f(uPMatteLoc, if (grade.pMatte) 1f else 0f)
+            GLES20.glUniform1f(uPRadLoc, (1f + 12f * grade.pBlur.coerceIn(0f, 1f)) * (bufH / 1080f))
+            val bt = grade.bgTone
+            GLES20.glUniform4f(uBgTLoc, bt[0], bt[1], bt[2], bt[3])
             GLES20.glUniform2f(uTexel, 1f / bufW.coerceAtLeast(1), 1f / bufH.coerceAtLeast(1))
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)

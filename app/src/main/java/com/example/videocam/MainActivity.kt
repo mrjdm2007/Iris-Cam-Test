@@ -135,6 +135,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private val personConfirm = PersonConfirm()
     private lateinit var tPortrait: TextView
     private lateinit var tLut: TextView
+    private lateinit var tHdr: TextView
+    private lateinit var tPreview: TextView
     private lateinit var lockChip: TextView
     private lateinit var statsView: TextView
     private val statsTick = object : Runnable {
@@ -335,7 +337,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
         AiModels.ctx = applicationContext
         AiModels.videoFps = { cfg.portraitVideoFps }
         ToneFx.roll = { cfg.highlightRollOff }
-        ToneFx.ca = { cfg.vintageCA }
         ToneFx.skin = { cfg.skinLock }
         ToneFx.purk = { cfg.purkinje }
         FilmFx.intensity = { (if (cfg.mode == 1) cfg.photoFilterIntensity else cfg.filterIntensity).coerceIn(0, 100) / 100f }
@@ -513,6 +514,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         cam.onPreviewFrame = {
             val n = ++previewFrameNo
             if (n % 15L == 0L) sampleCutout() // every 15th preview frame
+            if (cfg.exactPreview && cfg.mode == 1) publishPhotoPreviewCutout()
         }
         ui.post(statsTick)
     }
@@ -841,7 +843,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             } else "OFF · long-press PORTRAIT for Smart / Manual blur"
             add("PORTRAIT PHOTO MODE", portraitDetail) { showPortraitPhotoModeDialog() }
             add("CAPTURE FORMAT", when {
-                cam.effMode() == 2 -> "HDR · 4-frame Mertens fusion"
+                cam.effMode() == 2 -> "HDR · 3-frame Mertens fusion"
                 cfg.photoFormat == 3 && cam.ultraHdrAvailable -> "Native Ultra HDR JPEG_R"
                 cam.effMode() == 1 -> "RAW develop"
                 else -> "Standard JPEG"
@@ -1315,6 +1317,69 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
+    /** HDR chip (photo): 3-frame HDR on / off; long press opens the capture mode list. */
+    private fun toggleHdr() {
+        if (!idle()) return
+        if (cfg.mode != 1) {
+            toast("HDR is for photos")
+            return
+        }
+        val prefs = getSharedPreferences("iris_ui", MODE_PRIVATE)
+        if (cfg.photoFormat == 2) {
+            val back = prefs.getInt("format_backup", 0)
+            cfg.photoFormat = if (back == 2) 0 else back
+            toast("HDR off")
+        } else {
+            if (!cam.manualSensor) {
+                toast("HDR needs manual exposure, which this lens doesn't offer")
+                return
+            }
+            prefs.edit().putInt("format_backup", cfg.photoFormat).apply()
+            cfg.photoFormat = 2
+            cfg.scene = 0
+            toast("HDR on · 3 frames at -0.8, 0 and +0.8 EV")
+        }
+        cfg.photoW = 0
+        cfg.photoH = 0
+        streamChanged()
+    }
+
+    /** PREVIEW chip: 1080p preview that shows what will be recorded / saved (LUT, portrait cut-out, ...). */
+    private fun toggleExactPreview() {
+        if (!idle()) return
+        cfg.exactPreview = !cfg.exactPreview
+        cam.grade.exact = cfg.exactPreview
+        if (!cfg.exactPreview) cam.grade.pStrength = 0f
+        appliedPreviewGl = false
+        toast(if (cfg.exactPreview) "Preview: 1080p, showing exactly what will be ${if (cfg.mode == 0) "recorded" else "saved"}" else "Preview: normal")
+        streamChanged()
+    }
+
+    private var photoMaskStamp = 0L
+
+    /** Photo preview: hands the live person cut-out to the preview shader so the portrait blur is visible before the shot. */
+    private fun publishPhotoPreviewCutout() {
+        if (!::cam.isInitialized) return
+        val pct = cam.photoPreviewBlurPct()
+        val c = CutoutCache.fresh(1200L)
+        val g = cam.grade
+        if (pct <= 0 || c == null) {
+            g.pStrength = 0f
+            return
+        }
+        if (c.atMs != photoMaskStamp) {
+            photoMaskStamp = c.atMs
+            val b = ByteArray(c.w * c.h)
+            for (i in b.indices) b[i] = (c.mask[i].coerceIn(0f, 1f) * 255f + 0.5f).toInt().toByte()
+            g.publishMask(b, c.w, c.h)
+        }
+        g.pBlur = (pct / 100f).coerceIn(0f, 1f)
+        g.pMatte = false
+        val bl = cfg.bgToneLevel
+        g.bgTone = if (bl > 0) floatArrayOf(BgTone.sat(bl), BgTone.gain(bl), BgTone.contrast(bl), BgTone.LIFT) else floatArrayOf(1f, 1f, 1f, 0f)
+        g.pStrength = 1f
+    }
+
     private fun toggleLutPreview() {
         if (cfg.filterId == 0) {
             toast("No look selected. Pick one under LOOKS first")
@@ -1567,7 +1632,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
             cam.cancelZoomPull()
             if (quick14()) toggleQuick14() else cam.setZoom(if (cam.zoom >= 1.9f) 1f else 2f)
         }
-        tLut = chip("LUT", { if (cfg.mode == 0) toggleLutPreview() else toggleLooks() }) { toggleLooks() }
+        // LUT: tap switches the look on / off. Long press: video = LUT preview on / off, photo = pick the look / LUT
+        tLut = chip("LUT", { if (cfg.mode == 0) toggleLutPreview() else showLooksDialog() }) { toggleLooks() }
+        // HDR (photo): 3-frame Mertens fusion on / off. PREVIEW: 1080p preview that shows exactly what will be saved
+        tHdr = chip("HDR", { pickCaptureMode() }) { toggleHdr() }
+        tPreview = chip("PREVIEW") { toggleExactPreview() }
         tPortrait = chip("PORTRAIT", { showPortraitBlurDialog() }) { togglePortraitButton() }
         tTorch = chip("") { if (cfg.mode == 1) cycleFlash() else cam.toggleTorch() }
         // Focus peaking and false colour moved into the GRID menu; the chips stay (unattached) so state code is unchanged.
@@ -1599,7 +1668,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         // the LUT button is now in both modes; this one (photo only) sits below the timer
         tFast.setPadding(dp(4), dp(6), dp(4), dp(6))
-        drag("toolFast", tFast, dp(70), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(8), dp(20 + 5 * 58), 0, 0)
+        drag("toolFast", tFast, dp(70), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(82), dp(20 + 0 * 58), 0, 0)
+        listOf(tHdr, tPreview).forEachIndexed { index, item ->
+            item.maxLines = 1
+            item.textSize = 11f
+            item.setPadding(dp(4), dp(6), dp(4), dp(6))
+            drag(listOf("toolHdr", "toolPreview")[index], item, dp(70), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(82), dp(20 + (index + 1) * 58), 0, 0)
+        }
 
         // ----- focus slider + focus tools (right) -----
         slider = VerticalSlider(this)
@@ -2095,7 +2170,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
             portraitTools.forEachIndexed { i, key ->
                 val bottom = sy(0.218f) + dp((portraitTools.lastIndex - i) * 40)
                 setFrameLp(key, dp(70), WRAP, Gravity.START or Gravity.BOTTOM, dp(6), 0, 0, bottom)
-                if (key == "toolLut") setFrameLp("toolFast", dp(70), WRAP, Gravity.START or Gravity.BOTTOM, dp(6), 0, 0, bottom)
+                // second column, to the right of the first: Fast moving objects, HDR, PREVIEW (so nothing sits on top of the LUT button)
+                when (key) {
+                    "toolLut" -> setFrameLp("toolFast", dp(70), WRAP, Gravity.START or Gravity.BOTTOM, dp(80), 0, 0, bottom)
+                    "toolPortrait" -> setFrameLp("toolHdr", dp(70), WRAP, Gravity.START or Gravity.BOTTOM, dp(80), 0, 0, bottom)
+                    "tool2x" -> setFrameLp("toolPreview", dp(70), WRAP, Gravity.START or Gravity.BOTTOM, dp(80), 0, 0, bottom)
+                }
             }
             setFrameLp("focusSlider", dp(56), MATCH, Gravity.END, 0, sy(0.16f), dp(6), sy(0.275f))
             setFrameLp("focusTools", WRAP, WRAP, Gravity.END or Gravity.TOP, 0, sy(0.16f), dp(66), 0)
@@ -2115,7 +2195,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
             listOf("toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer")
                 .forEachIndexed { i, key ->
                     setFrameLp(key, dp(70), WRAP, Gravity.START or Gravity.TOP, dp(8), sy(0.135f) + dp(i * 42), 0, 0)
-                    if (key == "toolLut") setFrameLp("toolFast", dp(70), WRAP, Gravity.START or Gravity.TOP, dp(8), sy(0.135f) + dp(i * 42), 0, 0)
+                    when (key) {
+                        "toolLut" -> setFrameLp("toolFast", dp(70), WRAP, Gravity.START or Gravity.TOP, dp(82), sy(0.135f) + dp(i * 42), 0, 0)
+                        "toolPortrait" -> setFrameLp("toolHdr", dp(70), WRAP, Gravity.START or Gravity.TOP, dp(82), sy(0.135f) + dp(i * 42), 0, 0)
+                        "tool2x" -> setFrameLp("toolPreview", dp(70), WRAP, Gravity.START or Gravity.TOP, dp(82), sy(0.135f) + dp(i * 42), 0, 0)
+                    }
                 }
             setFrameLp("focusSlider", dp(56), MATCH, Gravity.END, 0, sy(0.135f), dp(10), sy(0.034f))
             setFrameLp("focusTools", WRAP, WRAP, Gravity.END or Gravity.TOP, 0, sy(0.135f), dp(76), 0)
@@ -2236,7 +2320,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
      */
     private fun defaultTargets(portrait: Boolean): Map<String, IntArray> = if (portrait) mapOf(
         "toolLut" to intArrayOf(11, 1511, 199, 1606),
-        "toolFast" to intArrayOf(11, 1511, 199, 1606),
+        "toolFast" to intArrayOf(219, 1511, 407, 1606),
+        "toolHdr" to intArrayOf(218, 1620, 406, 1714),
+        "toolPreview" to intArrayOf(219, 1724, 407, 1819),
         "toolPortrait" to intArrayOf(10, 1620, 198, 1714),
         "tool2x" to intArrayOf(11, 1724, 199, 1819),
         "toolTorch" to intArrayOf(16, 1826, 204, 1925),
@@ -2254,7 +2340,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         "mode" to intArrayOf(766, 2001, 895, 2130)
     ) else mapOf(
         "toolLut" to intArrayOf(157, 259, 345, 355),
-        "toolFast" to intArrayOf(157, 259, 345, 355),
+        "toolFast" to intArrayOf(347, 259, 535, 355),
+        "toolHdr" to intArrayOf(347, 369, 535, 465),
+        "toolPreview" to intArrayOf(342, 481, 530, 577),
         "toolPortrait" to intArrayOf(157, 369, 345, 465),
         "tool2x" to intArrayOf(152, 481, 340, 577),
         "toolTorch" to intArrayOf(150, 588, 338, 688),
@@ -2472,7 +2560,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         MaterialAlertDialogBuilder(this).setTitle("Performance").setView(box).setPositiveButton("Done", null).show()
     }
 
-    /** TOOLS > Portrait video fps: how often the MODNet / ONNX matte is refreshed (5-24). */
+    /** TOOLS > Portrait video fps: how often the MODNet matte is refreshed (5-24). */
     private fun showPortraitFpsDialog() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(4)) }
         val label = TextView(this).apply { setTextColor(0xFFF3F0E8.toInt()); textSize = 14f }
@@ -2490,7 +2578,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         })
         val note = TextView(this).apply {
             setTextColor(0xFFB8B4AA.toInt()); textSize = 12f; setPadding(0, dp(8), 0, 0)
-            text = "How often the MODNet / ONNX portrait mask is refreshed while the subject moves (about 60% of this when steady). It never runs faster than the phone can compute it. The Basic model is unchanged."
+            text = "How often the MODNet portrait mask is refreshed while the subject moves (about 60% of this when steady). It never runs faster than the phone can compute it. The Basic model is unchanged."
         }
         box.addView(label); box.addView(bar, LinearLayout.LayoutParams(MATCH, WRAP)); box.addView(note)
         refresh()
@@ -3123,7 +3211,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     )
 
-    private val photoOnly = listOf("Fast moving objects", "Double exposure", "Portrait photo model", "Depth photo", "Refocus last photo")
+    private val photoOnly = listOf("Fast moving objects", "Double exposure", "Portrait photo model")
     private val videoOnly = listOf(
         "Eye radial blur",
         "Video saturation", "Portrait video", "Stabilization", "Super steady", "Sensor output settings", "Match Cut Guide",
@@ -3467,7 +3555,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val sz = runCatching { cam.captureSize() }.getOrNull()
         val mp = if (sz != null) "%.1f MP".format(sz.width * sz.height / 1e6) else "?"
         val mode = when (cam.effMode()) {
-            2 -> "HDR (4-frame Mertens fusion + Ultra HDR)"
+            2 -> "HDR (3-frame Mertens fusion + Ultra HDR)"
             1 -> "RAW develop"
             else -> if (cfg.photoFormat == 3 && cam.ultraHdrAvailable && cfg.filterId == 0 && !cfg.flat) {
                 "Ultra HDR (native JPEG_R)"
@@ -3538,19 +3626,17 @@ class MainActivity : Activity(), CameraController.Callbacks {
             store.save("last", cfg)
             toast(if (cfg.superSteadyInvert) "Super steady correction inverted" else "Super steady correction normal")
         },
-        "Portrait video model: ${when (cfg.portraitVideoModel) { 1 -> "MODNet"; 2 -> "ONNX RVM"; else -> "Basic" }}" to {
-            choose("Portrait video model", listOf("Basic (current)", "MODNet · soft alpha matte (LiteRT)", "ONNX Runtime · RVM MobileNetV3")) {
+        "Portrait video model: ${when (cfg.portraitVideoModel) { 1 -> "MODNet"; else -> "Basic" }}" to {
+            choose("Portrait video model", listOf("Basic (current)", "MODNet · soft alpha matte (LiteRT)")) {
                 if (it == 1 && !AiModels.hasModnet()) toast("MODNet model file missing from the app; using Basic")
-                if (it == 2 && !AiModels.hasOnnx()) toast("ONNX model file missing from the app; using Basic")
                 cfg.portraitVideoModel = it
                 cfgDirty = true
                 store.save("last", cfg)
             }
         },
-        "Portrait photo model: ${when (cfg.portraitPhotoModel) { 1 -> "MODNet"; 2 -> "ONNX RVM"; else -> "Basic" }}" to {
-            choose("Portrait photo model", listOf("Basic (current)", "MODNet · soft alpha matte (LiteRT)", "ONNX Runtime · RVM MobileNetV3")) {
+        "Portrait photo model: ${when (cfg.portraitPhotoModel) { 1 -> "MODNet"; else -> "Basic" }}" to {
+            choose("Portrait photo model", listOf("Basic (current)", "MODNet · soft alpha matte (LiteRT)")) {
                 if (it == 1 && !AiModels.hasModnet()) toast("MODNet model file missing from the app; using Basic")
-                if (it == 2 && !AiModels.hasOnnx()) toast("ONNX model file missing from the app; using Basic")
                 cfg.portraitPhotoModel = it
                 cfgDirty = true
                 store.save("last", cfg)
@@ -3560,29 +3646,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
         "Highlight roll-off: ${ToneFx.ROLL_NAMES[cfg.highlightRollOff.coerceIn(0, 2)]}" to {
             choose("Highlight roll-off (before the LUT)", ToneFx.ROLL_NAMES) { cfg.highlightRollOff = it; cfgDirty = true; store.save("last", cfg); streamChanged() }
         },
-        "Chromatic edge falloff: ${ToneFx.CA_NAMES[cfg.vintageCA.coerceIn(0, 2)]}" to {
-            choose("Chromatic edge falloff (vintage looks)", ToneFx.CA_NAMES) { cfg.vintageCA = it; cfgDirty = true; store.save("last", cfg) }
-        },
         "Skin-tone protection: ${ToneFx.SKIN_NAMES[cfg.skinLock.coerceIn(0, 3)]}" to {
             choose("Skin-tone protection (hue lock)", ToneFx.SKIN_NAMES) { cfg.skinLock = it; cfgDirty = true; store.save("last", cfg); streamChanged() }
         },
         "Purkinje shift: ${ToneFx.PURK_NAMES[cfg.purkinje.coerceIn(0, 3)]}" to {
             choose("Purkinje shift (low-light colour)", ToneFx.PURK_NAMES) { cfg.purkinje = it; cfgDirty = true; store.save("last", cfg); streamChanged() }
-        },
-        "Depth photo: ${if (cfg.depthPhoto) "On" else "Off"}" to {
-            choose("Depth photo (Depth Anything V2)", listOf("Off", "On · depth map after each photo, refocus later")) {
-                if (it == 1 && !DepthAnything.available()) toast("Depth model missing from the app")
-                cfg.depthPhoto = it == 1
-                cfgDirty = true
-                store.save("last", cfg)
-            }
-        },
-        "Refocus last photo…" to {
-            if (!DepthAnything.available()) toast("Depth model missing from the app")
-            else {
-                val u = queryPhotos(40).firstOrNull { DepthAnything.has(this, it.first) }?.first
-                if (u == null) toast("No photo with a depth map yet. Turn on Depth photo and take a photo.") else DepthRefocus.show(this, u)
-            }
         },
         "Eye radial blur: ${if (cfg.eyeRadialBlur) "On" else "Off"}" to {
             choose("Eye radial blur (subtle, centred on the eye)", listOf("Off", "On")) {
@@ -3718,6 +3786,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
         tTorch.alpha = if (flashBlocked) 0.45f else 1f
         ((tFast.parent as? View)?.takeIf { it !== (tTorch.parent) } ?: tFast).visibility = if (photo) View.VISIBLE else View.GONE
         setActive(tFast, cfg.fastMovingObjects)
+        ((tHdr.parent as? View) ?: tHdr).visibility = if (photo) View.VISIBLE else View.GONE
+        setActive(tHdr, cfg.photoFormat == 2 && cam.effMode() == 2)
+        tHdr.alpha = if (cfg.photoFormat == 2 && cam.effMode() != 2) 0.55f else 1f
+        setActive(tPreview, cfg.exactPreview)
         tTorch.textSize = if (photo) 11f else 18f
         setRecLook(cam.recording)
 
@@ -4090,7 +4162,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val modes = buildList {
             add("Phone JPEG (+ lens colour trim)" to 0)
             add("RAW develop — true colour (lenses with RAW)" to 1)
-            add("HDR — 4-frame Mertens fusion + Ultra HDR (needs manual exposure on the lens)" to 2)
+            add("HDR — 3-frame Mertens fusion + Ultra HDR (needs manual exposure on the lens)" to 2)
             if (cam.ultraHdrAvailable) add("Ultra HDR — native JPEG_R with HDR gain map" to 3)
         }
         choose("Capture mode", modes.map { it.first }) {
@@ -5026,6 +5098,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun applyBwLook() {
         if (!::tv.isInitialized) return
+        if (::cam.isInitialized) cam.grade.exact = cfg.exactPreview
         if (cfg.sensorOutput) {
             // Sensor output: no look, contrast or RGB trim in the preview either.
             runCatching { tv.setLayerPaint(null) }
@@ -5041,7 +5114,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // Portrait video records without a look, so the preview shows none either.
         var lookId = if (::cam.isInitialized && cam.portraitVideoActive() && !cam.portraitLooksAllowed()) 0 else cfg.filterId
         // Video: the look is only drawn in the preview while the LUT button is on (the recording always has it).
-        if ((cfg.mode == 0 && (!lutPreviewOn || (::cam.isInitialized && cam.superSteadyActive()))) || !hasWindowFocus()) lookId = 0
+        if ((cfg.mode == 0 && ((!lutPreviewOn && !cfg.exactPreview) || (::cam.isInitialized && cam.superSteadyActive()))) || !hasWindowFocus()) lookId = 0
         val intensity = if (cfg.mode == 1) cfg.photoFilterIntensity else cfg.filterIntensity
         val calibrationLens = if (cfg.cameraId == "5") activeCalibrationLensId ?: "5" else cfg.cameraId
         val contrast = if (cfg.mode == 1) {
@@ -5053,7 +5126,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (gl) {
             // The GPU preview draws the look itself (colour matrix + optional 3D LUT).
             val sat = if (cfg.mode == 0) cfg.videoSaturation / 100f else 1f
-            val glKey = listOf(lookId, intensity, cfg.rgbRed, cfg.rgbGreen, cfg.rgbBlue, contrast, cfg.mode, cam.lutFlat(), sat).hashCode()
+            val glKey = listOf(lookId, intensity, cfg.rgbRed, cfg.rgbGreen, cfg.rgbBlue, contrast, cfg.mode, cam.lutFlat(), sat, cfg.exactPreview).hashCode()
             if (appliedPreviewGl && glKey == lastGlKey) return
             lastGlKey = glKey
             runCatching { tv.setLayerPaint(null) }
