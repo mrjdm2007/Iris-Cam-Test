@@ -352,3 +352,15 @@ uses it to refine its matte.
 - PREVIEW (`cfg.exactPreview`, `PreviewGrade.exact`): preview stream is 1080p, the look is drawn in video too, and the preview shader
   blurs the background through the same mask the recorder uses (video: `CropRenderer` mask via `maskSink`, kept running by
   `segmentWhen`; photo: the standby cut-out). Strength / blur size / matte style / background tone come from `tickPortraitRamp`.
+
+## v41
+
+- HDR bracket is now -1, 0, +1 EV. Bracket frames use minimal camera noise reduction; the fusion denoises instead.
+- Mertens: contrast weights ignore each frame's own noise level, shadows favour the cleaner brighter frame (`snrExp`), the GPU blend adds an
+  edge-preserving 3x3 denoise (gentler on faces, stronger in shadows) and a light cored sharpen. Face/person mask (`HdrMasks.kt`: ML Kit faces + portrait
+  cut-out) keeps brighter frames out of faces (`faceLiftCap`); a sky mask (colour/position) keeps sky colour (`skyHold`).
+- Portrait video: the 0.8 s hold after Record is gone; face/focus gates unchanged, blur rolls in over 0.35 s during the first 2 s of a recording.
+- MODNet/LiteRT engine, model menus, fps dialog, GuidedMatte and the litert dependency removed.
+- Layout schema 9 (reference screenshots); no PREVIEW button in photo mode; thinner Fibonacci grid.
+- Release: `isDebuggable=false`; debug builds get the `.debug` suffix. Build with `gradle :app:assembleRelease`.
+- Not compiled here: build and send any errors.
