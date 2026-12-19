@@ -109,7 +109,7 @@ object MertensHdr {
      * [rotDeg]: clockwise rotation that makes the picture upright. [exposure]: shutter x ISO of each frame relative to
      * the reference (null = no gain map). Returns null if the frames cannot be fused (caller falls back).
      */
-    fun fuse(jpegs: List<ByteArray>, ref: Int, rotDeg: Int, exposure: FloatArray?, hdrFactor: Float, person: HdrMasks.Upright? = null): Result? {
+    internal fun fuse(jpegs: List<ByteArray>, ref: Int, rotDeg: Int, exposure: FloatArray?, hdrFactor: Float, person: HdrMasks.Upright? = null): Result? {
         if (jpegs.size < 2 || ref !in jpegs.indices) return null
         val bo = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(jpegs[ref], 0, jpegs[ref].size, bo)
