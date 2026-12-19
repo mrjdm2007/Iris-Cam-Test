@@ -152,9 +152,9 @@ class CameraController(
     private class ScenePlan(val expNs: Long, val iso: Int, val frames: Int)
 
     companion object {
-        private const val HDR_LOW = 0.5743491774985175   // 2^-0.8
-        private const val HDR_HIGH = 1.7411011265922482  // 2^+0.8
-        /** Largest gain-map boost: the bracket only sees 0.8 EV beyond the reference, so 2x (one stop) is plenty. */
+        private const val HDR_LOW = 0.5   // 2^-1
+        private const val HDR_HIGH = 2.0  // 2^+1
+        /** Largest gain-map boost: the bracket sees 1 EV beyond the reference, so 2x (one stop) is plenty. */
         private const val HDR_GAIN_RANGE = 2f
         const val SPLIT_BYTES = 3_900_000_000L
     }
@@ -923,7 +923,6 @@ class CameraController(
                     // slider, lens and face count (see tickPortraitRamp).
                     portraitBlur = if (pvEligible) portraitMaxPct() / 100f else 0f,
                     portraitSubject = false,
-                    portraitModel = cfg.portraitVideoModel,
                     saturation = videoSat,
                     expectedFps = cfg.fps,
                     onFrameDrop = { n -> onDropped(n) },
@@ -1974,16 +1973,8 @@ class CameraController(
             c.forcePeakMask = grade.portraitPeak && grade.peak > 0
             return
         }
-        // the blur engine (segmentation + model) starts 0.8 s after the record button, then rolls in as usual
-        if (recording && now - recStartMs < 800L) {
-            pvStrength = 0f; pvTarget = 0f
-            grade.pStrength = 0f
-            c.portraitStrength = 0f; c.portraitFace = false; c.segAllowed = false; c.forcePeakMask = false
-            faceSeenMs = now - 250L // the usual 250 ms "face seen" wait is already served
-            return
-        }
         // without face detection on this camera the portrait effect simply stays on
-        val face = if (aiVideoModel()) true else if (faceAfSupported) liveFaceCount > 0 else true
+        val face = if (faceAfSupported) liveFaceCount > 0 else true
         if (face) {
             faceLostMs = 0L
             if (faceSeenMs == 0L) faceSeenMs = now
@@ -2004,16 +1995,18 @@ class CameraController(
         c.bgToneLevel = cfg.bgToneLevel
         c.blurAmount = if (cfg.portraitSmart) maxPct / 100f else (cfg.portraitVideoBlur.coerceIn(1, 100) / 100f)
         val wantStrength = if (cfg.portraitSmart) (wantPct / maxPct).coerceIn(0f, 1f) else if (wantPct > 0f) 1f else 0f
-        if (face && now - faceSeenMs >= 250) pvTarget = wantStrength
+        // right after the record button the usual 250 ms "face seen" wait is skipped and the blur rolls in quickly (the gates stay)
+        val justStarted = recording && now - recStartMs < 2000L
+        if (face && (justStarted || now - faceSeenMs >= 250)) pvTarget = wantStrength
         else if (!face && now - faceLostMs >= 1000) pvTarget = 0f
         // 2-second roll-in / roll-off (full range in 2 s), both directions
-        pvStrength = if (pvTarget > pvStrength) minOf(pvTarget, pvStrength + dt / 2f)
+        pvStrength = if (pvTarget > pvStrength) minOf(pvTarget, pvStrength + dt / (if (justStarted) 0.35f else 2f))
         else maxOf(pvTarget, pvStrength - dt / 2f)
         c.portraitStrength = pvStrength
         // PREVIEW button: the preview draws the same cut-out and blur that the recording gets
         grade.pStrength = if (grade.exact) pvStrength else 0f
         grade.pBlur = c.blurAmount
-        grade.pMatte = edgeRefine || aiVideoModel()
+        grade.pMatte = edgeRefine
         val bl = cfg.bgToneLevel
         grade.bgTone = if (bl > 0) floatArrayOf(BgTone.sat(bl), BgTone.gain(bl), BgTone.contrast(bl), BgTone.LIFT) else floatArrayOf(1f, 1f, 1f, 0f)
         c.portraitFace = pvTarget > 0f
@@ -2608,7 +2601,7 @@ class CameraController(
         return ScenePlan(per, iso, n)
     }
 
-    /** Three-frame HDR bracket: -0.8 EV, 0 EV and +0.8 EV. */
+    /** Three-frame HDR bracket: -1 EV, 0 EV and +1 EV. */
     private class HdrPlan(val exp: LongArray, val iso: IntArray)
 
 
@@ -2628,7 +2621,7 @@ class CameraController(
         e0 = e0.coerceIn(er.lower, er.upper)
         s0 = s0.coerceIn(isoRange.lower, isoRange.upper)
 
-        // Three-frame bracket: -0.8 EV, 0 EV and +0.8 EV (close enough together to blend without halos or patchy highlights).
+        // Three-frame bracket: -1 EV, 0 EV and +1 EV (close enough together to blend without halos or patchy highlights).
         // Keep the dark frame's shutter short; ISO carries the bracket where possible.
         val steps = doubleArrayOf(HDR_LOW, 1.0, HDR_HIGH)
         val targets = steps.map { e0.toDouble() * s0 * it }
@@ -2664,6 +2657,12 @@ class CameraController(
         b.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
         b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF)
         if (awbLockAvail) b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
+        // the fusion does its own (edge-preserving) denoising: the camera's heavy NR would only smear fine detail before it
+        pick(
+            b, CaptureRequest.NOISE_REDUCTION_MODE,
+            CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
+            listOf(CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL, CameraMetadata.NOISE_REDUCTION_MODE_FAST)
+        )
     }
 
     /** Smart ISO is available only when this active camera can enforce ISO <= 500 manually. */
@@ -2759,7 +2758,7 @@ class CameraController(
             val reqs = ArrayList<CaptureRequest>()
             val count = bracket?.exp?.size ?: plan?.frames ?: 1
             for (i in 0 until count) {
-                // The three-frame HDR bracket uses still-capture requests in a fixed exposure order (-0.8, 0, +0.8 EV).
+                // The three-frame HDR bracket uses still-capture requests in a fixed exposure order (-1, 0, +1 EV).
                 // Ordinary JPEG photos retain the existing ZSL path.
                 val template = if (zeroShutterLagEligible() && bracket == null) {
                     CameraDevice.TEMPLATE_ZERO_SHUTTER_LAG
@@ -2807,7 +2806,6 @@ class CameraController(
                 hasValidAutoPortraitConfirmation(),
                 if (bracket != null) HDR_GAIN_RANGE else 1f
             )
-            if (modnetPhoto() && sh.autoPortraitConfirmed && sh.portraitBlurPercent > 0) ModNetMatte.preload() // compile while the shot is taken
             if (bracket != null && bracket.exp.size == 3) {
                 val base = bracket.exp[1].toDouble() * bracket.iso[1]
                 sh.hdrExposure = FloatArray(3) { ((bracket.exp[it].toDouble() * bracket.iso[it]) / base).toFloat().coerceIn(0.02f, 50f) }
@@ -2910,12 +2908,10 @@ class CameraController(
     private fun autoPortraitSubject(sh: Shot): Boolean =
         sh.autoPortraitConfirmed && sh.detectedFaceCount in 1..2
 
-    private fun modnetPhoto() = cfg.portraitPhotoModel == 1 && ModNetMatte.available()
-    private fun aiVideoModel() = cfg.portraitVideoModel == 1 && ModNetMatte.available()
 
-    /** Portrait blur subject rule: 1-2 faces, or no face needed when MODNet makes the matte. */
+    /** Portrait blur subject rule: 1-2 faces,. */
     private fun portraitBlurSubject(sh: Shot): Boolean =
-        sh.autoPortraitConfirmed && (sh.detectedFaceCount in 1..2 || (modnetPhoto() && sh.detectedFaceCount == 0))
+        sh.autoPortraitConfirmed && (sh.detectedFaceCount in 1..2)
 
     /** Apply the optional flat profile and/or selected filter; Natural otherwise stays untouched. */
     private val segExec = Executors.newSingleThreadExecutor()
@@ -2923,7 +2919,7 @@ class CameraController(
     private fun finishLook(bmp: Bitmap, sh: Shot): Bitmap {
         // The person cut-out only depends on the picture's shape, not its colours, so it is made on another thread
         // WHILE the look / detail / contrast passes run below (a standby cut-out from the preview skips the model entirely).
-        val needsCutout = sh.backgroundColorShift || sh.bokehEnhancement || (autoPortraitSubject(sh) && !modnetPhoto())
+        val needsCutout = sh.backgroundColorShift || sh.bokehEnhancement || autoPortraitSubject(sh)
         var cut: CutoutCache.Cutout? = sh.cutout?.takeIf { needsCutout && CutoutCache.matches(it, bmp.width, bmp.height) }
         var cutFuture: java.util.concurrent.Future<CutoutCache.Cutout?>? = null
         if (needsCutout && cut == null) {
@@ -2931,12 +2927,6 @@ class CameraController(
             cutFuture = segExec.submit<CutoutCache.Cutout?> {
                 try { CutoutCache.segmentSmall(small) } finally { small.recycle() }
             }
-        }
-        // MODNet photo matte: started now, in parallel with the look / detail passes (model load + inference overlap them)
-        var modnetFuture: java.util.concurrent.Future<FloatArray?>? = null
-        if (modnetPhoto() && portraitBlurSubject(sh) && sh.portraitBlurPercent > 0) {
-            val s512 = Bitmap.createScaledBitmap(bmp, 512, 512, true)
-            modnetFuture = segExec.submit<FloatArray?> { try { ModNetMatte.run(s512) } finally { s512.recycle() } }
         }
         // highlight roll-off before the look: LUT looks do it inside the LUT pass, every other look gets it here
         val rollLevel = ToneFx.roll().coerceIn(0, 2)
@@ -2995,8 +2985,7 @@ class CameraController(
         // Blur follows Smart (distance based) or the Manual amount; 0 = no blur is applied.
         if (portraitBlurSubject(sh) && sh.portraitBlurPercent > 0) {
             val blurPercent = sh.portraitBlurPercent
-            val mm = runCatching { modnetFuture?.get(60, TimeUnit.SECONDS) }.getOrNull()
-            val blurred = runCatching { PhotoPortraitBlur.apply(out, blurPercent, sh.detectedFaceCount, cut, cfg.portraitPhotoModel, mm, cfg.bgToneLevel) }.getOrNull()
+            val blurred = runCatching { PhotoPortraitBlur.apply(out, blurPercent, sh.detectedFaceCount, cut, cfg.bgToneLevel) }.getOrNull()
             if (blurred != null) { out.recycle(); out = blurred }
             else handler.post { ui.onMessage("Portrait Photo Mode could not detect a clear subject; saved without blur.") }
         }
@@ -3121,12 +3110,13 @@ class CameraController(
     }
 
     /**
-     * Mertens exposure fusion of the 3-frame bracket (order -0.8, 0, +0.8 EV; the 0 EV frame is the reference).
+     * Mertens exposure fusion of the 3-frame bracket (order -1, 0, +1 EV; the 0 EV frame is the reference).
      * Returns the fused upright picture and its gain map, or null (after telling the user) if anything goes wrong.
      */
     private fun fuseShot(sh: Shot): MertensHdr.Result? {
         return try {
-            MertensHdr.fuse(sh.jpegs, 1, sh.rotDeg, sh.hdrExposure, sh.hdrFactor)
+            MertensHdr.fuse(sh.jpegs, 1, sh.rotDeg, sh.hdrExposure, sh.hdrFactor,
+                (sh.cutout ?: CutoutCache.fresh(4_000L))?.let { HdrMasks.Upright(it.mask, it.w, it.h) })
         } catch (t: Throwable) {
             Log.w("IrisCam", "Mertens fusion failed", t)
             handler.post { ui.onMessage("HDR fusion failed (${t.javaClass.simpleName}); using the normal 0 EV frame") }

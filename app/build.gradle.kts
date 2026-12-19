@@ -16,10 +16,29 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") } // phones only: smaller APK
     }
 
+    // Optional real signing: set IRIS_KEYSTORE (path), IRIS_KEYSTORE_PASSWORD, IRIS_KEY_ALIAS, IRIS_KEY_PASSWORD.
+    // Without them the release APK is signed with the debug key so it still installs.
+    val irisKeystore = System.getenv("IRIS_KEYSTORE")
+    signingConfigs {
+        if (irisKeystore != null) {
+            create("iris") {
+                storeFile = file(irisKeystore)
+                storePassword = System.getenv("IRIS_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("IRIS_KEY_ALIAS")
+                keyPassword = System.getenv("IRIS_KEY_PASSWORD")
+            }
+        }
+    }
     buildTypes {
         release {
+            isDebuggable = false
+            isJniDebuggable = false
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("iris") ?: signingConfigs.getByName("debug")
+        }
+        debug {
+            isDebuggable = true
+            applicationIdSuffix = ".debug"
         }
     }
     lint {
@@ -48,7 +67,6 @@ dependencies {
     implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
     implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
     implementation("com.google.mlkit:face-detection:16.1.7")
-    implementation("com.google.ai.edge.litert:litert:2.1.0")
 }
 
 base {

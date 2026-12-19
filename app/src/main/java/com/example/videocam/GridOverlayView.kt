@@ -62,6 +62,15 @@ class GridOverlayView(ctx: Context) : View(ctx) {
         strokeWidth = 1.1f * density
         style = Paint.Style.STROKE
     }
+    // Fibonacci grid uses its own, thinner strokes
+    private val fibLine = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xDDFFFFFF.toInt(); strokeWidth = 0.45f * density; style = Paint.Style.STROKE }
+    private val fibLineShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x88000000.toInt(); strokeWidth = 1.0f * density; style = Paint.Style.STROKE }
+    private val fibSpiral = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFB300.toInt(); strokeWidth = 0.6f * density; style = Paint.Style.STROKE }
+    private val fibSpiralShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x88000000.toInt(); strokeWidth = 1.3f * density; style = Paint.Style.STROKE }
+    private fun fibSeg(c: Canvas, x1: Float, y1: Float, x2: Float, y2: Float) {
+        c.drawLine(x1, y1, x2, y2, fibLineShadow)
+        c.drawLine(x1, y1, x2, y2, fibLine)
+    }
     private val bar = Paint().apply { color = 0xCC000000.toInt() }
     private val edge = Paint().apply {
         color = 0xFFFFFFFF.toInt()
@@ -164,42 +173,42 @@ class GridOverlayView(ctx: Context) : View(ctx) {
         val path = Path()
         c.save()
         c.scale(if ((flip and 1) != 0) -1f else 1f, if ((flip and 2) != 0) -1f else 1f, (fl + fr) / 2f, (ft + fb) / 2f)
-        c.drawRect(l, t, r, b, lineShadow)
-        c.drawRect(l, t, r, b, line)
+        c.drawRect(l, t, r, b, fibLineShadow)
+        c.drawRect(l, t, r, b, fibLine)
         for (i in 0 until 9) {
             when (i % 4) {
                 0 -> {
                     val pw = (r - l) * k
                     val ph = b - t
-                    seg(c, l + pw, t, l + pw, b)
+                    fibSeg(c, l + pw, t, l + pw, b)
                     path.arcTo(RectF(l, b - ph, l + 2 * pw, b + ph), 180f, 90f, i == 0)
                     l += pw
                 }
                 1 -> {
                     val pw = r - l
                     val ph = (b - t) * k
-                    seg(c, l, t + ph, r, t + ph)
+                    fibSeg(c, l, t + ph, r, t + ph)
                     path.arcTo(RectF(l - pw, t, l + pw, t + 2 * ph), 270f, 90f, false)
                     t += ph
                 }
                 2 -> {
                     val pw = (r - l) * k
                     val ph = b - t
-                    seg(c, r - pw, t, r - pw, b)
+                    fibSeg(c, r - pw, t, r - pw, b)
                     path.arcTo(RectF(r - 2 * pw, t - ph, r, t + ph), 0f, 90f, false)
                     r -= pw
                 }
                 else -> {
                     val pw = r - l
                     val ph = (b - t) * k
-                    seg(c, l, b - ph, r, b - ph)
+                    fibSeg(c, l, b - ph, r, b - ph)
                     path.arcTo(RectF(r - pw, b - 2 * ph, r + pw, b), 90f, 90f, false)
                     b -= ph
                 }
             }
         }
-        c.drawPath(path, spiralShadow)
-        c.drawPath(path, spiral)
+        c.drawPath(path, fibSpiralShadow)
+        c.drawPath(path, fibSpiral)
         c.restore()
     }
 

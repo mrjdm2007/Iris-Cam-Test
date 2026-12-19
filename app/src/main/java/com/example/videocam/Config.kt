@@ -90,7 +90,7 @@ data class Config(
     var backgroundTemperature: Int = 0,        // neutral temperature
     var portrait: Boolean = false,
     var scene: Int = 0,              // photo scene: 0 normal, 1 night, 2 astro, 3 multi-frame HDR fusion
-    var hdrFrames: Int = 3,          // three-frame HDR bracket (-0.8, 0, +0.8 EV)
+    var hdrFrames: Int = 3,          // three-frame HDR bracket (-1, 0, +1 EV)
     var upscale: Boolean = true,     // default: upscale 8 MP photos to 12.6 MP
     var bw: Boolean = false,         // photo black and white, high contrast
     var blue: Boolean = false,        // cool blue cinematic photo filter
@@ -136,10 +136,7 @@ data class Config(
     var autoLut: Boolean = true,         // video: LUT strength follows the scene (outdoors 25%, indoors 35%)
     var evExtra: Float = 0f,             // exposure compensation (stops) beyond the camera's own EV range, applied digitally
     var portraitSmart: Boolean = true,   // portrait blur: true = Smart blur (distance based algorithm), false = Manual (fixed amount)
-    var portraitVideoModel: Int = 0,     // portrait video model: 0 = Basic (ML Kit), 1 = MODNet (LiteRT GPU)
-    var portraitPhotoModel: Int = 0,     // portrait photo model: 0 = Basic (ML Kit), 1 = MODNet (LiteRT GPU)
     var eyeRadialBlur: Boolean = false,  // subtle radial blur centred on the detected eye (video / preview)
-    var portraitVideoFps: Int = 12,      // MODNet video portrait pace, 5..24 fps
     var bgToneLevel: Int = 0,            // subtle background tone-down for portrait blur: 0 off, 1 subtle, 2 medium, 3 strong
     var highlightRollOff: Int = 0,       // pre-LUT highlight shoulder: 0 off, 1 Reinhard knee, 2 filmic
     var skinLock: Int = 0,               // skin-tone hue lock: 0 off, 1..3 = 20/30/40%
@@ -235,10 +232,7 @@ data class Config(
         smartFocus = o.smartFocus
         smartFocusSec = o.smartFocusSec
         portraitSmart = o.portraitSmart
-        portraitVideoModel = o.portraitVideoModel
-        portraitPhotoModel = o.portraitPhotoModel
         eyeRadialBlur = o.eyeRadialBlur
-        portraitVideoFps = o.portraitVideoFps
         bgToneLevel = o.bgToneLevel
         highlightRollOff = o.highlightRollOff
         skinLock = o.skinLock
@@ -341,10 +335,7 @@ data class Config(
         .put("smartFocus", smartFocus)
         .put("smartFocusSec", smartFocusSec)
         .put("portraitSmart", portraitSmart)
-        .put("portraitVideoModel", portraitVideoModel)
-        .put("portraitPhotoModel", portraitPhotoModel)
         .put("eyeRadialBlur", eyeRadialBlur)
-        .put("portraitVideoFps", portraitVideoFps)
         .put("bgToneLevel", bgToneLevel)
         .put("highlightRollOff", highlightRollOff)
         .put("skinLock", skinLock)
@@ -510,10 +501,7 @@ data class Config(
                 smartFocus = o.optInt("smartFocus", 0),
                 smartFocusSec = o.optInt("smartFocusSec", 2),
                 portraitSmart = o.optBoolean("portraitSmart", d.portraitSmart),
-                portraitVideoModel = o.optInt("portraitVideoModel", 0).coerceIn(0, 1),
-                portraitPhotoModel = o.optInt("portraitPhotoModel", 0).coerceIn(0, 1),
                 eyeRadialBlur = o.optBoolean("eyeRadialBlur", false),
-                portraitVideoFps = o.optInt("portraitVideoFps", 12).coerceIn(5, 24),
                 bgToneLevel = o.optInt("bgToneLevel", 0).coerceIn(0, 3),
                 highlightRollOff = o.optInt("highlightRollOff", 0).coerceIn(0, 2),
                 skinLock = o.optInt("skinLock", 0).coerceIn(0, 3),

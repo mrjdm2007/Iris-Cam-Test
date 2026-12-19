@@ -81,6 +81,20 @@ class MertensParams(
      */
     val minTopSize: Int = 8,
     val maxLevels: Int = 99,
+    /** Frames with more exposure have better signal-to-noise in the shadows: their weight is raised there by (exposure ratio)^snrExp. */
+    val snrExp: Float = 0.35f,
+    /** The contrast measure ignores this many times the frame's own noise level (so noise is never mistaken for detail). */
+    val noiseFloor: Float = 1.5f,
+    /** GPU finish: edge-preserving noise reduction (1 = normal, 0 = off) and gentle detail sharpening (0..1). */
+    val denoise: Float = 1f,
+    val sharpen: Float = 0.5f,
+    /** Working-size masks in sensor orientation, 0..1: faces / people and sky. Null = none. */
+    val faceMask: FloatArray? = null,
+    val skyMask: FloatArray? = null,
+    /** 0..1: how far brighter frames are kept out of faces (no over-lifted faces). */
+    val faceLiftCap: Float = 0.85f,
+    /** 0..1: how firmly the sky keeps its own colour (dark frame preferred, colour restored, no bright-frame wash-out). */
+    val skyHold: Float = 0.7f,
     /** false = raw Mertens result, no tone finish (used to compare against reference implementations). */
     val finish: Boolean = true,
     /** keeps the ghost masks in the result (tests only) */
@@ -108,7 +122,14 @@ class MertensPrepared internal constructor(
     /** Fraction of pixels where a ghost was suppressed (diagnostic). */
     val ghostFraction: Float,
     val debugGhost: Array<FloatArray?>? = null
-)
+) {
+    /** GPU finish settings (set by [Mertens.prepare]). */
+    var denoise = 0f
+    var sharpen = 0f
+    var skyBoost = 0f
+    /** w*h RGBA: R = face / person, G = sky. Null = none. */
+    var maskBytes: ByteArray? = null
+}
 
 internal class MertensTone(
     val lut: FloatArray, val sat: Float,
@@ -784,14 +805,16 @@ object Mertens {
 
     // ------------------------------------------------------------------ weights
 
-    private fun rawWeights(px: IntArray, w: Int, h: Int, ghost: FloatArray?, p: MertensParams, bias: Float, gray: FloatArray, out: FloatArray) {
+    private fun rawWeights(px: IntArray, w: Int, h: Int, ghost: FloatArray?, p: MertensParams, bias: Float, gray: FloatArray, out: FloatArray,
+                           snrGain: Float, brighter: Boolean) {
         MPar.rows(h) { a, b ->
             for (y in a until b) for (x in 0 until w) {
                 val q = px[y * w + x]
                 gray[y * w + x] = (0.299f * ((q shr 16) and 255) + 0.587f * ((q shr 8) and 255) + 0.114f * (q and 255)) * (1f / 255f)
             }
         }
-        val inv2s2 = 1f / (2f * p.sigma * p.sigma)
+        // contrast measure (Laplacian), then take the frame's own noise level off it: noise must not win the fine-detail weight
+        val lapArr = FloatArray(w * h)
         MPar.rows(h) { a, b ->
             for (y in a until b) {
                 val ym = reflect(y - 1, h) * w
@@ -801,7 +824,26 @@ object Mertens {
                     val xm = reflect(x - 1, w)
                     val xp = reflect(x + 1, w)
                     val g = gray[yc + x]
-                    val lap = abs(gray[ym + x] + gray[yp + x] + gray[yc + xm] + gray[yc + xp] - 4f * g)
+                    lapArr[yc + x] = abs(gray[ym + x] + gray[yp + x] + gray[yc + xm] + gray[yc + xp] - 4f * g)
+                }
+            }
+        }
+        val hist = IntArray(1024)
+        for (v in lapArr) hist[min(1023, (v * 4096f).toInt())]++
+        var acc = 0
+        var med = 0
+        val half = lapArr.size / 2
+        while (med < 1023 && acc + hist[med] < half) { acc += hist[med]; med++ }
+        val noise = (med + 0.5f) / 4096f
+        val floorLap = p.noiseFloor * noise
+        val fm = p.faceMask
+        val sk = p.skyMask
+        val inv2s2 = 1f / (2f * p.sigma * p.sigma)
+        MPar.rows(h) { a, b ->
+            for (y in a until b) {
+                val yc = y * w
+                for (x in 0 until w) {
+                    val lap = max(0f, lapArr[yc + x] - floorLap)
                     val q = px[yc + x]
                     val r = ((q shr 16) and 255) * (1f / 255f)
                     val gg = ((q shr 8) and 255) * (1f / 255f)
@@ -809,11 +851,19 @@ object Mertens {
                     val mean = (r + gg + bb) * (1f / 3f)
                     val sat = sqrt((r - mean) * (r - mean) + (gg - mean) * (gg - mean) + (bb - mean) * (bb - mean))
                     val e = exp(-(((r - 0.5f) * (r - 0.5f) + (gg - 0.5f) * (gg - 0.5f) + (bb - 0.5f) * (bb - 0.5f)) * inv2s2))
+                    val face = if (fm != null) fm[yc + x] else 0f
+                    val sky = if (sk != null) sk[yc + x] else 0f
                     var wgt = 1f
                     if (p.contrastExp > 0f) wgt *= pw(lap + p.contrastFloor, p.contrastExp)
                     if (p.saturationExp > 0f) wgt *= pw(sat + p.saturationFloor, p.saturationExp)
                     if (p.exposureExp > 0f) wgt *= pw(e, p.exposureExp)
-                    if (bias > 0f) wgt *= 1f + bias * e // reference frame: preferred wherever it is well exposed
+                    if (bias > 0f) wgt *= 1f + bias * e * (1f + face) // reference frame: preferred wherever it is well exposed (more so on faces)
+                    // shadows: the frame with more signal is cleaner
+                    if (snrGain != 1f) wgt *= 1f + (snrGain - 1f) * (1f - smooth(0.25f, 0.6f, gray[yc + x]))
+                    if (brighter) { // faces are not lifted, skies are not washed out by the bright frame
+                        wgt *= (1f - p.faceLiftCap * face) * (1f - 0.6f * p.skyHold * sky)
+                    }
+                    if (sky > 0.01f) wgt *= pw(sat + p.saturationFloor, 0.8f * p.skyHold * sky) // saturated (unclipped) sky wins
                     if (ghost != null) wgt *= ghost[yc + x]
                     out[yc + x] = wgt + 1e-12f
                 }
@@ -871,8 +921,13 @@ object Mertens {
         val raw = FloatArray(n)
         val sumW = FloatArray(n)
         val rawK = Array(count) { FloatArray(n) } // kept so the second pass does not recompute them
+        val meanL = FloatArray(count) { k -> var t = 0L; for (v in alLuma[k]) t += (v.toInt() and 255); t.toFloat() / n }
         for (k in 0 until count) {
-            rawWeights(al[k], w, h, ghost[k], p, if (k == ref) p.refBias else 0f, gray, rawK[k])
+            val brighter = k != ref && meanL[k] > meanL[ref] * 1.06f
+            val snrGain = if (k == ref || p.snrExp <= 0f) 1f
+                else if (exposure != null && exposure.size == count && exposure[ref] > 0f) (exposure[k] / exposure[ref]).toDouble().pow(p.snrExp.toDouble()).toFloat().coerceIn(0.6f, 1.6f)
+                else if (brighter) 1.2f else 0.85f
+            rawWeights(al[k], w, h, ghost[k], p, if (k == ref) p.refBias else 0f, gray, rawK[k], snrGain, brighter)
             val rk = rawK[k]
             MPar.rows(n) { a, b -> for (i in a until b) sumW[i] += rk[i] }
         }
@@ -930,7 +985,7 @@ object Mertens {
         val fused = res
         for (c in 0 until 3) { val f = fused[c]; for (i in 0 until n) f[i] = f[i].coerceIn(0f, 1f) }
 
-        if (p.chromaRestore > 0f) chromaRestore(fused, al, wb, n, p.chromaRestore)
+        if (p.chromaRestore > 0f || p.skyMask != null) chromaRestore(fused, al, wb, n, p.chromaRestore, p.skyMask, p.skyHold)
 
         // ---- low-frequency correction for the full-resolution pass: B = F - sum_k Wk * Ik ----
         val corr = Array(3) { FloatArray(n) }
@@ -979,7 +1034,19 @@ object Mertens {
             }
         }
 
-        return MertensPrepared(w, h, count, ref, shifts, wb, corr, tone, preview, gain, gw, gh, ghostPix.toFloat() / max(1, n), if (p.debug) ghost else null)
+        val prepared = MertensPrepared(w, h, count, ref, shifts, wb, corr, tone, preview, gain, gw, gh, ghostPix.toFloat() / max(1, n), if (p.debug) ghost else null)
+        prepared.denoise = p.denoise
+        prepared.sharpen = p.sharpen
+        prepared.skyBoost = 0.15f * p.skyHold
+        if (p.faceMask != null || p.skyMask != null) {
+            val mb = ByteArray(n * 4)
+            for (i in 0 until n) {
+                mb[i * 4] = ((p.faceMask?.get(i) ?: 0f).coerceIn(0f, 1f) * 255f + 0.5f).toInt().toByte()
+                mb[i * 4 + 1] = ((p.skyMask?.get(i) ?: 0f).coerceIn(0f, 1f) * 255f + 0.5f).toInt().toByte()
+            }
+            prepared.maskBytes = mb
+        }
+        return prepared
     }
 
     /**
@@ -987,7 +1054,7 @@ object Mertens {
      * does not change with exposure, so where frames are not clipped we take the colour they agree on and give it to the
      * fused luminance. Luma-neutral: only chroma moves, so the tone the pyramid produced is untouched.
      */
-    private fun chromaRestore(fused: Array<FloatArray>, al: Array<IntArray>, wb: Array<FloatArray>, n: Int, strength: Float) {
+    private fun chromaRestore(fused: Array<FloatArray>, al: Array<IntArray>, wb: Array<FloatArray>, n: Int, strength: Float, sky: FloatArray?, skyHold: Float) {
         val fr = fused[0]
         val fg = fused[1]
         val fb = fused[2]
@@ -1015,7 +1082,8 @@ object Mertens {
                     sw += wk
                 }
                 if (sw < 0.2f) continue
-                val conf = smooth(0.2f, 0.6f, sw) * smooth(0.03f, 0.12f, yf) * strength
+                val st = if (sky != null) strength + (1f - strength) * sky[i] * skyHold else strength // sky: colour restored almost fully
+                val conf = smooth(0.2f, 0.6f, sw) * smooth(0.03f, 0.12f, yf) * st
                 val k = yf / sw
                 val dr = (sr * k - (fr[i] - yf)) * conf
                 val dg = (sg * k - (fg[i] - yf)) * conf

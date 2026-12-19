@@ -38,26 +38,22 @@ object PhotoPortraitBlur {
         }
     }
 
-    fun apply(source: Bitmap, percent: Int, detectedFaceCount: Int = 0, preIn: CutoutCache.Cutout? = null, engine: Int = 0, modnetMask: FloatArray? = null, toneLevel: Int = 0): Bitmap? {
-        val modnet = engine == 1 && ModNetMatte.available()
-        val pre = if (modnet) null else preIn // MODNet makes its own matte
+    fun apply(source: Bitmap, percent: Int, detectedFaceCount: Int = 0, preIn: CutoutCache.Cutout? = null, toneLevel: Int = 0): Bitmap? {
+        val pre = preIn
         val manual = percent.coerceIn(0, 200) != 40
         if (source.width < 2 || source.height < 2) return source.copy(Bitmap.Config.ARGB_8888, true)
         if (manual && percent.coerceIn(0, 200) == 0) return source.copy(Bitmap.Config.ARGB_8888, true)
-        if (!manual && detectedFaceCount <= 0 && !modnet) return source.copy(Bitmap.Config.ARGB_8888, true)
+        if (!manual && detectedFaceCount <= 0) return source.copy(Bitmap.Config.ARGB_8888, true)
         val scale = min(1f, 1024f / max(source.width, source.height))
         // With a ready-made cut-out (from standby or shared with the other effects) the model is not run again.
-        val sw = pre?.w ?: if (modnet) 512 else max(1, (source.width * scale).roundToInt())
-        val sh = pre?.h ?: if (modnet) 512 else max(1, (source.height * scale).roundToInt())
-        val small = if (pre != null || (modnet && modnetMask != null) || (sw == source.width && sh == source.height)) source else Bitmap.createScaledBitmap(source, sw, sh, true)
+        val sw = pre?.w ?: max(1, (source.width * scale).roundToInt())
+        val sh = pre?.h ?: max(1, (source.height * scale).roundToInt())
+        val small = if (pre != null || (sw == source.width && sh == source.height)) source else Bitmap.createScaledBitmap(source, sw, sh, true)
         try {
             var mask: FloatArray = FloatArray(0)
-            var fromModnet = false
             var mw = sw; var mh = sh
             if (pre != null) {
                 mask = pre.mask.copyOf()
-            } else if (modnet && ((modnetMask != null).also { if (it) mask = modnetMask!! } || ModNetMatte.run(small)?.also { mask = it } != null)) {
-                fromModnet = true // soft alpha from MODNet (model already released)
             } else {
                 val result = Tasks.await(segmenter.process(InputImage.fromBitmap(small, 0)), 60, TimeUnit.SECONDS)
                 val buf = result.foregroundConfidenceMask?.duplicate() ?: return null
@@ -73,20 +69,12 @@ object PhotoPortraitBlur {
                 detectedFaceCount >= 2 -> 35
                 detectedFaceCount == 1 && foregroundRatio < 0.20f -> 40
                 detectedFaceCount == 1 -> 80
-                else -> if (modnet) (if (foregroundRatio < 0.20f) 40 else 80) else 0 // MODNet needs no face
+                else -> 0
             }
             if (amount == 0) return source.copy(Bitmap.Config.ARGB_8888, true)
 
             // Snap the soft person mask to the real edges of the picture (hair, ears, glasses), then feather only a little.
-            if (fromModnet) {
-                // guided-filter upscale to 768 px using the photo as the guide: sharper hair / shoulder edges than the plain 512 matte
-                val g = if (Perf.workers() >= 4) 768 else 640 // fewer cores (Performance setting) -> a smaller guide
-                val gb = runCatching { Bitmap.createScaledBitmap(source, g, g, true) }.getOrNull()
-                if (gb != null) {
-                    runCatching { val r = GuidedMatte.refine(mask, sw, gb, g); mask = r; mw = g; mh = g }
-                    gb.recycle()
-                }
-            } else if (small.width == sw && small.height == sh) {
+            if (small.width == sw && small.height == sh) {
                 runCatching { MatteRefiner.refine(mask, sw, sh, small, maxOf(4, max(sw, sh) / 150), 0.0008f) }
             }
             feather(mask, mw, mh)

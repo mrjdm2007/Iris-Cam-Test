@@ -53,8 +53,6 @@ class CropRenderer(
     private val portraitBlur: Float = 0f,
     /** Portrait video: true = Subject Segmentation (objects too, heavier), false = Selfie Segmentation (people). */
     private val portraitSubject: Boolean = false,
-    /** 0 = ML Kit (current), 1 = MODNet on LiteRT. */
-    private val portraitModel: Int = 0,
     /** Segmentation only runs while this returns true (recording, or portrait peaking in the preview). */
     private val segmentWhen: () -> Boolean = { true },
     /** Receives every new mask (upright camera frame, row 0 = top) so the preview can show it. */
@@ -189,8 +187,6 @@ class CropRenderer(
     private var mlFbo = 0
     private var mlTex = 0
     private var segmenter: PortraitSegmenter? = null
-    private val modnetVid get() = segmenter is ModNetVideoMatte
-    /** MODNet only: time of the first mask after the model (re)started. The blur fades in over 1.2 s from then, never pops. */
     @Volatile private var firstMaskNs = 0L
     private fun setToneUniforms(on: Boolean) {
         GLES20.glUniform1f(uRollLoc, if (on) ToneFx.roll().toFloat() else 0f)
@@ -199,11 +195,7 @@ class CropRenderer(
     }
 
     private fun maskFade(): Float {
-        if (!modnetVid) return 1f
-        val t = firstMaskNs
-        if (t == 0L) return 0f
-        val x = ((System.nanoTime() - t) / 1_200_000_000f).coerceIn(0f, 1f)
-        return x * x * (3f - 2f * x)
+        return 1f
     }
     private var lastSegNs = 0L
     private val mlSize = 512 // largest picture handed to the segmenter (Heavy model); Basic uses the top-left 256 x 256
@@ -405,7 +397,7 @@ class CropRenderer(
             blurVerts = ByteBuffer.allocateDirect(bq.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
             blurVerts.put(bq).position(0)
             if (status == GLES20.GL_FRAMEBUFFER_COMPLETE && blurStatus == GLES20.GL_FRAMEBUFFER_COMPLETE) {
-                segmenter = AiModels.factory(portraitModel, portraitSubject) { vals, w, h, tag ->
+                segmenter = AiModels.factory(portraitSubject) { vals, w, h, tag ->
                     if (firstMaskNs == 0L) firstMaskNs = System.nanoTime()
                     val rect = (tag as? FloatArray) ?: floatArrayOf(0f, 0f, 1f, 1f)
                     val out = composite(vals, w, h, rect)
@@ -655,7 +647,7 @@ class CropRenderer(
             }
             GLES20.glUniform1f(uPortrait, if (portraitOn) 1f else 0f)
             GLES20.glUniform1f(uPStrength, pStrength)
-            GLES20.glUniform1f(uMatte, if (matting || modnetVid) 1f else 0f)
+            GLES20.glUniform1f(uMatte, if (matting) 1f else 0f)
             segmenter?.refine = matting
             GLES20.glUniform1f(uSat, saturation)
             GLES20.glUniform1f(uEvGain, Perf.evGain * Perf.gentleGain)
@@ -774,11 +766,9 @@ class CropRenderer(
         // Cut-outs are only taken while recording (or while peaking needs them in the preview), not in standby,
         // and only while a face is present (or the blur is still easing out).
         if (!segmentWhen()) return
-        // MODNet stays completely off at 0% blur, with more than 2 faces or with no face (even for peaking); the other model is unchanged
-        val peak = forcePeakMask && !modnetVid
+        val peak = forcePeakMask
         if (!segAllowed && !peak) { seg.reset(); firstMaskNs = 0L; return }
         if (!portraitFace && portraitStrength <= 0.01f && !peak) { seg.reset(); firstMaskNs = 0L; return } // subject lost / portrait off
-        (seg as? ModNetVideoMatte)?.warm()
         lastSegNs = now
         // every third pass sees the whole frame (new people, recovery); the others zoom in on the subject
         val rect: FloatArray = synchronized(compLock) {
@@ -786,7 +776,7 @@ class CropRenderer(
             passIndex++
             if (full) floatArrayOf(0f, 0f, 1f, 1f) else roi.copyOf()
         }
-        passSize = if (matting && !modnetVid) 512 else 256 // MODNet video: 256 px pass (cheap read-back)
+        passSize = if (matting) 512 else 256
         renderMlPass(rect)
         mlPending = rect
     }
@@ -832,7 +822,6 @@ class CropRenderer(
             val ps = passSizeRendered
             GLES20.glReadPixels(0, 0, ps, ps, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, mlBuf)
             mlBuf.rewind()
-            if (seg is ModNetVideoMatte && seg.canRaw(ps)) { seg.submitRaw(mlBuf, ps, rect); return }
             val bmp = Bitmap.createBitmap(ps, ps, Bitmap.Config.ARGB_8888)
             bmp.copyPixelsFromBuffer(mlBuf)
             seg.submit(bmp, rect)

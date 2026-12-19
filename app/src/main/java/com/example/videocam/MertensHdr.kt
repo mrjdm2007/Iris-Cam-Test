@@ -109,7 +109,7 @@ object MertensHdr {
      * [rotDeg]: clockwise rotation that makes the picture upright. [exposure]: shutter x ISO of each frame relative to
      * the reference (null = no gain map). Returns null if the frames cannot be fused (caller falls back).
      */
-    fun fuse(jpegs: List<ByteArray>, ref: Int, rotDeg: Int, exposure: FloatArray?, hdrFactor: Float): Result? {
+    fun fuse(jpegs: List<ByteArray>, ref: Int, rotDeg: Int, exposure: FloatArray?, hdrFactor: Float, person: HdrMasks.Upright? = null): Result? {
         if (jpegs.size < 2 || ref !in jpegs.indices) return null
         val bo = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(jpegs[ref], 0, jpegs[ref].size, bo)
@@ -124,7 +124,12 @@ object MertensHdr {
         for (j in jpegs) work.add(decodeWork(j, fw, fh, ww, wh) ?: return null)
 
         val t0 = android.os.SystemClock.elapsedRealtime()
-        val params = MertensParams(hdrFactor = hdrFactor, ghostMargin = 8)
+        // face / person mask (ML Kit faces + the portrait cut-out when there is one) and a sky mask, both at working size
+        val rotN = ((rotDeg % 360) + 360) % 360
+        val faceUp = HdrMasks.combine(HdrMasks.faces(jpegs[ref], rotN), person, 0.7f)
+        val faceMask = faceUp?.let { HdrMasks.toSensor(it, rotN, ww, wh) }
+        val skyMask = HdrMasks.sky(work[ref], ww, wh, rotN, faceMask)
+        val params = MertensParams(hdrFactor = hdrFactor, ghostMargin = 8, faceMask = faceMask, skyMask = skyMask)
         val prep = Mertens.prepare(work.toTypedArray(), ww, wh, ref, exposure, params)
         val t1 = android.os.SystemClock.elapsedRealtime()
 

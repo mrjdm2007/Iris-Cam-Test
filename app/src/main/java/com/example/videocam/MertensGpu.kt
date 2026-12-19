@@ -31,11 +31,20 @@ internal object MertensGpu {
         val sb = StringBuilder()
         sb.append("precision highp float;\n")
         for (k in 0 until count) sb.append("uniform sampler2D uF$k;uniform vec4 uS$k;\n") // shift.xy, lo, hi (full-res pixel rows)
-        sb.append("uniform sampler2D uW0;uniform sampler2D uW1;uniform sampler2D uC0;uniform sampler2D uC1;\n")
+        sb.append("uniform sampler2D uW0;uniform sampler2D uW1;uniform sampler2D uC0;uniform sampler2D uC1;uniform sampler2D uM;\n")
         sb.append("uniform vec2 uWork;uniform vec2 uFull;uniform vec2 uScale;uniform float uTexH;\n")
         sb.append("uniform float uRot;uniform float uY0;uniform float uR;\n")
-        sb.append("uniform vec4 uTone;uniform float uSat;\n")
+        sb.append("uniform vec4 uTone;uniform float uSat;uniform float uDn;uniform float uSharp;uniform float uSkyBoost;\n")
         sb.append("varying vec2 vUv;\n")
+        for (k in 0 until count) sb.append("float wt$k;\n")
+        // one fetch function per frame (alignment shift applied), and S() = the weighted blend at any pixel offset
+        for (k in 0 until count) {
+            sb.append("vec3 F$k(float px,float py){float sx=px+uS$k.x;float sy=clamp(py+uS$k.y,uS$k.z,uS$k.w);")
+            sb.append("return texture2D(uF$k,vec2((sx+0.5)/uFull.x,(sy-uS$k.z+0.5)/uTexH)).bgr;}\n")
+        }
+        sb.append("vec3 S(float px,float py){vec3 a=vec3(0.0);")
+        for (k in 0 until count) sb.append("if(wt$k>=0.0001){a+=wt$k*F$k(px,py);}")
+        sb.append("return a;}\n")
         sb.append("float dec(vec2 hl){return (floor(hl.x*255.0+0.5)*256.0+floor(hl.y*255.0+0.5))/65535.0;}\n")
         sb.append("vec2 ix(vec2 i){return (i+0.5)/uWork;}\n")
         sb.append("void main(){\n")
@@ -45,27 +54,44 @@ internal object MertensGpu {
         sb.append("float fx=clamp((x+0.5)/uScale.x-0.5,0.0,uWork.x-1.001);float fy=clamp((y+0.5)/uScale.y-0.5,0.0,uWork.y-1.001);\n")
         sb.append("vec2 i0=vec2(floor(fx),floor(fy));float f=fx-i0.x;float yf=fy-i0.y;\n")
         sb.append("vec2 p00=ix(i0);vec2 p10=ix(i0+vec2(1.0,0.0));vec2 p01=ix(i0+vec2(0.0,1.0));vec2 p11=ix(i0+vec2(1.0,1.0));\n")
-        sb.append("vec3 acc=vec3(0.0);\n")
         for (k in 0 until count) {
             val t = if (k < 2) "uW0" else "uW1"
             val c = if (k % 2 == 0) "xy" else "zw"
             sb.append("{float a=dec(texture2D($t,p00).$c);float b=dec(texture2D($t,p10).$c);float c=dec(texture2D($t,p01).$c);float d=dec(texture2D($t,p11).$c);\n")
-            sb.append("float wt=mix(mix(a,b,f),mix(c,d,f),yf);\n")
-            sb.append("if(wt>=0.0001){float sx=x+uS$k.x;float sy=clamp(y+uS$k.y,uS$k.z,uS$k.w);\n")
-            sb.append("vec3 px=texture2D(uF$k,vec2((sx+0.5)/uFull.x,(sy-uS$k.z+0.5)/uTexH)).bgr;acc+=wt*px;}}\n")
+            sb.append("wt$k=mix(mix(a,b,f),mix(c,d,f),yf);}\n")
         }
+        // face / sky masks (work size, bilinear): R = face / person, G = sky
+        sb.append("vec4 mk=texture2D(uM,(vec2(fx,fy)+0.5)/uWork);\n")
+        sb.append("const vec3 YW=vec3(0.299,0.587,0.114);\n")
+        sb.append("vec3 s0=S(x,y);float l0=dot(s0,YW);\n")
+        // edge-preserving denoise (3x3 bilateral on luma, tolerance larger in the shadows, gentler on faces) + gentle sharpening
+        sb.append("float dn=uDn*(1.0-0.5*mk.r);\n")
+        sb.append("float sg=max(0.004,0.05*mix(1.0,0.3,smoothstep(0.08,0.55,l0)));float k2=-0.5/(sg*sg);\n")
+        sb.append("vec3 sum=s0;float ws=1.0;vec3 t;float dl;float ww;vec3 bl=vec3(0.0);\n")
+        val taps = listOf(
+            Triple("1.5", "0.0", "1.0"), Triple("-1.5", "0.0", "1.0"), Triple("0.0", "1.5", "1.0"), Triple("0.0", "-1.5", "1.0"),
+            Triple("1.1", "1.1", "0.7"), Triple("-1.1", "1.1", "0.7"), Triple("1.1", "-1.1", "0.7"), Triple("-1.1", "-1.1", "0.7")
+        )
+        for ((i, tp) in taps.withIndex()) {
+            sb.append("t=S(x+(${tp.first}),y+(${tp.second}));dl=dot(t,YW)-l0;ww=exp(dl*dl*k2)*${tp.third}*dn;sum+=ww*t;ws+=ww;")
+            if (i < 4) sb.append("bl+=t;")
+            sb.append("\n")
+        }
+        sb.append("vec3 den=sum/ws;bl*=0.25;\n")
+        sb.append("float dls=dot(den,YW)-dot(bl,YW);dls=sign(dls)*max(0.0,abs(dls)-0.006);\n")
+        sb.append("den+=vec3(dls*uSharp*1.2*smoothstep(0.08,0.35,l0));\n")
         // low-frequency correction: 3 planes, 16 bit each, stored as (v + 256) / 512 in 0..255 units
         sb.append("vec4 q0=texture2D(uC0,p00);vec4 q1=texture2D(uC0,p10);vec4 q2=texture2D(uC0,p01);vec4 q3=texture2D(uC0,p11);\n")
         sb.append("vec4 r0=texture2D(uC1,p00);vec4 r1=texture2D(uC1,p10);vec4 r2=texture2D(uC1,p01);vec4 r3=texture2D(uC1,p11);\n")
         sb.append("float c0=mix(mix(dec(q0.xy),dec(q1.xy),f),mix(dec(q2.xy),dec(q3.xy),f),yf);\n")
         sb.append("float c1=mix(mix(dec(q0.zw),dec(q1.zw),f),mix(dec(q2.zw),dec(q3.zw),f),yf);\n")
         sb.append("float c2=mix(mix(dec(r0.xy),dec(r1.xy),f),mix(dec(r2.xy),dec(r3.xy),f),yf);\n")
-        sb.append("vec3 c=acc+(vec3(c0,c1,c2)*512.0-256.0)/255.0;\n")
-        // tone finish (same curve as MertensTone.argb)
-        sb.append("float y0=dot(c,vec3(0.299,0.587,0.114));float yc=clamp(y0,0.0,1.0);\n")
+        sb.append("vec3 c=den+(vec3(c0,c1,c2)*512.0-256.0)/255.0;\n")
+        // tone finish (same curve as MertensTone.argb); the sky keeps a little extra colour
+        sb.append("float y0=dot(c,YW);float yc=clamp(y0,0.0,1.0);\n")
         sb.append("float v=clamp((yc-uTone.x)/(uTone.y-uTone.x),0.0,1.0);\n")
         sb.append("float y1=clamp(v-uTone.z*sin(6.2831853*v)/6.2831853,0.0,1.0);\n")
-        sb.append("vec3 d=(c-y0)*uSat;float hi=max(d.r,max(d.g,d.b));float lo=min(d.r,min(d.g,d.b));float s=1.0;\n")
+        sb.append("vec3 d=(c-y0)*uSat*(1.0+uSkyBoost*mk.g);float hi=max(d.r,max(d.g,d.b));float lo=min(d.r,min(d.g,d.b));float s=1.0;\n")
         sb.append("if(y1+hi>1.0&&hi>0.000001)s=min(s,(1.0-y1)/hi);\n")
         sb.append("if(y1+lo<0.0&&lo<-0.000001)s=min(s,y1/(-lo));\n")
         sb.append("d*=s;\n")
@@ -153,6 +179,10 @@ internal object MertensGpu {
             val stripOutH = if (rot == 90 || rot == 270) fw else stripRows
             if (maxOf(fw, texH, w, h, stripOutW, stripOutH) > maxTex[0]) return false
 
+            val maxUnits = IntArray(1)
+            GLES20.glGetIntegerv(GLES20.GL_MAX_TEXTURE_IMAGE_UNITS, maxUnits, 0)
+            if (maxUnits[0] < count + 5) return false
+
             val vs = shader(GLES20.GL_VERTEX_SHADER, VERTEX)
             val fs = shader(GLES20.GL_FRAGMENT_SHADER, fragment(count))
             if (vs == 0 || fs == 0) return false
@@ -191,6 +221,9 @@ internal object MertensGpu {
             }
             val tW0 = workTex(wBytes[0]); val tW1 = workTex(wBytes[1])
             val tC0 = workTex(cBytes[0]); val tC1 = workTex(cBytes[1])
+            val maskData = ByteBuffer.allocateDirect(if (prep.maskBytes != null) np * 4 else 4).order(ByteOrder.nativeOrder())
+            maskData.put(prep.maskBytes ?: ByteArray(4)).position(0)
+            val tM = (if (prep.maskBytes != null) newTexture(w, h, GLES20.GL_LINEAR, maskData) else newTexture(1, 1, GLES20.GL_LINEAR, maskData)).also { texIds.add(it) }
             val frameTex = IntArray(count) { newTexture(fw, texH, GLES20.GL_LINEAR, null).also { id -> texIds.add(id) } }
 
             // output target (largest strip)
@@ -207,11 +240,15 @@ internal object MertensGpu {
             for (k in 0 until count) GLES20.glUniform1i(u("uF$k"), k)
             GLES20.glUniform1i(u("uW0"), count); GLES20.glUniform1i(u("uW1"), count + 1)
             GLES20.glUniform1i(u("uC0"), count + 2); GLES20.glUniform1i(u("uC1"), count + 3)
+            GLES20.glUniform1i(u("uM"), count + 4)
+            GLES20.glUniform1f(u("uDn"), prep.denoise)
+            GLES20.glUniform1f(u("uSharp"), prep.sharpen)
+            GLES20.glUniform1f(u("uSkyBoost"), prep.skyBoost)
             fun bind(unit: Int, tex: Int) {
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + unit)
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
             }
-            bind(count, tW0); bind(count + 1, tW1); bind(count + 2, tC0); bind(count + 3, tC1)
+            bind(count, tW0); bind(count + 1, tW1); bind(count + 2, tC0); bind(count + 3, tC1); bind(count + 4, tM)
             GLES20.glUniform2f(u("uWork"), w.toFloat(), h.toFloat())
             GLES20.glUniform2f(u("uFull"), fw.toFloat(), fh.toFloat())
             GLES20.glUniform2f(u("uScale"), sx, sy)

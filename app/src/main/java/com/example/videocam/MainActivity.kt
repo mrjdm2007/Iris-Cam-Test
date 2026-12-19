@@ -334,8 +334,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
     // ---------- lifecycle ----------
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        AiModels.ctx = applicationContext
-        AiModels.videoFps = { cfg.portraitVideoFps }
         ToneFx.roll = { cfg.highlightRollOff }
         ToneFx.skin = { cfg.skinLock }
         ToneFx.purk = { cfg.purkinje }
@@ -1337,7 +1335,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             prefs.edit().putInt("format_backup", cfg.photoFormat).apply()
             cfg.photoFormat = 2
             cfg.scene = 0
-            toast("HDR on · 3 frames at -0.8, 0 and +0.8 EV")
+            toast("HDR on · 3 frames at -1, 0 and +1 EV")
         }
         cfg.photoW = 0
         cfg.photoH = 0
@@ -2319,45 +2317,47 @@ class MainActivity : Activity(), CameraController.Callbacks {
      * own natural size and is centred on that rectangle. Layouts you move yourself are saved and win.
      */
     private fun defaultTargets(portrait: Boolean): Map<String, IntArray> = if (portrait) mapOf(
-        "toolLut" to intArrayOf(11, 1511, 199, 1606),
-        "toolFast" to intArrayOf(219, 1511, 407, 1606),
-        "toolHdr" to intArrayOf(218, 1620, 406, 1714),
-        "toolPreview" to intArrayOf(219, 1724, 407, 1819),
-        "toolPortrait" to intArrayOf(10, 1620, 198, 1714),
-        "tool2x" to intArrayOf(11, 1724, 199, 1819),
-        "toolTorch" to intArrayOf(16, 1826, 204, 1925),
-        "toolTimer" to intArrayOf(16, 1944, 204, 2039),
-        "histogram" to intArrayOf(32, 570, 315, 700),
-        "focusSlider" to intArrayOf(997, 615, 1147, 2003),
-        "focusLock" to intArrayOf(997, 2015, 1147, 2095),
+        // reference portrait screenshot (1158 x 2576)
+        "toolLut" to intArrayOf(40, 1566, 226, 1660),
+        "toolPortrait" to intArrayOf(38, 1675, 226, 1769),
+        "tool2x" to intArrayOf(37, 1783, 225, 1878),
+        "toolTorch" to intArrayOf(37, 1891, 225, 1986),
+        "toolTimer" to intArrayOf(36, 2002, 224, 2097),
+        "toolFast" to intArrayOf(250, 2006, 437, 2100),
+        "toolHdr" to intArrayOf(462, 2004, 650, 2099),
+        "toolPreview" to intArrayOf(671, 1997, 858, 2092),
+        "histogram" to intArrayOf(33, 571, 314, 700),
+        "focusSlider" to intArrayOf(997, 613, 1147, 1995),
+        "focusLock" to intArrayOf(992, 2002, 1152, 2108),
         "focusTools" to intArrayOf(938, 463, 1149, 560),
-        "readouts" to intArrayOf(36, 440, 655, 547),
-        "zoomPanel" to intArrayOf(23, 2090, 760, 2254),
-        "exposurePanel" to intArrayOf(12, 2277, 549, 2442),
+        "readouts" to intArrayOf(42, 441, 616, 541),
+        "zoomPanel" to intArrayOf(36, 2310, 713, 2462),
+        "exposurePanel" to intArrayOf(41, 2130, 620, 2279),
         "rackPanel" to intArrayOf(760, 1750, 960, 1940),
-        "rec" to intArrayOf(700, 2290, 872, 2462),
-        "thumb" to intArrayOf(899, 2357, 1040, 2497),
-        "mode" to intArrayOf(766, 2001, 895, 2130)
+        "rec" to intArrayOf(658, 2103, 852, 2297),
+        "thumb" to intArrayOf(875, 2298, 1015, 2440),
+        "mode" to intArrayOf(875, 2126, 1004, 2254)
     ) else mapOf(
-        "toolLut" to intArrayOf(157, 259, 345, 355),
-        "toolFast" to intArrayOf(347, 259, 535, 355),
-        "toolHdr" to intArrayOf(347, 369, 535, 465),
-        "toolPreview" to intArrayOf(342, 481, 530, 577),
+        // reference landscape screenshot (2576 x 1158)
+        "toolFast" to intArrayOf(160, 257, 347, 352),
         "toolPortrait" to intArrayOf(157, 369, 345, 465),
         "tool2x" to intArrayOf(152, 481, 340, 577),
-        "toolTorch" to intArrayOf(150, 588, 338, 688),
+        "toolTorch" to intArrayOf(150, 590, 338, 686),
         "toolTimer" to intArrayOf(145, 702, 333, 798),
-        "histogram" to intArrayOf(363, 148, 645, 277),
-        "focusSlider" to intArrayOf(2398, 157, 2548, 1010),
-        "focusLock" to intArrayOf(2398, 1030, 2548, 1110),
+        "toolPreview" to intArrayOf(352, 472, 540, 568),
+        "toolHdr" to intArrayOf(354, 586, 542, 682),
+        "toolLut" to intArrayOf(353, 698, 541, 794),
+        "histogram" to intArrayOf(2143, 424, 2391, 538),
+        "focusSlider" to intArrayOf(2398, 115, 2548, 1055),
+        "focusLock" to intArrayOf(2193, 288, 2353, 395),
         "focusTools" to intArrayOf(2159, 165, 2370, 262),
-        "readouts" to intArrayOf(963, 1018, 1580, 1130),
-        "zoomPanel" to intArrayOf(120, 824, 912, 990),
-        "exposurePanel" to intArrayOf(142, 992, 934, 1158),
+        "readouts" to intArrayOf(884, 1007, 1448, 1108),
+        "zoomPanel" to intArrayOf(141, 965, 838, 1110),
+        "exposurePanel" to intArrayOf(141, 810, 726, 950),
         "rackPanel" to intArrayOf(2128, 868, 2375, 1148),
-        "rec" to intArrayOf(1730, 951, 1903, 1125),
-        "thumb" to intArrayOf(1961, 954, 2102, 1095),
-        "mode" to intArrayOf(1969, 788, 2098, 916)
+        "rec" to intArrayOf(1715, 935, 1919, 1139),
+        "thumb" to intArrayOf(1962, 955, 2102, 1095),
+        "mode" to intArrayOf(1969, 788, 2098, 917)
     )
 
     @Suppress("DEPRECATION")
@@ -2379,7 +2379,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             // These panels change width with the mode (photo readouts are wider): keep their left/top edge
             // where the reference puts it so they only grow to the right. In photo mode the readouts sit
             // below the AF button instead of on top of it.
-            val top = if (f.key == "readouts" && portrait && cfg.mode == 1) 440 else t[1]
+            val top = t[1]
             // the panel scales around its centre, so compensate to keep its visible left/top edge on the target
             val sc = f.scaleX
             f.x = t[0] * sx - loc[0] - f.width * (1f - sc) / 2f
@@ -2558,31 +2558,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
         box.addView(label); box.addView(bar, LinearLayout.LayoutParams(MATCH, WRAP)); box.addView(note)
         refresh()
         MaterialAlertDialogBuilder(this).setTitle("Performance").setView(box).setPositiveButton("Done", null).show()
-    }
-
-    /** TOOLS > Portrait video fps: how often the MODNet matte is refreshed (5-24). */
-    private fun showPortraitFpsDialog() {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(4)) }
-        val label = TextView(this).apply { setTextColor(0xFFF3F0E8.toInt()); textSize = 14f }
-        val bar = SeekBar(this).apply { max = 19; progress = (cfg.portraitVideoFps - 5).coerceIn(0, 19) }
-        fun refresh() { label.text = "${bar.progress + 5} fps" }
-        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
-                cfg.portraitVideoFps = value + 5
-                cfgDirty = true
-                store.save("last", cfg)
-                refresh()
-            }
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-        })
-        val note = TextView(this).apply {
-            setTextColor(0xFFB8B4AA.toInt()); textSize = 12f; setPadding(0, dp(8), 0, 0)
-            text = "How often the MODNet portrait mask is refreshed while the subject moves (about 60% of this when steady). It never runs faster than the phone can compute it. The Basic model is unchanged."
-        }
-        box.addView(label); box.addView(bar, LinearLayout.LayoutParams(MATCH, WRAP)); box.addView(note)
-        refresh()
-        MaterialAlertDialogBuilder(this).setTitle("Portrait video fps").setView(box).setPositiveButton("Done", null).show()
     }
 
     private fun toggleLocation() {
@@ -3101,9 +3076,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // The previous layout schema stored overlapping panel coordinates. Rebase those
         // coordinates once so the new Material control dock starts from a clean layout.
         val prefs = layoutPrefs()
-        if (prefs.getInt("layout_schema", 0) < 8) {
+        if (prefs.getInt("layout_schema", 0) < 9) {
             // schema 4: new default layout (the reference portrait / landscape screenshots)
-            prefs.edit().clear().putInt("layout_schema", 8).apply()
+            prefs.edit().clear().putInt("layout_schema", 9).apply()
         }
         frames.forEach { f ->
             f.setPanelSizePercent(prefs.getInt("size_${f.key}", 50))
@@ -3211,7 +3186,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     )
 
-    private val photoOnly = listOf("Fast moving objects", "Double exposure", "Portrait photo model")
+    private val photoOnly = listOf("Fast moving objects", "Double exposure")
     private val videoOnly = listOf(
         "Eye radial blur",
         "Video saturation", "Portrait video", "Stabilization", "Super steady", "Sensor output settings", "Match Cut Guide",
@@ -3626,23 +3601,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
             store.save("last", cfg)
             toast(if (cfg.superSteadyInvert) "Super steady correction inverted" else "Super steady correction normal")
         },
-        "Portrait video model: ${when (cfg.portraitVideoModel) { 1 -> "MODNet"; else -> "Basic" }}" to {
-            choose("Portrait video model", listOf("Basic (current)", "MODNet · soft alpha matte (LiteRT)")) {
-                if (it == 1 && !AiModels.hasModnet()) toast("MODNet model file missing from the app; using Basic")
-                cfg.portraitVideoModel = it
-                cfgDirty = true
-                store.save("last", cfg)
-            }
-        },
-        "Portrait photo model: ${when (cfg.portraitPhotoModel) { 1 -> "MODNet"; else -> "Basic" }}" to {
-            choose("Portrait photo model", listOf("Basic (current)", "MODNet · soft alpha matte (LiteRT)")) {
-                if (it == 1 && !AiModels.hasModnet()) toast("MODNet model file missing from the app; using Basic")
-                cfg.portraitPhotoModel = it
-                cfgDirty = true
-                store.save("last", cfg)
-            }
-        },
-        "Portrait video fps: ${cfg.portraitVideoFps}" to { showPortraitFpsDialog() },
         "Highlight roll-off: ${ToneFx.ROLL_NAMES[cfg.highlightRollOff.coerceIn(0, 2)]}" to {
             choose("Highlight roll-off (before the LUT)", ToneFx.ROLL_NAMES) { cfg.highlightRollOff = it; cfgDirty = true; store.save("last", cfg); streamChanged() }
         },
@@ -3790,6 +3748,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         setActive(tHdr, cfg.photoFormat == 2 && cam.effMode() == 2)
         tHdr.alpha = if (cfg.photoFormat == 2 && cam.effMode() != 2) 0.55f else 1f
         setActive(tPreview, cfg.exactPreview)
+        ((tPreview.parent as? View) ?: tPreview).visibility = if (photo) View.GONE else View.VISIBLE // no PREVIEW button in photo mode
+        if (photo && cfg.exactPreview) { cfg.exactPreview = false; cam.grade.exact = false; cam.grade.pStrength = 0f }
         tTorch.textSize = if (photo) 11f else 18f
         setRecLook(cam.recording)
 
