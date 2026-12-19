@@ -170,7 +170,7 @@ internal class MertensTone(
 
 internal object MPar {
     /** Follows TOOLS > Performance (number of cores); read on every call so a change applies to the next photo. */
-    private fun want(): Int = Perf.workers().coerceIn(1, 8)
+    private fun want(): Int = Perf.workers().coerceIn(1, 4)
     private var poolSize = 0
     private var poolRef: java.util.concurrent.ExecutorService? = null
 

@@ -339,11 +339,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
         ToneFx.purk = { cfg.purkinje }
         FilmFx.intensity = { (if (cfg.mode == 1) cfg.photoFilterIntensity else cfg.filterIntensity).coerceIn(0, 100) / 100f }
         super.onCreate(savedInstanceState)
+        AiModels.ctx = applicationContext
         CineLut.customDir = filesDir
         pendingQ14Exit = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("q14_active", false)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         store = Store(this)
         cfg = store.load("last") ?: Config()
+        // one-time: Fibonacci grid on by default
+        getSharedPreferences("iris_ui", MODE_PRIVATE).let { ui ->
+            if (!ui.getBoolean("fib_default_v1", false)) { cfg.grid = 7; ui.edit().putBoolean("fib_default_v1", true).apply() }
+        }
         FilmFx.userScale = cfg.filmGrainPct / 100f
         cfg.mode = 1 // the app always opens in photo mode
         cfg.portrait = true
@@ -2560,6 +2565,41 @@ class MainActivity : Activity(), CameraController.Callbacks {
         MaterialAlertDialogBuilder(this).setTitle("Performance").setView(box).setPositiveButton("Done", null).show()
     }
 
+    // ---------- TOOLS > App UI: choose which main-screen buttons are shown ----------
+
+    private val uiItems = listOf(
+        "toolLut" to "LUT", "toolFast" to "Fast moving objects", "toolHdr" to "HDR", "toolPreview" to "Preview (video)",
+        "toolPortrait" to "Portrait", "tool2x" to "1.4x", "toolTorch" to "Flash", "toolTimer" to "Timer",
+        "histogram" to "Histogram", "readouts" to "Readouts (AUTO / ISO / shutter)", "zoomPanel" to "Zoom slider",
+        "exposurePanel" to "Exposure wheel", "focusTools" to "AF button", "focusSlider" to "Focus slider",
+        "focusLock" to "Focus lock", "mode" to "Photo / video switch", "thumb" to "Last photo thumbnail"
+    )
+
+    private fun hiddenUiKeys(): Set<String> = cfg.hiddenUi.split(',').filter { it.isNotBlank() }.toSet()
+
+    /** Hidden buttons stay GONE whatever the mode refresh decides. */
+    private fun applyHiddenUi() {
+        val hidden = hiddenUiKeys()
+        frames.forEach { if (it.key in hidden) it.visibility = View.GONE }
+    }
+
+    private fun showAppUiDialog() {
+        val hidden = hiddenUiKeys().toMutableSet()
+        val checked = BooleanArray(uiItems.size) { uiItems[it].first !in hidden }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("App UI · tick the buttons to show")
+            .setMultiChoiceItems(uiItems.map { it.second }.toTypedArray(), checked) { _, i, on ->
+                val key = uiItems[i].first
+                if (on) { hidden.remove(key); frames.firstOrNull { it.key == key }?.visibility = View.VISIBLE } else hidden.add(key)
+                cfg.hiddenUi = hidden.joinToString(",")
+                cfgDirty = true
+                store.save("last", cfg)
+                refreshUi() // re-applies the per-mode visibility, then hides the unticked ones
+            }
+            .setPositiveButton("Done", null)
+            .show()
+    }
+
     private fun toggleLocation() {
         val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
         val turnOn = !locationOn()
@@ -3186,7 +3226,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     )
 
-    private val photoOnly = listOf("Fast moving objects", "Double exposure")
+    private val photoOnly = listOf("Fast moving objects", "Double exposure", "Portrait photo model", "Eye radial blur (photo)")
     private val videoOnly = listOf(
         "Eye radial blur",
         "Video saturation", "Portrait video", "Stabilization", "Super steady", "Sensor output settings", "Match Cut Guide",
@@ -3601,6 +3641,15 @@ class MainActivity : Activity(), CameraController.Callbacks {
             store.save("last", cfg)
             toast(if (cfg.superSteadyInvert) "Super steady correction inverted" else "Super steady correction normal")
         },
+        "Portrait photo model: ${when (cfg.portraitPhotoModel) { 1 -> "MODNet"; else -> "Basic" }}" to {
+            choose("Portrait photo model", listOf("Basic (ML Kit)", "MODNet · soft alpha matte (LiteRT)")) {
+                if (it == 1 && !AiModels.hasModnet()) toast("MODNet model file missing from the app; using Basic")
+                cfg.portraitPhotoModel = it
+                cfgDirty = true
+                store.save("last", cfg)
+            }
+        },
+        "App UI…" to { showAppUiDialog() },
         "Highlight roll-off: ${ToneFx.ROLL_NAMES[cfg.highlightRollOff.coerceIn(0, 2)]}" to {
             choose("Highlight roll-off (before the LUT)", ToneFx.ROLL_NAMES) { cfg.highlightRollOff = it; cfgDirty = true; store.save("last", cfg); streamChanged() }
         },
@@ -3610,8 +3659,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         "Purkinje shift: ${ToneFx.PURK_NAMES[cfg.purkinje.coerceIn(0, 3)]}" to {
             choose("Purkinje shift (low-light colour)", ToneFx.PURK_NAMES) { cfg.purkinje = it; cfgDirty = true; store.save("last", cfg); streamChanged() }
         },
-        "Eye radial blur: ${if (cfg.eyeRadialBlur) "On" else "Off"}" to {
-            choose("Eye radial blur (subtle, centred on the eye)", listOf("Off", "On")) {
+        "Eye radial blur (photo): ${if (cfg.eyeRadialBlur) "On" else "Off"}" to {
+            choose("Eye radial blur for photos (subtle, centred on the eye)", listOf("Off", "On")) {
                 cfg.eyeRadialBlur = it == 1
                 cfgDirty = true
                 store.save("last", cfg)
@@ -3803,6 +3852,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         ).joinToString("   ")
 
         grid.grid = cfg.grid
+        applyHiddenUi()
         grid.ratio = cam.effRatio()
         grid.flip = cfg.gridFlip
         val showFalse = falseOn && !cam.recording
@@ -4907,7 +4957,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (eyeFaceStreak >= 3 && eyeMisses < 3) eyeFilter.predict(now)?.let { eyeView.show(it.first, it.second) }
         // Accurate and quick while recording video and in photo mode; relaxed in video standby.
         val accurate = cam.recording || cfg.mode == 1
-        if (now - lastEyeMs < (if (thermal >= 3) 1000L else if (accurate) 100L else 300L) || eyeTracker.isBusy) return
+        val gap = if (thermal >= 3) 1000L else if (thermal >= 2) 400L else if (accurate) (if (cam.recording || eyeFaceStreak > 0) 120L else 400L) else 300L // no face in view: scan slowly (cooler standby)
+        if (now - lastEyeMs < gap || eyeTracker.isBusy) return
         lastEyeMs = now
         val w = 320
         val h = (w.toFloat() * tv.height / tv.width).toInt().coerceAtLeast(2)
@@ -4951,7 +5002,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     // Face AF first (a big, steady target); once the eye has settled, a small box on the eye.
                     val (ex, ey) = eyeFilter.update(det.eyeX, det.eyeY, t)
                     eyeView.show(ex, ey)
-                    cam.setEyeRadial(if (cfg.eyeRadialBlur && person) ex else -1f, 1f - ey)
+                    cam.noteEye(if (person) ex else -1f, ey) // eye radial blur is photo-only now (video recorder no longer blurs)
                     eyeStable = if (eyeFilter.speed() < 0.12f) eyeStable + 1 else 0
                     if (eyeStable >= 2) cam.setEyeFocus(ex, ey, maxOf(0.04f, det.faceW * 0.45f))
                     else cam.setEyeFocus(det.faceCx, det.faceCy, faceBox)

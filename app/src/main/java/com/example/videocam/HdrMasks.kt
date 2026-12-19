@@ -17,7 +17,7 @@ import kotlin.math.sqrt
  * ML Kit face detection (bundled), the portrait cut-out when one exists, and a colour/position test for sky.
  * All masks come out at working size in SENSOR orientation (what [Mertens.prepare] sees).
  */
-internal object HdrMasks {
+object HdrMasks {
     /** An upright (display-oriented) soft mask, row 0 = top. */
     class Upright(val data: FloatArray, val w: Int, val h: Int)
 

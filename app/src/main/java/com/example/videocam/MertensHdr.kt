@@ -22,7 +22,7 @@ object MertensHdr {
     class Result(val bitmap: Bitmap, val gainMap: Bitmap?, val ghostFraction: Float, val shifts: Array<FloatArray>)
 
     /** Long side of the working copies the pyramid runs on. */
-    private const val WORK_LONG = 1280
+    private const val WORK_LONG = 1024
 
     private class JpegSource(private val bytes: ByteArray, override val width: Int, override val height: Int) : MertensSource {
         private var dec: BitmapRegionDecoder? = null
@@ -109,7 +109,7 @@ object MertensHdr {
      * [rotDeg]: clockwise rotation that makes the picture upright. [exposure]: shutter x ISO of each frame relative to
      * the reference (null = no gain map). Returns null if the frames cannot be fused (caller falls back).
      */
-    internal fun fuse(jpegs: List<ByteArray>, ref: Int, rotDeg: Int, exposure: FloatArray?, hdrFactor: Float, person: HdrMasks.Upright? = null): Result? {
+    fun fuse(jpegs: List<ByteArray>, ref: Int, rotDeg: Int, exposure: FloatArray?, hdrFactor: Float, person: HdrMasks.Upright? = null): Result? {
         if (jpegs.size < 2 || ref !in jpegs.indices) return null
         val bo = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(jpegs[ref], 0, jpegs[ref].size, bo)

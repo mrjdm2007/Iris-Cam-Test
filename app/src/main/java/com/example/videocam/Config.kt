@@ -43,6 +43,8 @@ object Ratios {
 
 data class Config(
     var cameraId: String = "",
+    var hiddenUi: String = "",           // App UI: comma list of main-screen button keys the user has hidden
+    var portraitPhotoModel: Int = 0,     // photo portrait model: 0 = Basic (ML Kit), 1 = MODNet (LiteRT GPU)
     var width: Int = 3840,
     var height: Int = 2160,
     var fps: Int = 30,
@@ -60,7 +62,7 @@ data class Config(
     var faceAf: Boolean = true,
     var micId: Int = -1,
     var audioSource: Int = 0,        // 0 = camcorder, 1 = mic, 2 = unprocessed
-    var grid: Int = 0,
+    var grid: Int = 7,
     var ratio: Int = 0,              // cinematic shape of the video resolution (index into Ratios), 0 = 16:9
     var gridFlip: Int = 0,
     var previewP: Int = 540,         // video preview stream height: 540p by default (light on the GPU/CPU)
@@ -136,7 +138,7 @@ data class Config(
     var autoLut: Boolean = true,         // video: LUT strength follows the scene (outdoors 25%, indoors 35%)
     var evExtra: Float = 0f,             // exposure compensation (stops) beyond the camera's own EV range, applied digitally
     var portraitSmart: Boolean = true,   // portrait blur: true = Smart blur (distance based algorithm), false = Manual (fixed amount)
-    var eyeRadialBlur: Boolean = false,  // subtle radial blur centred on the detected eye (video / preview)
+    var eyeRadialBlur: Boolean = false,  // subtle radial blur centred on the detected eye (photo mode only)
     var bgToneLevel: Int = 0,            // subtle background tone-down for portrait blur: 0 off, 1 subtle, 2 medium, 3 strong
     var highlightRollOff: Int = 0,       // pre-LUT highlight shoulder: 0 off, 1 Reinhard knee, 2 filmic
     var skinLock: Int = 0,               // skin-tone hue lock: 0 off, 1..3 = 20/30/40%
@@ -145,6 +147,8 @@ data class Config(
 ) {
     fun copyFrom(o: Config) {
         cameraId = o.cameraId
+        hiddenUi = o.hiddenUi
+        portraitPhotoModel = o.portraitPhotoModel
         width = o.width
         height = o.height
         fps = o.fps
@@ -248,6 +252,8 @@ data class Config(
 
     fun toJson(): String = JSONObject()
         .put("cameraId", cameraId)
+        .put("hiddenUi", hiddenUi)
+        .put("portraitPhotoModel", portraitPhotoModel)
         .put("width", width)
         .put("height", height)
         .put("fps", fps)
@@ -410,6 +416,8 @@ data class Config(
             } ?: mutableMapOf()
             return Config(
                 cameraId = o.optString("cameraId", d.cameraId),
+                hiddenUi = o.optString("hiddenUi", ""),
+                portraitPhotoModel = o.optInt("portraitPhotoModel", 0).coerceIn(0, 1),
                 width = o.optInt("width", d.width),
                 height = o.optInt("height", d.height),
                 fps = o.optInt("fps", d.fps),

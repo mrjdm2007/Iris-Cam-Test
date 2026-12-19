@@ -364,3 +364,12 @@ uses it to refine its matte.
 - Layout schema 9 (reference screenshots); no PREVIEW button in photo mode; thinner Fibonacci grid.
 - Release: `isDebuggable=false`; debug builds get the `.debug` suffix. Build with `gradle :app:assembleRelease`.
 - Not compiled here: build and send any errors.
+
+## v42
+
+- `HdrMasks` is public (fixes the internal/public exposure error).
+- Eye radial blur removed from video; it is now a photo-only option (TOOLS > Eye radial blur (photo)) that blends two blur strengths through smooth radial masks around the eye (`PhotoEyeBlur.kt`, GPU).
+- MODNet is back for photos only (TOOLS > Portrait photo model: Basic / MODNet). Video is Basic only. RVM and Depth Anything stay removed.
+- TOOLS > App UI: tick boxes for every main-screen button (`Config.hiddenUi`).
+- Fibonacci grid is on by default (landscape only, as before).
+- Heat: eye/face scanning runs slowly when no face is in view, HDR fusion uses at most 4 threads and a 1024 px working size.

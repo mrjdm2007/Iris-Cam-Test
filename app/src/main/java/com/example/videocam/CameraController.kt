@@ -147,6 +147,7 @@ class CameraController(
         var completedResults: Int = 0
         /** Cut-out taken from the live preview just before the shutter (null = segment the photo after the shot). */
         var cutout: CutoutCache.Cutout? = null
+        var eye: FloatArray? = null
     }
 
     private class ScenePlan(val expNs: Long, val iso: Int, val frames: Int)
@@ -2806,6 +2807,8 @@ class CameraController(
                 hasValidAutoPortraitConfirmation(),
                 if (bracket != null) HDR_GAIN_RANGE else 1f
             )
+            if (modnetPhoto() && sh.autoPortraitConfirmed && sh.portraitBlurPercent > 0) ModNetMatte.preload() // compile while the shot is taken
+            if (cfg.eyeRadialBlur && cfg.mode == 1 && eyeNx >= 0f && SystemClock.elapsedRealtime() - eyeAtMs < 1_500L) sh.eye = floatArrayOf(eyeNx, eyeNy)
             if (bracket != null && bracket.exp.size == 3) {
                 val base = bracket.exp[1].toDouble() * bracket.iso[1]
                 sh.hdrExposure = FloatArray(3) { ((bracket.exp[it].toDouble() * bracket.iso[it]) / base).toFloat().coerceIn(0.02f, 50f) }
@@ -2909,9 +2912,17 @@ class CameraController(
         sh.autoPortraitConfirmed && sh.detectedFaceCount in 1..2
 
 
+    private fun modnetPhoto() = cfg.portraitPhotoModel == 1 && ModNetMatte.available()
+
+    /** Eye position (fraction of the upright picture) for the photo-only eye radial blur; set by MainActivity's eye tracker. */
+    @Volatile private var eyeNx = -1f
+    @Volatile private var eyeNy = 0f
+    @Volatile private var eyeAtMs = 0L
+    fun noteEye(x: Float, y: Float) { eyeNx = x; eyeNy = y; eyeAtMs = SystemClock.elapsedRealtime() }
+
     /** Portrait blur subject rule: 1-2 faces,. */
     private fun portraitBlurSubject(sh: Shot): Boolean =
-        sh.autoPortraitConfirmed && (sh.detectedFaceCount in 1..2)
+        sh.autoPortraitConfirmed && (sh.detectedFaceCount in 1..2 || (modnetPhoto() && sh.detectedFaceCount == 0))
 
     /** Apply the optional flat profile and/or selected filter; Natural otherwise stays untouched. */
     private val segExec = Executors.newSingleThreadExecutor()
@@ -2919,7 +2930,7 @@ class CameraController(
     private fun finishLook(bmp: Bitmap, sh: Shot): Bitmap {
         // The person cut-out only depends on the picture's shape, not its colours, so it is made on another thread
         // WHILE the look / detail / contrast passes run below (a standby cut-out from the preview skips the model entirely).
-        val needsCutout = sh.backgroundColorShift || sh.bokehEnhancement || autoPortraitSubject(sh)
+        val needsCutout = sh.backgroundColorShift || sh.bokehEnhancement || (autoPortraitSubject(sh) && !modnetPhoto())
         var cut: CutoutCache.Cutout? = sh.cutout?.takeIf { needsCutout && CutoutCache.matches(it, bmp.width, bmp.height) }
         var cutFuture: java.util.concurrent.Future<CutoutCache.Cutout?>? = null
         if (needsCutout && cut == null) {
@@ -2927,6 +2938,12 @@ class CameraController(
             cutFuture = segExec.submit<CutoutCache.Cutout?> {
                 try { CutoutCache.segmentSmall(small) } finally { small.recycle() }
             }
+        }
+        // MODNet photo matte: started now, in parallel with the look / detail passes (model load + inference overlap them)
+        var modnetFuture: java.util.concurrent.Future<FloatArray?>? = null
+        if (modnetPhoto() && portraitBlurSubject(sh) && sh.portraitBlurPercent > 0) {
+            val s512 = Bitmap.createScaledBitmap(bmp, 512, 512, true)
+            modnetFuture = segExec.submit<FloatArray?> { try { ModNetMatte.run(s512) } finally { s512.recycle() } }
         }
         // highlight roll-off before the look: LUT looks do it inside the LUT pass, every other look gets it here
         val rollLevel = ToneFx.roll().coerceIn(0, 2)
@@ -2948,7 +2965,7 @@ class CameraController(
         // Subtle GPU denoise and detail recovery for photos already using an effect pipeline.
         if ((sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 ||
             sh.flat || sh.bw || sh.photoLook != 0 || sh.backgroundColorShift ||
-            sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh)) {
+            sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh) || sh.eye != null) {
             // Portraits: no denoise (it smoothed skin and made the face look soft) and a firmer detail pass instead.
             val portraitShot = sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh)
             val detailed = PhotoGpuProcessor.enhanceDetails(out, if (portraitShot) 0f else 0.08f, if (portraitShot) 0.24f else 0.12f)
@@ -2985,9 +3002,14 @@ class CameraController(
         // Blur follows Smart (distance based) or the Manual amount; 0 = no blur is applied.
         if (portraitBlurSubject(sh) && sh.portraitBlurPercent > 0) {
             val blurPercent = sh.portraitBlurPercent
-            val blurred = runCatching { PhotoPortraitBlur.apply(out, blurPercent, sh.detectedFaceCount, cut, cfg.bgToneLevel) }.getOrNull()
+            val mm = runCatching { modnetFuture?.get(60, TimeUnit.SECONDS) }.getOrNull()
+            val blurred = runCatching { PhotoPortraitBlur.apply(out, blurPercent, sh.detectedFaceCount, cut, cfg.portraitPhotoModel, mm, cfg.bgToneLevel) }.getOrNull()
             if (blurred != null) { out.recycle(); out = blurred }
             else handler.post { ui.onMessage("Portrait Photo Mode could not detect a clear subject; saved without blur.") }
+        }
+        sh.eye?.let { e -> // photo-only eye radial blur (gentle, centred on the eye)
+            val eb = runCatching { PhotoEyeBlur.apply(out, e[0], e[1]) }.getOrNull()
+            if (eb != null) { out.recycle(); out = eb }
         }
         if (sh.backgroundColorShift) {
             val shifted = runCatching {
