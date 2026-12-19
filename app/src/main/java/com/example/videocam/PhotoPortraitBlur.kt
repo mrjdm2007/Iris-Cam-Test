@@ -39,7 +39,7 @@ object PhotoPortraitBlur {
     }
 
     fun apply(source: Bitmap, percent: Int, detectedFaceCount: Int = 0, preIn: CutoutCache.Cutout? = null, engine: Int = 0, modnetMask: FloatArray? = null, toneLevel: Int = 0): Bitmap? {
-        val modnet = engine == 1 && ModNetMatte.available()
+        val modnet = (engine == 1 && ModNetMatte.available()) || (engine == 2 && OnnxMatte.available())
         val pre = if (modnet) null else preIn // MODNet makes its own matte
         val manual = percent.coerceIn(0, 200) != 40
         if (source.width < 2 || source.height < 2) return source.copy(Bitmap.Config.ARGB_8888, true)
@@ -56,7 +56,7 @@ object PhotoPortraitBlur {
             var mw = sw; var mh = sh
             if (pre != null) {
                 mask = pre.mask.copyOf()
-            } else if (modnet && ((modnetMask != null).also { if (it) mask = modnetMask!! } || ModNetMatte.run(small)?.also { mask = it } != null)) {
+            } else if (modnet && ((modnetMask != null).also { if (it) mask = modnetMask!! } || (if (engine == 2) OnnxMatte.run(small) else ModNetMatte.run(small))?.also { mask = it } != null)) {
                 fromModnet = true // soft alpha from MODNet (model already released)
             } else {
                 val result = Tasks.await(segmenter.process(InputImage.fromBitmap(small, 0)), 60, TimeUnit.SECONDS)

@@ -71,7 +71,7 @@ data class Config(
     var peak: Int = 0,               // focus peaking: 0 = off, 1 = low, 2 = medium, 3 = high
     var timer: Int = 0,              // self-timer seconds (0, 3, 5, 10)
     var mode: Int = 0,               // 0 = video, 1 = photo
-    var photoFormat: Int = 0,        // 0 = phone JPEG, 1 = RAW develop, 2 = Ultra HDR 4-frame bracket, 3 = native Ultra HDR JPEG_R, 4 = Mertens exposure fusion (4-frame bracket)
+    var photoFormat: Int = 0,        // 0 = phone JPEG, 1 = RAW develop, 2 = Ultra HDR 4-frame bracket, 3 = native Ultra HDR JPEG_R
     var saveDng: Boolean = false,
     var photoQuality: Int = 95,
     var photoW: Int = 0,             // 0 = default ~8 MP capture
@@ -135,9 +135,14 @@ data class Config(
     var autoLut: Boolean = true,         // video: LUT strength follows the scene (outdoors 25%, indoors 35%)
     var evExtra: Float = 0f,             // exposure compensation (stops) beyond the camera's own EV range, applied digitally
     var portraitSmart: Boolean = true,   // portrait blur: true = Smart blur (distance based algorithm), false = Manual (fixed amount)
-    var portraitPhotoModel: Int = 0,     // portrait photo model: 0 = Basic (ML Kit), 1 = MODNet (LiteRT GPU)
+    var portraitVideoModel: Int = 0,     // portrait video model: 0 = Basic (ML Kit), 1 = RVM MobileNetV3 (LiteRT GPU)
+    var portraitPhotoModel: Int = 0,     // portrait photo model: 0 = Basic (ML Kit), 1 = MODNet (LiteRT GPU), 2 = ONNX Runtime (RVM)
+    var eyeRadialBlur: Boolean = false,  // subtle radial blur centred on the detected eye (video / preview)
+    var portraitVideoFps: Int = 12,      // MODNet / ONNX video portrait pace, 5..24 fps
     var bgToneLevel: Int = 0,            // subtle background tone-down for portrait blur: 0 off, 1 subtle, 2 medium, 3 strong
     var highlightRollOff: Int = 0,       // pre-LUT highlight shoulder: 0 off, 1 Reinhard knee, 2 filmic
+    var vintageCA: Int = 0,              // chromatic edge falloff for vintage looks: 0 off, 1 subtle, 2 medium
+    var skinLock: Int = 0,               // skin-tone hue lock: 0 off, 1..3 = 20/30/40%
     var purkinje: Int = 0,               // Purkinje shift (mesopic low-light colour shift): 0 off, 1..3
     var depthPhoto: Boolean = false,     // photo mode: Depth Anything V2 depth map after each photo (refocus later)
     var ver: Int = 24
@@ -231,9 +236,14 @@ data class Config(
         smartFocus = o.smartFocus
         smartFocusSec = o.smartFocusSec
         portraitSmart = o.portraitSmart
+        portraitVideoModel = o.portraitVideoModel
         portraitPhotoModel = o.portraitPhotoModel
+        eyeRadialBlur = o.eyeRadialBlur
+        portraitVideoFps = o.portraitVideoFps
         bgToneLevel = o.bgToneLevel
         highlightRollOff = o.highlightRollOff
+        vintageCA = o.vintageCA
+        skinLock = o.skinLock
         purkinje = o.purkinje
         depthPhoto = o.depthPhoto
         evExtra = o.evExtra
@@ -333,9 +343,14 @@ data class Config(
         .put("smartFocus", smartFocus)
         .put("smartFocusSec", smartFocusSec)
         .put("portraitSmart", portraitSmart)
+        .put("portraitVideoModel", portraitVideoModel)
         .put("portraitPhotoModel", portraitPhotoModel)
+        .put("eyeRadialBlur", eyeRadialBlur)
+        .put("portraitVideoFps", portraitVideoFps)
         .put("bgToneLevel", bgToneLevel)
         .put("highlightRollOff", highlightRollOff)
+        .put("vintageCA", vintageCA)
+        .put("skinLock", skinLock)
         .put("purkinje", purkinje)
         .put("depthPhoto", depthPhoto)
         .put("evExtra", evExtra.toDouble())
@@ -498,9 +513,14 @@ data class Config(
                 smartFocus = o.optInt("smartFocus", 0),
                 smartFocusSec = o.optInt("smartFocusSec", 2),
                 portraitSmart = o.optBoolean("portraitSmart", d.portraitSmart),
-                portraitPhotoModel = o.optInt("portraitPhotoModel", 0).coerceIn(0, 1),
+                portraitVideoModel = o.optInt("portraitVideoModel", 0).coerceIn(0, 2),
+                portraitPhotoModel = o.optInt("portraitPhotoModel", 0).coerceIn(0, 2),
+                eyeRadialBlur = o.optBoolean("eyeRadialBlur", false),
+                portraitVideoFps = o.optInt("portraitVideoFps", 12).coerceIn(5, 24),
                 bgToneLevel = o.optInt("bgToneLevel", 0).coerceIn(0, 3),
                 highlightRollOff = o.optInt("highlightRollOff", 0).coerceIn(0, 2),
+                vintageCA = o.optInt("vintageCA", 0).coerceIn(0, 2),
+                skinLock = o.optInt("skinLock", 0).coerceIn(0, 3),
                 purkinje = o.optInt("purkinje", 0).coerceIn(0, 3),
                 depthPhoto = o.optBoolean("depthPhoto", false),
                 evExtra = o.optDouble("evExtra", 0.0).toFloat().coerceIn(-5f, 5f),

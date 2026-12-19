@@ -2,307 +2,206 @@ package com.example.videocam
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.BitmapRegionDecoder
-import android.graphics.Rect
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.sqrt
 
 /**
- * Mertens exposure fusion (Mertens, Kautz, Van Reeth 2007) for bracketed photos.
- *
- * Every frame gets a per-pixel weight = contrast x saturation x well-exposedness. The weights are normalised and the
- * frames are blended in the Laplacian-pyramid domain with Gaussian-pyramid weights, so each spatial frequency band is
- * mixed over its own scale. That is what keeps the result free of halos and visible seams: coarse brightness
- * changes are blended over large areas, fine texture over small ones.
- *
- * Memory: the pyramid blend runs on a reduced copy (about 1 MP). The finest pyramid level(s) are then rebuilt at full
- * resolution, band by band, from the same smoothly-upsampled weights, so the saved photo keeps the full detail of
- * the best-exposed frame at every pixel (dark frame in the sky, bright frame in the shadows).
- *
- * Frames are expected upright and in the order dark ... bright. Returns null if the frames are unusable.
+ * HDR mode: blends a dark, a normal and a bright frame of the same scene so both the highlights and the shadows keep detail.
+ * Each pixel is taken mostly from whichever frame exposed it best (exposure fusion), with smooth transitions and a
+ * small hand-shake alignment first. The result is an ordinary JPEG that looks right on every screen.
  */
 object HdrFusion {
-    private const val SIGMA = 0.2f
-    private const val BAND = 128
-
-    private class Img(val w: Int, val h: Int, val c: Array<FloatArray>) {
-        constructor(w: Int, h: Int) : this(w, h, Array(3) { FloatArray(w * h) })
-    }
-
+    /** [jpegs] must be in the order dark, normal, bright. Returns an un-rotated bitmap in sensor orientation. */
     fun merge(jpegs: List<ByteArray>): Bitmap? {
-        val n = jpegs.size
-        if (n < 2) return null
-        return try { fuse(jpegs) } catch (_: OutOfMemoryError) { null } catch (_: Exception) { null }
-    }
+        if (jpegs.size == 2) return mergeTwo(jpegs[0], jpegs[1])
+        if (jpegs.size < 3) return null
+        val bo = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(jpegs[1], 0, jpegs[1].size, bo)
+        val fw = bo.outWidth
+        val fh = bo.outHeight
+        if (fw <= 0 || fh <= 0) return null
+        var sample = 1
+        while (max(fw, fh) / sample > 640) sample *= 2
 
-    private fun fuse(jpegs: List<ByteArray>): Bitmap? {
-        val n = jpegs.size
-        val dec = Array(n) { BitmapRegionDecoder.newInstance(jpegs[it], 0, jpegs[it].size, false) ?: return null }
-        try {
-            val fw = dec[0].width
-            val fh = dec[0].height
-            if (fw < 64 || fh < 64 || dec.any { it.width != fw || it.height != fh }) return null
-
-            // ---- 1. hand-shake alignment on small copies (reference = the second frame, the metered exposure) ----
-            val ref = min(1, n - 1)
-            var sample = 1
-            while (max(fw, fh) / sample > 640) sample *= 2
-            val lums = ArrayList<IntArray>()
-            var sw = 0; var sh = 0
-            for (j in jpegs) {
-                val o = BitmapFactory.Options().apply { inSampleSize = sample }
-                val b = BitmapFactory.decodeByteArray(j, 0, j.size, o) ?: return null
-                sw = b.width; sh = b.height
-                val px = IntArray(sw * sh); b.getPixels(px, 0, sw, 0, 0, sw, sh); b.recycle()
-                lums.add(IntArray(px.size) { i -> val p = px[i]; (77 * ((p shr 16) and 255) + 150 * ((p shr 8) and 255) + 29 * (p and 255)) shr 8 })
+        // ---- small copies: alignment and blend weights ----
+        val smalls = ArrayList<Bitmap>()
+        for (j in jpegs.take(3)) {
+            val o = BitmapFactory.Options()
+            o.inSampleSize = sample
+            val b = BitmapFactory.decodeByteArray(j, 0, j.size, o) ?: return null
+            smalls.add(b)
+        }
+        val sw = smalls[0].width
+        val sh = smalls[0].height
+        if (smalls.any { it.width != sw || it.height != sh }) return null
+        val lum = Array(3) { k ->
+            val px = IntArray(sw * sh)
+            smalls[k].getPixels(px, 0, sw, 0, 0, sw, sh)
+            smalls[k].recycle()
+            IntArray(sw * sh) { i ->
+                val p = px[i]
+                (77 * ((p shr 16) and 0xFF) + 150 * ((p shr 8) and 0xFF) + 29 * (p and 0xFF)) shr 8
             }
-            val gRef = grad(lums[ref], sw, sh)
-            val ox = IntArray(n); val oy = IntArray(n)
-            for (k in 0 until n) if (k != ref) {
-                val s = align(gRef, grad(lums[k], sw, sh), sw, sh)
-                ox[k] = s[0] * (fw / sw.toFloat()).let { Math.round(it) }
-                oy[k] = s[1] * (fh / sh.toFloat()).let { Math.round(it) }
-            }
+        }
+        val grads = Array(3) { grad(lum[it], sw, sh) }
+        val shifts = Array(3) { intArrayOf(0, 0) }
+        shifts[0] = align(grads[1], grads[0], sw, sh)
+        shifts[2] = align(grads[1], grads[2], sw, sh)
 
-            // ---- 2. reduced copies (box average, aligned) ----
-            var f = 1
-            while ((fw / f) * (fh / f) > 1_100_000) f++
-            val lw = (fw + f - 1) / f
-            val lh = (fh + f - 1) / f
-            val low = Array(n) { Img(lw, lh) }
-            val rows = IntArray(fw)
-            val acc = Array(3) { FloatArray(lw) }
-            for (k in 0 until n) {
-                val reader = BandReader(dec[k], fw, fh, oy[k])
-                for (ly in 0 until lh) {
-                    for (a in acc) a.fill(0f)
-                    var cnt = 0
-                    for (sy in ly * f until min(fh, (ly + 1) * f)) {
-                        reader.row(sy, rows)
-                        for (x in 0 until fw) {
-                            val p = rows[(x + ox[k]).coerceIn(0, fw - 1)]
-                            val lx = x / f
-                            acc[0][lx] += ((p shr 16) and 255).toFloat()
-                            acc[1][lx] += ((p shr 8) and 255).toFloat()
-                            acc[2][lx] += (p and 255).toFloat()
-                        }
-                        cnt++
-                    }
-                    for (lx in 0 until lw) {
-                        val wpx = min(f, fw - lx * f) * cnt
-                        for (ch in 0..2) low[k].c[ch][ly * lw + lx] = acc[ch][lx] / (255f * wpx)
-                    }
+        // weights: well-exposed and detailed pixels count more
+        val wt = Array(3) { FloatArray(sw * sh) }
+        for (k in 0..2) {
+            val dx = shifts[k][0]
+            val dy = shifts[k][1]
+            val l = lum[k]
+            for (y in 0 until sh) {
+                val yy = (y + dy).coerceIn(0, sh - 1)
+                for (x in 0 until sw) {
+                    val xx = (x + dx).coerceIn(0, sw - 1)
+                    val v = l[yy * sw + xx] / 255f
+                    val we = exp(-((v - 0.5f) * (v - 0.5f)) / (2f * 0.2f * 0.2f))
+                    val xl = (xx - 1).coerceAtLeast(0)
+                    val xr = (xx + 1).coerceAtMost(sw - 1)
+                    val yu = (yy - 1).coerceAtLeast(0)
+                    val yd = (yy + 1).coerceAtMost(sh - 1)
+                    val lap = abs(4f * l[yy * sw + xx] - l[yy * sw + xl] - l[yy * sw + xr] - l[yu * sw + xx] - l[yd * sw + xx]) / 255f
+                    wt[k][y * sw + x] = we * (0.3f + 3f * lap) + 1e-4f
                 }
-                reader.close()
             }
+            wt[k] = box(box(wt[k], sw, sh, 4), sw, sh, 4)
+        }
+        for (i in 0 until sw * sh) {
+            val s = wt[0][i] + wt[1][i] + wt[2][i]
+            wt[0][i] /= s
+            wt[1][i] /= s
+            wt[2][i] /= s
+        }
 
-            // ---- 3. Mertens weights on the reduced copies ----
-            val wts = Array(n) { weights(low[it]) }
-            normalise(wts)
-
-            // ---- 4. pyramid blend (low res) ----
-            val fusedLow = pyramidBlend(low, wts)
-
-            // ---- 5. full resolution: coarse result from the pyramid, finest band re-blended per pixel ----
-            // smooth the finest weights a little so no pixel-level weight noise reaches the full-res detail band
-            val wSmooth = Array(n) { blur5(blur5(wts[it].c[0], lw, lh), lw, lh) }
-            val out = Bitmap.createBitmap(fw, fh, Bitmap.Config.ARGB_8888)
-            val readers = Array(n) { BandReader(dec[it], fw, fh, oy[it]) }
-            val frame = Array(n) { IntArray(fw) }
-            val wk = FloatArray(n)
-            val outRow = IntArray(fw)
-            val xi = IntArray(fw); val xf = FloatArray(fw)
+        // ---- full-size blend, one row at a time ----
+        val full = ArrayList<Bitmap>()
+        for (j in jpegs.take(3)) {
+            val b = BitmapFactory.decodeByteArray(j, 0, j.size) ?: return null
+            if (b.width != fw || b.height != fh) {
+                b.recycle()
+                return null
+            }
+            full.add(b)
+        }
+        val out = Bitmap.createBitmap(fw, fh, Bitmap.Config.ARGB_8888)
+        val sx = fw.toFloat() / sw
+        val sy = fh.toFloat() / sh
+        val ox = IntArray(3) { (shifts[it][0] * sx).toInt() }
+        val oy = IntArray(3) { (shifts[it][1] * sy).toInt() }
+        val xi = IntArray(fw)
+        val xf = FloatArray(fw)
+        for (x in 0 until fw) {
+            val fx = ((x + 0.5f) / sx - 0.5f).coerceIn(0f, sw - 1.001f)
+            xi[x] = fx.toInt()
+            xf[x] = fx - xi[x]
+        }
+        val rows = Array(3) { IntArray(fw) }
+        val outRow = IntArray(fw)
+        for (y in 0 until fh) {
+            val fy = ((y + 0.5f) / sy - 0.5f).coerceIn(0f, sh - 1.001f)
+            val yi = fy.toInt()
+            val yf = fy - yi
+            for (k in 0..2) {
+                val yy = (y + oy[k]).coerceIn(0, fh - 1)
+                full[k].getPixels(rows[k], 0, fw, 0, yy, fw, 1)
+            }
             for (x in 0 until fw) {
-                val fx = ((x + 0.5f) / f - 0.5f).coerceIn(0f, lw - 1.0001f)
-                xi[x] = fx.toInt(); xf[x] = fx - xi[x]
-            }
-            for (y in 0 until fh) {
-                val fy = ((y + 0.5f) / f - 0.5f).coerceIn(0f, lh - 1.0001f)
-                val yi = fy.toInt(); val yf = fy - yi
-                for (k in 0 until n) readers[k].row(y, frame[k])
-                for (x in 0 until fw) {
-                    val a = yi * lw + xi[x]
-                    val fxx = xf[x]
-                    val w00 = (1f - fxx) * (1f - yf); val w10 = fxx * (1f - yf); val w01 = (1f - fxx) * yf; val w11 = fxx * yf
-                    var r = bil(fusedLow.c[0], a, lw, w00, w10, w01, w11)
-                    var g = bil(fusedLow.c[1], a, lw, w00, w10, w01, w11)
-                    var b = bil(fusedLow.c[2], a, lw, w00, w10, w01, w11)
-                    var wsum = 0f
-                    for (k in 0 until n) { wk[k] = bil(wSmooth[k], a, lw, w00, w10, w01, w11); wsum += wk[k] }
-                    if (wsum < 1e-6f) wsum = 1f
-                    for (k in 0 until n) {
-                        val p = frame[k][(x + ox[k]).coerceIn(0, fw - 1)]
-                        val d = wk[k] / wsum
-                        r += d * (((p shr 16) and 255) / 255f - bil(low[k].c[0], a, lw, w00, w10, w01, w11))
-                        g += d * (((p shr 8) and 255) / 255f - bil(low[k].c[1], a, lw, w00, w10, w01, w11))
-                        b += d * ((p and 255) / 255f - bil(low[k].c[2], a, lw, w00, w10, w01, w11))
-                    }
-                    outRow[x] = finish(r, g, b)
+                val a = yi * sw + xi[x]
+                val f = xf[x]
+                var r = 0f
+                var g = 0f
+                var b = 0f
+                for (k in 0..2) {
+                    val w = wt[k]
+                    val top = w[a] * (1f - f) + w[a + 1] * f
+                    val bot = w[a + sw] * (1f - f) + w[a + sw + 1] * f
+                    val wk = top * (1f - yf) + bot * yf
+                    val xx = (x + ox[k]).coerceIn(0, fw - 1)
+                    val p = rows[k][xx]
+                    r += wk * ((p shr 16) and 0xFF)
+                    g += wk * ((p shr 8) and 0xFF)
+                    b += wk * (p and 0xFF)
                 }
-                out.setPixels(outRow, 0, fw, 0, y, fw, 1)
+                outRow[x] = (0xFF shl 24) or (min(255, (r + 0.5f).toInt()) shl 16) or
+                    (min(255, (g + 0.5f).toInt()) shl 8) or min(255, (b + 0.5f).toInt())
             }
-            readers.forEach { it.close() }
-            return out
-        } finally {
-            dec.forEach { runCatching { it.recycle() } }
+            out.setPixels(outRow, 0, fw, 0, y, fw, 1)
         }
-    }
-
-    /** Gentle finishing: Mertens output is flat by nature, so add a soft S-curve and a touch of colour. Mid-grey stays put. */
-    private fun finish(r0: Float, g0: Float, b0: Float): Int {
-        var r = r0.coerceIn(0f, 1f); var g = g0.coerceIn(0f, 1f); var b = b0.coerceIn(0f, 1f)
-        val l = 0.2126f * r + 0.7152f * g + 0.0722f * b
-        val s = l * l * (3f - 2f * l)
-        val l2 = l * 0.7f + s * 0.3f
-        val k = if (l > 0.002f) l2 / l else 1f
-        r *= k; g *= k; b *= k
-        val l3 = 0.2126f * r + 0.7152f * g + 0.0722f * b
-        r = l3 + (r - l3) * 1.06f; g = l3 + (g - l3) * 1.06f; b = l3 + (b - l3) * 1.06f
-        return (0xFF shl 24) or ((r.coerceIn(0f, 1f) * 255f + 0.5f).toInt() shl 16) or
-            ((g.coerceIn(0f, 1f) * 255f + 0.5f).toInt() shl 8) or (b.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
-    }
-
-    private fun bil(a: FloatArray, i: Int, w: Int, w00: Float, w10: Float, w01: Float, w11: Float): Float =
-        a[i] * w00 + a[i + 1] * w10 + a[i + w] * w01 + a[i + w + 1] * w11
-
-    /** Reads full-resolution rows of one frame through a small band cache, with the vertical alignment shift applied. */
-    private class BandReader(val dec: BitmapRegionDecoder, val w: Int, val h: Int, val dy: Int) {
-        private var top = -1
-        private var bottom = -1
-        private var buf: IntArray? = null
-        fun row(y: Int, out: IntArray) {
-            val yy = (y + dy).coerceIn(0, h - 1)
-            if (buf == null || yy < top || yy >= bottom) {
-                top = (yy / BAND) * BAND
-                bottom = min(h, top + BAND)
-                val bmp = dec.decodeRegion(Rect(0, top, w, bottom), BitmapFactory.Options()) ?: throw IllegalStateException("band decode failed")
-                val b = buf?.takeIf { it.size >= w * (bottom - top) } ?: IntArray(w * BAND)
-                bmp.getPixels(b, 0, w, 0, 0, w, bottom - top)
-                bmp.recycle()
-                buf = b
-            }
-            System.arraycopy(buf!!, (yy - top) * w, out, 0, w)
-        }
-        fun close() { buf = null }
-    }
-
-    /** contrast x saturation x well-exposedness, all exponents 1 as in the paper. */
-    private fun weights(im: Img): Img {
-        val w = im.w; val h = im.h
-        val out = FloatArray(w * h)
-        val gray = FloatArray(w * h) { 0.299f * im.c[0][it] + 0.587f * im.c[1][it] + 0.114f * im.c[2][it] }
-        val inv = 1f / (2f * SIGMA * SIGMA)
-        for (y in 0 until h) {
-            val yu = max(0, y - 1); val yd = min(h - 1, y + 1)
-            for (x in 0 until w) {
-                val i = y * w + x
-                val xl = max(0, x - 1); val xr = min(w - 1, x + 1)
-                val con = abs(4f * gray[i] - gray[y * w + xl] - gray[y * w + xr] - gray[yu * w + x] - gray[yd * w + x])
-                val r = im.c[0][i]; val g = im.c[1][i]; val b = im.c[2][i]
-                val mu = (r + g + b) / 3f
-                val sat = sqrt(((r - mu) * (r - mu) + (g - mu) * (g - mu) + (b - mu) * (b - mu)) / 3f)
-                val we = exp(-(r - .5f) * (r - .5f) * inv) * exp(-(g - .5f) * (g - .5f) * inv) * exp(-(b - .5f) * (b - .5f) * inv)
-                // the small floors let flat areas follow exposure alone instead of amplifying noise
-                out[i] = (con + 0.02f) * (sat + 0.05f) * we + 1e-9f
-            }
-        }
-        return Img(w, h, arrayOf(out, out, out))
-    }
-
-    private fun normalise(w: Array<Img>) {
-        val n = w[0].w * w[0].h
-        for (i in 0 until n) {
-            var s = 0f
-            for (k in w.indices) s += w[k].c[0][i]
-            for (k in w.indices) w[k].c[0][i] /= s
-        }
-    }
-
-    private fun pyramidBlend(imgs: Array<Img>, wts: Array<Img>): Img {
-        val w0 = imgs[0].w; val h0 = imgs[0].h
-        var levels = 1
-        run { var m = min(w0, h0); while (m > 24 && levels < 8) { m = (m + 1) / 2; levels++ } }
-        val acc = ArrayList<Img>()
-        for (k in imgs.indices) {
-            val gi = gaussian(imgs[k], levels)
-            val gw = gaussian1(wts[k].c[0], w0, h0, levels)
-            for (l in 0 until levels) {
-                val g = gi[l]
-                val lap = if (l == levels - 1) g else {
-                    val up = Array(3) { ch -> upsample(gi[l + 1].c[ch], gi[l + 1].w, gi[l + 1].h, g.w, g.h) }
-                    Img(g.w, g.h, Array(3) { ch -> FloatArray(g.w * g.h) { g.c[ch][it] - up[ch][it] } })
-                }
-                if (acc.size <= l) acc.add(Img(g.w, g.h))
-                val a = acc[l]
-                val wl = gw[l]
-                for (ch in 0..2) { val ac = a.c[ch]; val lc = lap.c[ch]; for (i in ac.indices) ac[i] += wl[i] * lc[i] }
-            }
-        }
-        var cur = acc[levels - 1]
-        for (l in levels - 2 downTo 0) {
-            val t = acc[l]
-            val up = Array(3) { ch -> upsample(cur.c[ch], cur.w, cur.h, t.w, t.h) }
-            cur = Img(t.w, t.h, Array(3) { ch -> FloatArray(t.w * t.h) { t.c[ch][it] + up[ch][it] } })
-        }
-        return cur
-    }
-
-    private fun gaussian(im: Img, levels: Int): List<Img> {
-        val out = ArrayList<Img>(); out.add(im)
-        for (l in 1 until levels) {
-            val p = out.last()
-            val dw = (p.w + 1) / 2; val dh = (p.h + 1) / 2
-            out.add(Img(dw, dh, Array(3) { down(p.c[it], p.w, p.h) }))
-        }
+        full.forEach { it.recycle() }
         return out
     }
 
-    private fun gaussian1(a: FloatArray, w: Int, h: Int, levels: Int): List<FloatArray> {
-        val out = ArrayList<FloatArray>(); out.add(a)
-        var cw = w; var ch = h
-        for (l in 1 until levels) { out.add(down(out.last(), cw, ch)); cw = (cw + 1) / 2; ch = (ch + 1) / 2 }
-        return out
-    }
 
-    private val K = floatArrayOf(1f / 16, 4f / 16, 6f / 16, 4f / 16, 1f / 16)
-
-    private fun blur5(a: FloatArray, w: Int, h: Int): FloatArray {
-        val t = FloatArray(w * h); val o = FloatArray(w * h)
-        for (y in 0 until h) for (x in 0 until w) {
-            var s = 0f
-            for (k in -2..2) s += K[k + 2] * a[y * w + (x + k).coerceIn(0, w - 1)]
-            t[y * w + x] = s
+    /** Two-exposure fusion: the first frame protects highlights; the second lifts shadows. */
+    private fun mergeTwo(darkJpeg: ByteArray, brightJpeg: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(darkJpeg, 0, darkJpeg.size, bounds)
+        val fw = bounds.outWidth
+        val fh = bounds.outHeight
+        if (fw <= 0 || fh <= 0) return null
+        var sample = 1
+        while (max(fw, fh) / sample > 480) sample *= 2
+        val opt = BitmapFactory.Options().apply { inSampleSize = sample }
+        val dSmall = BitmapFactory.decodeByteArray(darkJpeg, 0, darkJpeg.size, opt) ?: return null
+        val bSmall = BitmapFactory.decodeByteArray(brightJpeg, 0, brightJpeg.size, opt) ?: run { dSmall.recycle(); return null }
+        if (dSmall.width != bSmall.width || dSmall.height != bSmall.height) {
+            dSmall.recycle(); bSmall.recycle(); return null
         }
-        for (y in 0 until h) for (x in 0 until w) {
-            var s = 0f
-            for (k in -2..2) s += K[k + 2] * t[(y + k).coerceIn(0, h - 1) * w + x]
-            o[y * w + x] = s
+        val sw = dSmall.width
+        val sh = dSmall.height
+        val dp = IntArray(sw * sh)
+        val bp = IntArray(sw * sh)
+        dSmall.getPixels(dp, 0, sw, 0, 0, sw, sh)
+        bSmall.getPixels(bp, 0, sw, 0, 0, sw, sh)
+        dSmall.recycle(); bSmall.recycle()
+        fun luma(p: Int): Int = (77 * ((p shr 16) and 255) + 150 * ((p shr 8) and 255) + 29 * (p and 255)) shr 8
+        val dl = IntArray(dp.size) { luma(dp[it]) }
+        val bl = IntArray(bp.size) { luma(bp[it]) }
+        val shift = align(grad(dl, sw, sh), grad(bl, sw, sh), sw, sh)
+        var ds = 0L; var bs = 0L; var dn = 0; var bn = 0
+        for (i in dl.indices) {
+            if (dl[i] in 12..243) { ds += dl[i]; dn++ }
+            if (bl[i] in 12..243) { bs += bl[i]; bn++ }
         }
-        return o
-    }
-
-    private fun down(a: FloatArray, w: Int, h: Int): FloatArray {
-        val b = blur5(a, w, h)
-        val dw = (w + 1) / 2; val dh = (h + 1) / 2
-        val o = FloatArray(dw * dh)
-        for (y in 0 until dh) for (x in 0 until dw) o[y * dw + x] = b[min(h - 1, y * 2) * w + min(w - 1, x * 2)]
-        return o
-    }
-
-    private fun upsample(a: FloatArray, w: Int, h: Int, tw: Int, th: Int): FloatArray {
-        val o = FloatArray(tw * th)
-        val sx = w.toFloat() / tw; val sy = h.toFloat() / th
-        for (y in 0 until th) {
-            val fy = ((y + 0.5f) * sy - 0.5f).coerceIn(0f, h - 1f); val y0 = fy.toInt(); val y1 = min(h - 1, y0 + 1); val wy = fy - y0
-            for (x in 0 until tw) {
-                val fx = ((x + 0.5f) * sx - 0.5f).coerceIn(0f, w - 1f); val x0 = fx.toInt(); val x1 = min(w - 1, x0 + 1); val wx = fx - x0
-                o[y * tw + x] = (a[y0 * w + x0] * (1 - wx) + a[y0 * w + x1] * wx) * (1 - wy) + (a[y1 * w + x0] * (1 - wx) + a[y1 * w + x1] * wx) * wy
+        // Normalize the brighter exposure into the darker frame's luminance domain.
+        val ratio = if (bn > 0 && dn > 0) (ds.toDouble() / dn / (bs.toDouble() / bn)).toFloat().coerceIn(0.12f, 1f) else 0.5f
+        val dark = BitmapFactory.decodeByteArray(darkJpeg, 0, darkJpeg.size) ?: return null
+        val bright = BitmapFactory.decodeByteArray(brightJpeg, 0, brightJpeg.size) ?: run { dark.recycle(); return null }
+        if (dark.width != fw || dark.height != fh || bright.width != fw || bright.height != fh) {
+            dark.recycle(); bright.recycle(); return null
+        }
+        val out = Bitmap.createBitmap(fw, fh, Bitmap.Config.ARGB_8888)
+        val drow = IntArray(fw); val brow = IntArray(fw); val row = IntArray(fw)
+        val dx = (shift[0] * fw.toFloat() / sw).toInt()
+        val dy = (shift[1] * fh.toFloat() / sh).toInt()
+        for (y in 0 until fh) {
+            dark.getPixels(drow, 0, fw, 0, y, fw, 1)
+            bright.getPixels(brow, 0, fw, 0, (y + dy).coerceIn(0, fh - 1), fw, 1)
+            for (x in 0 until fw) {
+                val pd = drow[x]
+                val pb = brow[(x + dx).coerceIn(0, fw - 1)]
+                val ld = luma(pd).toFloat()
+                // Smoothly favour the bright frame in deep shadows and the dark frame near highlights.
+                val t = ((145f - ld) / 100f).coerceIn(0f, 1f)
+                val wBright = t * t * (3f - 2f * t)
+                val r1 = (((pb shr 16) and 255) * ratio).coerceIn(0f, 255f)
+                val g1 = (((pb shr 8) and 255) * ratio).coerceIn(0f, 255f)
+                val b1 = ((pb and 255) * ratio).coerceIn(0f, 255f)
+                val r = (((pd shr 16) and 255) * (1f - wBright) + r1 * wBright).toInt().coerceIn(0, 255)
+                val g = (((pd shr 8) and 255) * (1f - wBright) + g1 * wBright).toInt().coerceIn(0, 255)
+                val b = ((pd and 255) * (1f - wBright) + b1 * wBright).toInt().coerceIn(0, 255)
+                row[x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
             }
+            out.setPixels(row, 0, fw, 0, y, fw, 1)
         }
-        return o
+        dark.recycle(); bright.recycle()
+        return out
     }
 
     internal fun grad(y: IntArray, w: Int, h: Int): IntArray {
@@ -314,13 +213,19 @@ object HdrFusion {
         return g
     }
 
-    /** Shift (in small-image pixels) to read [other] at so it lines up with [ref]. Brightness-normalised gradient SAD. */
+    /** Shift (in small-image pixels) to read [other] at so it lines up with [ref]. */
     internal fun align(ref: IntArray, other: IntArray, w: Int, h: Int): IntArray {
-        var sr = 1L; var so = 1L
-        for (i in ref.indices) { sr += ref[i]; so += other[i] }
+        var sr = 1L
+        var so = 1L
+        for (i in ref.indices) {
+            sr += ref[i]
+            so += other[i]
+        }
         val norm = sr.toFloat() / so.toFloat()
         val r = min(8, min(w, h) / 8)
-        var bx = 0; var by = 0; var best = Long.MAX_VALUE
+        var bx = 0
+        var by = 0
+        var best = Long.MAX_VALUE
         for (dy in -r..r) for (dx in -r..r) {
             var sad = 0L
             var y = r
@@ -328,11 +233,35 @@ object HdrFusion {
                 var x = r
                 val row = y * w
                 val rowO = (y + dy) * w + dx
-                while (x < w - r) { sad += abs(ref[row + x] - (other[rowO + x] * norm).toInt()); x += 2 }
+                while (x < w - r) {
+                    sad += abs(ref[row + x] - (other[rowO + x] * norm).toInt())
+                    x += 2
+                }
                 y += 2
             }
-            if (sad < best) { best = sad; bx = dx; by = dy }
+            if (sad < best) {
+                best = sad
+                bx = dx
+                by = dy
+            }
         }
         return intArrayOf(bx, by)
+    }
+
+    private fun box(a: FloatArray, w: Int, h: Int, r: Int): FloatArray {
+        val t = FloatArray(w * h)
+        val o = FloatArray(w * h)
+        val n = (2 * r + 1).toFloat()
+        for (y in 0 until h) for (x in 0 until w) {
+            var s = 0f
+            for (k in -r..r) s += a[y * w + (x + k).coerceIn(0, w - 1)]
+            t[y * w + x] = s / n
+        }
+        for (y in 0 until h) for (x in 0 until w) {
+            var s = 0f
+            for (k in -r..r) s += t[(y + k).coerceIn(0, h - 1) * w + x]
+            o[y * w + x] = s / n
+        }
+        return o
     }
 }

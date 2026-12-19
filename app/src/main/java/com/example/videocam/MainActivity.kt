@@ -132,6 +132,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private var lastEyeMs = 0L
     private var lastEyeErrorMs = -60_000L
     private var eyeFaceStreak = 0
+    private val personConfirm = PersonConfirm()
     private lateinit var tPortrait: TextView
     private lateinit var tLut: TextView
     private lateinit var lockChip: TextView
@@ -332,7 +333,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         AiModels.ctx = applicationContext
+        AiModels.videoFps = { cfg.portraitVideoFps }
         ToneFx.roll = { cfg.highlightRollOff }
+        ToneFx.ca = { cfg.vintageCA }
+        ToneFx.skin = { cfg.skinLock }
         ToneFx.purk = { cfg.purkinje }
         FilmFx.intensity = { (if (cfg.mode == 1) cfg.photoFilterIntensity else cfg.filterIntensity).coerceIn(0, 100) / 100f }
         super.onCreate(savedInstanceState)
@@ -837,8 +841,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             } else "OFF · long-press PORTRAIT for Smart / Manual blur"
             add("PORTRAIT PHOTO MODE", portraitDetail) { showPortraitPhotoModeDialog() }
             add("CAPTURE FORMAT", when {
-                cam.effMode() == 2 -> "Ultra HDR · 4-frame bracket"
-                cam.effMode() == 4 -> "HDR fusion · Mertens 4-frame"
+                cam.effMode() == 2 -> "HDR · 4-frame Mertens fusion"
                 cfg.photoFormat == 3 && cam.ultraHdrAvailable -> "Native Ultra HDR JPEG_R"
                 cam.effMode() == 1 -> "RAW develop"
                 else -> "Standard JPEG"
@@ -909,18 +912,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 showBokehEnhancementDialog()
             }, LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(0, 0, 0, dp(8)) })
         }
-        if (cfg.mode == 1) {
-            val toneDetail = if (cfg.bgToneLevel > 0) "ON · " + BgTone.NAMES[cfg.bgToneLevel] else "OFF · Blends hair edges into the blurred background (portrait blur)"
-            box.addView(panelAction("SUBTLE BACKGROUND DESATURATION", toneDetail) {
-                choose("Subtle background desaturation", BgTone.NAMES.mapIndexed { i, n -> (if (cfg.bgToneLevel == i) "✓ " else "") + n }) {
-                    cfg.bgToneLevel = it
-                    cfgDirty = true
-                    store.save("last", cfg)
-                    dlgRef[0]?.dismiss()
-                    showLooksDialog()
-                }
-            }, LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(0, 0, 0, dp(8)) })
-        }
+        val toneDetail = if (cfg.bgToneLevel > 0) "ON · " + BgTone.NAMES[cfg.bgToneLevel] else "OFF · Blends hair edges into the blurred background (portrait blur)"
+        box.addView(panelAction("SUBTLE BACKGROUND DESATURATION", toneDetail) {
+            choose("Subtle background desaturation", BgTone.NAMES.mapIndexed { i, n -> (if (cfg.bgToneLevel == i) "✓ " else "") + n }) {
+                cfg.bgToneLevel = it
+                cfgDirty = true
+                store.save("last", cfg)
+                dlgRef[0]?.dismiss()
+                showLooksDialog()
+            }
+        }, LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(0, 0, 0, dp(8)) })
         box.addView(panelAction("Import .cube LUT…", "Use any free 3D LUT on photos and video") { pickCube() },
             LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(0, 0, 0, dp(8)) })
         box.addView(currentLut)
@@ -2471,6 +2472,31 @@ class MainActivity : Activity(), CameraController.Callbacks {
         MaterialAlertDialogBuilder(this).setTitle("Performance").setView(box).setPositiveButton("Done", null).show()
     }
 
+    /** TOOLS > Portrait video fps: how often the MODNet / ONNX matte is refreshed (5-24). */
+    private fun showPortraitFpsDialog() {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(4)) }
+        val label = TextView(this).apply { setTextColor(0xFFF3F0E8.toInt()); textSize = 14f }
+        val bar = SeekBar(this).apply { max = 19; progress = (cfg.portraitVideoFps - 5).coerceIn(0, 19) }
+        fun refresh() { label.text = "${bar.progress + 5} fps" }
+        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
+                cfg.portraitVideoFps = value + 5
+                cfgDirty = true
+                store.save("last", cfg)
+                refresh()
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+        val note = TextView(this).apply {
+            setTextColor(0xFFB8B4AA.toInt()); textSize = 12f; setPadding(0, dp(8), 0, 0)
+            text = "How often the MODNet / ONNX portrait mask is refreshed while the subject moves (about 60% of this when steady). It never runs faster than the phone can compute it. The Basic model is unchanged."
+        }
+        box.addView(label); box.addView(bar, LinearLayout.LayoutParams(MATCH, WRAP)); box.addView(note)
+        refresh()
+        MaterialAlertDialogBuilder(this).setTitle("Portrait video fps").setView(box).setPositiveButton("Done", null).show()
+    }
+
     private fun toggleLocation() {
         val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
         val turnOn = !locationOn()
@@ -3099,6 +3125,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private val photoOnly = listOf("Fast moving objects", "Double exposure", "Portrait photo model", "Depth photo", "Refocus last photo")
     private val videoOnly = listOf(
+        "Eye radial blur",
         "Video saturation", "Portrait video", "Stabilization", "Super steady", "Sensor output settings", "Match Cut Guide",
         "Dolly zoom", "Gentle exposure", "Focus pull time", "Auto LUT strength", "Preview quality", "2x method", "Autofocus:"
     )
@@ -3421,7 +3448,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val mp = if (sz != null) "%.1fMP".format(sz.width * sz.height / 1e6) else "--"
         val m = when {
             cam.effMode() == 2 -> "ULTRA HDR"
-            cam.effMode() == 4 -> "HDR FUSION"
             cfg.photoFormat == 3 && cam.ultraHdrAvailable && cfg.filterId == 0 && !cfg.flat && !cfg.upscale -> "ULTRA HDR"
             cfg.scene == 1 -> "NIGHT"
             cfg.scene == 2 -> "ASTRO"
@@ -3441,8 +3467,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val sz = runCatching { cam.captureSize() }.getOrNull()
         val mp = if (sz != null) "%.1f MP".format(sz.width * sz.height / 1e6) else "?"
         val mode = when (cam.effMode()) {
-            2 -> "Ultra HDR (4-frame bracket)"
-            4 -> "HDR fusion (Mertens 4-frame)"
+            2 -> "HDR (4-frame Mertens fusion + Ultra HDR)"
             1 -> "RAW develop"
             else -> if (cfg.photoFormat == 3 && cam.ultraHdrAvailable && cfg.filterId == 0 && !cfg.flat) {
                 "Ultra HDR (native JPEG_R)"
@@ -3513,16 +3538,33 @@ class MainActivity : Activity(), CameraController.Callbacks {
             store.save("last", cfg)
             toast(if (cfg.superSteadyInvert) "Super steady correction inverted" else "Super steady correction normal")
         },
-        "Portrait photo model: ${if (cfg.portraitPhotoModel == 1) "MODNet" else "Basic"}" to {
-            choose("Portrait photo model", listOf("Basic (current)", "MODNet · soft alpha matte (LiteRT)")) {
+        "Portrait video model: ${when (cfg.portraitVideoModel) { 1 -> "MODNet"; 2 -> "ONNX RVM"; else -> "Basic" }}" to {
+            choose("Portrait video model", listOf("Basic (current)", "MODNet · soft alpha matte (LiteRT)", "ONNX Runtime · RVM MobileNetV3")) {
                 if (it == 1 && !AiModels.hasModnet()) toast("MODNet model file missing from the app; using Basic")
+                if (it == 2 && !AiModels.hasOnnx()) toast("ONNX model file missing from the app; using Basic")
+                cfg.portraitVideoModel = it
+                cfgDirty = true
+                store.save("last", cfg)
+            }
+        },
+        "Portrait photo model: ${when (cfg.portraitPhotoModel) { 1 -> "MODNet"; 2 -> "ONNX RVM"; else -> "Basic" }}" to {
+            choose("Portrait photo model", listOf("Basic (current)", "MODNet · soft alpha matte (LiteRT)", "ONNX Runtime · RVM MobileNetV3")) {
+                if (it == 1 && !AiModels.hasModnet()) toast("MODNet model file missing from the app; using Basic")
+                if (it == 2 && !AiModels.hasOnnx()) toast("ONNX model file missing from the app; using Basic")
                 cfg.portraitPhotoModel = it
                 cfgDirty = true
                 store.save("last", cfg)
             }
         },
+        "Portrait video fps: ${cfg.portraitVideoFps}" to { showPortraitFpsDialog() },
         "Highlight roll-off: ${ToneFx.ROLL_NAMES[cfg.highlightRollOff.coerceIn(0, 2)]}" to {
             choose("Highlight roll-off (before the LUT)", ToneFx.ROLL_NAMES) { cfg.highlightRollOff = it; cfgDirty = true; store.save("last", cfg); streamChanged() }
+        },
+        "Chromatic edge falloff: ${ToneFx.CA_NAMES[cfg.vintageCA.coerceIn(0, 2)]}" to {
+            choose("Chromatic edge falloff (vintage looks)", ToneFx.CA_NAMES) { cfg.vintageCA = it; cfgDirty = true; store.save("last", cfg) }
+        },
+        "Skin-tone protection: ${ToneFx.SKIN_NAMES[cfg.skinLock.coerceIn(0, 3)]}" to {
+            choose("Skin-tone protection (hue lock)", ToneFx.SKIN_NAMES) { cfg.skinLock = it; cfgDirty = true; store.save("last", cfg); streamChanged() }
         },
         "Purkinje shift: ${ToneFx.PURK_NAMES[cfg.purkinje.coerceIn(0, 3)]}" to {
             choose("Purkinje shift (low-light colour)", ToneFx.PURK_NAMES) { cfg.purkinje = it; cfgDirty = true; store.save("last", cfg); streamChanged() }
@@ -3540,6 +3582,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
             else {
                 val u = queryPhotos(40).firstOrNull { DepthAnything.has(this, it.first) }?.first
                 if (u == null) toast("No photo with a depth map yet. Turn on Depth photo and take a photo.") else DepthRefocus.show(this, u)
+            }
+        },
+        "Eye radial blur: ${if (cfg.eyeRadialBlur) "On" else "Off"}" to {
+            choose("Eye radial blur (subtle, centred on the eye)", listOf("Off", "On")) {
+                cfg.eyeRadialBlur = it == 1
+                cfgDirty = true
+                store.save("last", cfg)
             }
         },
         "Performance: ${if (Perf.cores == 0) "Auto" else "${Perf.cores} of ${Perf.total()} cores"}…" to { showPerformanceDialog() },
@@ -4041,13 +4090,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val modes = buildList {
             add("Phone JPEG (+ lens colour trim)" to 0)
             add("RAW develop — true colour (lenses with RAW)" to 1)
-            add("Ultra HDR — 4-frame bracket (needs manual exposure on the lens)" to 2)
-            add("HDR fusion — Mertens 4-frame blend, natural look (needs manual exposure on the lens)" to 4)
+            add("HDR — 4-frame Mertens fusion + Ultra HDR (needs manual exposure on the lens)" to 2)
             if (cam.ultraHdrAvailable) add("Ultra HDR — native JPEG_R with HDR gain map" to 3)
         }
         choose("Capture mode", modes.map { it.first }) {
             cfg.photoFormat = modes[it].second
-            if (cfg.photoFormat == 2 || cfg.photoFormat == 3 || cfg.photoFormat == 4) cfg.scene = 0
+            if (cfg.photoFormat == 2 || cfg.photoFormat == 3) cfg.scene = 0
             cfg.photoW = 0
             cfg.photoH = 0
             streamChanged()
@@ -4866,9 +4914,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 eyeFaceStreak++
                 val faceBox = (det.faceW * 0.8f).coerceIn(0.08f, 0.35f)
                 if (det.hasEye && eyeLensOk && det.faceCount == 1 && eyeFaceStreak >= 3) {
+                    // person check for the eye radial blur: this same eye-AF detection in 10 consecutive frames, barely moving
+                    val person = personConfirm.push(det.faceCx, det.faceCy, det.faceW)
                     // Face AF first (a big, steady target); once the eye has settled, a small box on the eye.
                     val (ex, ey) = eyeFilter.update(det.eyeX, det.eyeY, t)
                     eyeView.show(ex, ey)
+                    cam.setEyeRadial(if (cfg.eyeRadialBlur && person) ex else -1f, 1f - ey)
                     eyeStable = if (eyeFilter.speed() < 0.12f) eyeStable + 1 else 0
                     if (eyeStable >= 2) cam.setEyeFocus(ex, ey, maxOf(0.04f, det.faceW * 0.45f))
                     else cam.setEyeFocus(det.faceCx, det.faceCy, faceBox)
@@ -4877,11 +4928,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     eyeView.hide()
                     eyeFilter.reset()
                     eyeStable = 0
+                    personConfirm.reset()
                     cam.setEyeFocus(det.faceCx, det.faceCy, faceBox)
                 }
             } else {
                 // no face: Eye AF off at once, and it needs 3 new frames with a face before it comes back
                 eyeFaceStreak = 0
+                personConfirm.reset()
                 eyeView.hide()
                 eyeFilter.reset()
                 eyeStable = 0
