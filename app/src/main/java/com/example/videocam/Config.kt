@@ -73,7 +73,7 @@ data class Config(
     var peak: Int = 0,               // focus peaking: 0 = off, 1 = low, 2 = medium, 3 = high
     var timer: Int = 0,              // self-timer seconds (0, 3, 5, 10)
     var mode: Int = 0,               // 0 = video, 1 = photo
-    var photoFormat: Int = 0,        // 0 = phone JPEG, 1 = RAW develop, 2 = Ultra HDR 3-frame bracket, 3 = native Ultra HDR JPEG_R
+    var photoFormat: Int = 0,        // 0 = phone JPEG, 1 = RAW develop, 2 = Ultra HDR 4-frame bracket, 3 = native Ultra HDR JPEG_R
     var saveDng: Boolean = false,
     var photoQuality: Int = 95,
     var photoW: Int = 0,             // 0 = default ~8 MP capture
@@ -92,7 +92,7 @@ data class Config(
     var backgroundTemperature: Int = 0,        // neutral temperature
     var portrait: Boolean = false,
     var scene: Int = 0,              // photo scene: 0 normal, 1 night, 2 astro, 3 multi-frame HDR fusion
-    var hdrFrames: Int = 3,          // three-frame HDR bracket (-1, 0, +1 EV)
+    var hdrFrames: Int = 4,          // four-frame HDR bracket (-1.5, -0.5, +0.5, +1.5 EV)
     var upscale: Boolean = true,     // default: upscale 8 MP photos to 12.6 MP
     var bw: Boolean = false,         // photo black and white, high contrast
     var blue: Boolean = false,        // cool blue cinematic photo filter
@@ -466,7 +466,7 @@ data class Config(
                 backgroundTemperature = (o.optInt("backgroundTemperature", d.backgroundTemperature).let { if (it == 4) 0 else it }).coerceIn(-100, 100),
                 portrait = o.optBoolean("portrait", d.portrait),
                 scene = o.optInt("scene", d.scene),
-                hdrFrames = 3,
+                hdrFrames = 4,
                 upscale = if (o.optInt("ver", 0) < 1) true else o.optBoolean("upscale", d.upscale),
                 bw = selectedFilter == 1,
                 blue = false,

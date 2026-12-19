@@ -14,9 +14,11 @@ import kotlin.math.roundToInt
  * Input: the camera JPEGs of one bracket, exactly as they came from Camera2 (sensor orientation).
  * Output: the fused, upright SDR picture, plus (optionally) the matching Ultra HDR gain map.
  *
- * The frames are never all held at full size: the pyramid runs on ~1.2 MP copies, and the full-size result is produced
- * strip by strip straight from the JPEGs ([BitmapRegionDecoder]), rotated while it is written. A 50 MP bracket therefore
- * needs a few hundred MB, not several GB.
+ * Main path ([MertensPyrGpu]): the quality weights are measured on ~1024 px copies (contrast / saturation / exposure, ghosts,
+ * normalisation), then the frames and their Laplacian pyramids stay at FULL resolution on the GPU and the weights are
+ * bilinearly up-sampled to every pyramid level. Fallback when the GPU can't do that (no float render targets, too many
+ * pixels, not enough memory): the pyramid runs on the ~1 MP copies and the full-size result is produced strip by strip
+ * straight from the JPEGs ([BitmapRegionDecoder]), rotated while it is written.
  */
 object MertensHdr {
     class Result(val bitmap: Bitmap, val gainMap: Bitmap?, val ghostFraction: Float, val shifts: Array<FloatArray>)
@@ -88,6 +90,11 @@ object MertensHdr {
         }
     }
 
+    private fun decodeFull(bytes: ByteArray): Bitmap? {
+        val o = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+    }
+
     private fun decodeWork(bytes: ByteArray, fw: Int, fh: Int, ww: Int, wh: Int): IntArray? {
         var sample = 1
         while (fw / (sample * 2) >= ww && fh / (sample * 2) >= wh) sample *= 2
@@ -141,9 +148,11 @@ object MertensHdr {
         try {
             val srcArr = Array<MertensSource>(sources.size) { sources[it] }
             // the blend of the full-size frames runs on the GPU; the CPU loop is the fallback if the GPU can't do it
-            val onGpu = MertensGpu.render(srcArr, prep, rot, out)
+            val onPyr = MertensPyrGpu.render({ k -> decodeFull(jpegs[k]) }, fw, fh, prep, rot, out)
+            val onGpu = onPyr || MertensGpu.render(srcArr, prep, rot, out)
             if (!onGpu) Mertens.render(srcArr, prep, RotatingSink(out, fw, fh, rot))
-            android.util.Log.i("IrisCam", "Mertens ${jpegs.size} frames ${fw}x$fh: prepare ${t1 - t0} ms, full-size blend ${android.os.SystemClock.elapsedRealtime() - t1} ms (${if (onGpu) "GPU" else "CPU"}), ${Perf.workers()} worker threads")
+            val how = if (onPyr) "full-resolution GPU pyramid" else if (onGpu) "GPU blend of a working-size pyramid" else "CPU blend of a working-size pyramid"
+            android.util.Log.i("IrisCam", "Mertens ${jpegs.size} frames ${fw}x$fh: prepare ${t1 - t0} ms, full-size stage ${android.os.SystemClock.elapsedRealtime() - t1} ms ($how), ${Perf.workers()} worker threads")
         } catch (t: Throwable) {
             out.recycle()
             throw t

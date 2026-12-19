@@ -142,7 +142,7 @@ class CameraController(
         val jpegs = ArrayList<ByteArray>()
         var started = false
         var detectedFaceCount: Int = 0
-        /** Relative exposure (shutter x ISO, 0 EV frame = 1) of each HDR bracket frame; feeds the Ultra HDR gain map. */
+        /** Relative exposure (shutter x ISO, reference frame = 1) of each HDR bracket frame; feeds the Ultra HDR gain map. */
         var hdrExposure: FloatArray? = null
         var completedResults: Int = 0
         /** Cut-out taken from the live preview just before the shutter (null = segment the photo after the shot). */
@@ -153,9 +153,12 @@ class CameraController(
     private class ScenePlan(val expNs: Long, val iso: Int, val frames: Int)
 
     companion object {
-        private const val HDR_LOW = 0.5   // 2^-1
-        private const val HDR_HIGH = 2.0  // 2^+1
-        /** Largest gain-map boost: the bracket sees 1 EV beyond the reference, so 2x (one stop) is plenty. */
+        /** Four-frame HDR bracket around the metered exposure: -1.5, -0.5, +0.5 and +1.5 EV (as exposure multipliers 2^EV). */
+        private val HDR_EV = doubleArrayOf(-1.5, -0.5, 0.5, 1.5)
+        private val HDR_STEPS = DoubleArray(HDR_EV.size) { Math.pow(2.0, HDR_EV[it]) }
+        /** Index of the reference frame (-0.5 EV): it sets the geometry and mood; the others repair what it clips or buries. */
+        const val HDR_REF = 1
+        /** Largest gain-map boost: the darkest frame is one stop below the reference, so 2x is what it can recover. */
         private const val HDR_GAIN_RANGE = 2f
         const val SPLIT_BYTES = 3_900_000_000L
     }
@@ -2238,7 +2241,7 @@ class CameraController(
     val rawAvail get() = rawSize != null
     val fourFrameHdrAvailable get() = manualSensor && jpegSizes.isNotEmpty()
 
-    /** 0 = phone JPEG, 1 = RAW develop, 2 = Ultra HDR (three-frame bracket), 3 = native Ultra HDR JPEG_R. */
+    /** 0 = phone JPEG, 1 = RAW develop, 2 = Ultra HDR (four-frame bracket), 3 = native Ultra HDR JPEG_R. */
     fun effMode(): Int = when {
         // RAW Monochrome look: always shoot the raw sensor data (the picture is built from it without colour processing)
         cfg.filterId == CineLut.RAW_MONO && rawAvail && cfg.scene == 0 -> 1
@@ -2305,7 +2308,7 @@ class CameraController(
         }
         if (cfg.photoFormat == 2 && effMode() != 2 && warnedLens != cfg.cameraId) {
             warnedLens = cfg.cameraId
-            ui.onMessage("HDR (3 frames) needs manual exposure, which this lens doesn't offer: using phone JPEG")
+            ui.onMessage("HDR (4 frames) needs manual exposure, which this lens doesn't offer: using phone JPEG")
         }
         val st = tv.surfaceTexture ?: run {
             finishConfiguration()
@@ -2602,7 +2605,7 @@ class CameraController(
         return ScenePlan(per, iso, n)
     }
 
-    /** Three-frame HDR bracket: -1 EV, 0 EV and +1 EV. */
+    /** Four-frame HDR bracket: -1.5, -0.5, +0.5 and +1.5 EV. */
     private class HdrPlan(val exp: LongArray, val iso: IntArray)
 
 
@@ -2622,9 +2625,9 @@ class CameraController(
         e0 = e0.coerceIn(er.lower, er.upper)
         s0 = s0.coerceIn(isoRange.lower, isoRange.upper)
 
-        // Three-frame bracket: -1 EV, 0 EV and +1 EV (close enough together to blend without halos or patchy highlights).
+        // Four-frame bracket: -1.5, -0.5, +0.5 and +1.5 EV (one stop between neighbours, so they blend without halos).
         // Keep the dark frame's shutter short; ISO carries the bracket where possible.
-        val steps = doubleArrayOf(HDR_LOW, 1.0, HDR_HIGH)
+        val steps = HDR_STEPS
         val targets = steps.map { e0.toDouble() * s0 * it }
         // Camera ID 0 is the physical Main 1x lens; ID 5 is the all-lenses logical switch.
         val fastMain = cfg.fastMovingObjects
@@ -2640,9 +2643,9 @@ class CameraController(
         }
         val isoCeiling = if (smartIsoActive && !smartIsoHighAllowed) min(500, isoRange.upper).coerceAtLeast(isoRange.lower) else isoRange.upper
         val preferredTimes = steps.map { (e0.toDouble() * it).toLong().coerceIn(er.lower, maxExposure) }
-        val exposures = LongArray(3)
-        val sensitivities = IntArray(3)
-        for (i in 0..2) {
+        val exposures = LongArray(steps.size)
+        val sensitivities = IntArray(steps.size)
+        for (i in steps.indices) {
             val preferred = preferredTimes[i]
             val iso = (targets[i] / preferred).roundToInt().coerceIn(isoRange.lower, isoCeiling)
             val exposure = (targets[i] / iso).toLong().coerceIn(er.lower, maxExposure)
@@ -2759,7 +2762,7 @@ class CameraController(
             val reqs = ArrayList<CaptureRequest>()
             val count = bracket?.exp?.size ?: plan?.frames ?: 1
             for (i in 0 until count) {
-                // The three-frame HDR bracket uses still-capture requests in a fixed exposure order (-1, 0, +1 EV).
+                // The four-frame HDR bracket uses still-capture requests in a fixed exposure order (-1.5, -0.5, +0.5, +1.5 EV).
                 // Ordinary JPEG photos retain the existing ZSL path.
                 val template = if (zeroShutterLagEligible() && bracket == null) {
                     CameraDevice.TEMPLATE_ZERO_SHUTTER_LAG
@@ -2809,9 +2812,9 @@ class CameraController(
             )
             if (modnetPhoto() && sh.autoPortraitConfirmed && sh.portraitBlurPercent > 0) ModNetMatte.preload() // compile while the shot is taken
             if (cfg.eyeRadialBlur && cfg.mode == 1 && eyeNx >= 0f && SystemClock.elapsedRealtime() - eyeAtMs < 1_500L) sh.eye = floatArrayOf(eyeNx, eyeNy)
-            if (bracket != null && bracket.exp.size == 3) {
-                val base = bracket.exp[1].toDouble() * bracket.iso[1]
-                sh.hdrExposure = FloatArray(3) { ((bracket.exp[it].toDouble() * bracket.iso[it]) / base).toFloat().coerceIn(0.02f, 50f) }
+            if (bracket != null && bracket.exp.size > HDR_REF) {
+                val base = bracket.exp[HDR_REF].toDouble() * bracket.iso[HDR_REF]
+                sh.hdrExposure = FloatArray(bracket.exp.size) { ((bracket.exp[it].toDouble() * bracket.iso[it]) / base).toFloat().coerceIn(0.02f, 50f) }
             }
             sh.cutout = pendingCutout?.takeIf { SystemClock.elapsedRealtime() - it.atMs < 2_500L }
             pendingCutout = null
@@ -3059,7 +3062,7 @@ class CameraController(
                 val out = finishLook(rotateBy(bmp, sh.rotDeg), sh)
                 saved = saveBitmap(out, "$base.jpg", sh.quality, sh)
                 out.recycle()
-            } else if (sh.hdr && sh.jpegs.size >= 3) {
+            } else if (sh.hdr && sh.jpegs.size >= 3) { // 4 frames normally; 3 or more still fuse
                 saved = processHdr(sh, base)
             } else if (sh.format == ImageFormat.RAW_SENSOR) {
                 val img = sh.image!!
@@ -3115,13 +3118,13 @@ class CameraController(
     private fun processHdr(sh: Shot, base: String): Uri? {
         if (!needsPixelWork(sh)) {
             fuseAndSave(sh, base)?.let { return it }
-            // fusion failed (e.g. out of memory): the 0 EV frame untouched
-            return saveBytes(uprightJpeg(sh.jpegs[1], sh.rotDeg), "$base.jpg", sh)
+            // fusion failed (e.g. out of memory): the reference frame untouched
+            return saveBytes(uprightJpeg(sh.jpegs[HDR_REF], sh.rotDeg), "$base.jpg", sh)
         }
         val fused = fuseShot(sh)
         fused?.gainMap?.recycle()
         val bmp = fused?.bitmap ?: run {
-            val b = BitmapFactory.decodeByteArray(sh.jpegs[1], 0, sh.jpegs[1].size)
+            val b = BitmapFactory.decodeByteArray(sh.jpegs[HDR_REF], 0, sh.jpegs[HDR_REF].size)
                 ?: throw IllegalStateException("Couldn't decode the HDR base exposure")
             rotateBy(b, sh.rotDeg)
         }
@@ -3132,16 +3135,16 @@ class CameraController(
     }
 
     /**
-     * Mertens exposure fusion of the 3-frame bracket (order -1, 0, +1 EV; the 0 EV frame is the reference).
+     * Mertens exposure fusion of the 4-frame bracket (order -1.5, -0.5, +0.5, +1.5 EV; the -0.5 EV frame is the reference).
      * Returns the fused upright picture and its gain map, or null (after telling the user) if anything goes wrong.
      */
     private fun fuseShot(sh: Shot): MertensHdr.Result? {
         return try {
-            MertensHdr.fuse(sh.jpegs, 1, sh.rotDeg, sh.hdrExposure, sh.hdrFactor,
+            MertensHdr.fuse(sh.jpegs, HDR_REF, sh.rotDeg, sh.hdrExposure, sh.hdrFactor,
                 (sh.cutout ?: CutoutCache.fresh(4_000L))?.let { HdrMasks.Upright(it.mask, it.w, it.h) })
         } catch (t: Throwable) {
             Log.w("IrisCam", "Mertens fusion failed", t)
-            handler.post { ui.onMessage("HDR fusion failed (${t.javaClass.simpleName}); using the normal 0 EV frame") }
+            handler.post { ui.onMessage("HDR fusion failed (${t.javaClass.simpleName}); using the reference frame") }
             null
         }
     }
@@ -3164,7 +3167,7 @@ class CameraController(
                 when {
                     blob == null -> ui.onMessage("HDR fusion saved (no gain map could be added)")
                     UltraHdr.recognised(blob) == false -> ui.onMessage("Saved, but this phone's decoder didn't report an HDR gain map")
-                    else -> ui.onMessage("Fused 3-frame Ultra HDR saved to Pictures/Iris Cam")
+                    else -> ui.onMessage("Fused 4-frame Ultra HDR saved to Pictures/Iris Cam")
                 }
             }
         } catch (t: Throwable) {

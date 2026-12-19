@@ -373,3 +373,24 @@ uses it to refine its matte.
 - TOOLS > App UI: tick boxes for every main-screen button (`Config.hiddenUi`).
 - Fibonacci grid is on by default (landscape only, as before).
 - Heat: eye/face scanning runs slowly when no face is in view, HDR fusion uses at most 4 threads and a 1024 px working size.
+
+## HDR fusion rework (4 frames, full-resolution pyramid)
+
+- **Bracket**: 4 frames at -1.5, -0.5, +0.5 and +1.5 EV (`CameraController.HDR_EV`). The -0.5 EV frame is the reference
+  (`HDR_REF = 1`): it sets geometry and mood, the others repair what it clips or buries.
+- **Full-resolution pyramid** (`MertensPyrGpu.kt`, OpenGL ES 3, RGBA16F): frames and their Gaussian / Laplacian pyramids stay at full
+  resolution. `Mertens.prepare` still measures contrast / saturation / exposure, ghosts and the per-pixel normalisation, but only on a
+  ~1024 px copy; the normalised weight maps are sampled bilinearly (`GL_LINEAR`) at every pyramid level (levels finer than the weight map:
+  plain up-sampling, coarser levels: the weight map's mip chain). Frames are added one at a time into one accumulator pyramid.
+  Falls back to the older working-size pyramid + full-size blend (`MertensGpu` / CPU) when the GPU can't (no float render targets,
+  > 20 MP, out of memory, any GL error).
+- **Colour**: saturation weight exponent 0.6 -> 1.0 (dark, colourful frames no longer lose), chroma restore 0.6 -> 0.75 and its result is
+  applied as a low-frequency correction to the full-resolution fusion. The extra sky saturation (shader boost, saturated-sky weight,
+  extra sky chroma restore) is removed; the sky mask now only keeps the bright frames from washing the sky out.
+- **Denoise**: per frame, the fine Laplacian bands (levels 0-5) are Wiener-shrunk before they are weighted and summed. Strength follows the
+  frame's own measured noise (`MertensPyrGpu.noiseSigma`), more in the shadows, less on faces, chroma harder than luma. The edge-preserving
+  3x3 filter and sharpening of the finish stay.
+- **Menus**: "Eye radial blur (photo)" was hidden in photo mode because the video-only list matched it by name prefix; fixed.
+  TOOLS > App UI uses its own tinted check boxes so the ticks show.
+- Not run on a device here (the shaders were validated with glslangValidator and the Kotlin files type-checked); build with the
+  GitHub Actions workflow and test on the Edge 50 Neo. Logcat tag `IrisCam` prints which path ran ("full-resolution GPU pyramid" or the fallback).

@@ -34,7 +34,7 @@ internal object MertensGpu {
         sb.append("uniform sampler2D uW0;uniform sampler2D uW1;uniform sampler2D uC0;uniform sampler2D uC1;uniform sampler2D uM;\n")
         sb.append("uniform vec2 uWork;uniform vec2 uFull;uniform vec2 uScale;uniform float uTexH;\n")
         sb.append("uniform float uRot;uniform float uY0;uniform float uR;\n")
-        sb.append("uniform vec4 uTone;uniform float uSat;uniform float uDn;uniform float uSharp;uniform float uSkyBoost;\n")
+        sb.append("uniform vec4 uTone;uniform float uSat;uniform float uDn;uniform float uSharp;\n")
         sb.append("varying vec2 vUv;\n")
         for (k in 0 until count) sb.append("float wt$k;\n")
         // one fetch function per frame (alignment shift applied), and S() = the weighted blend at any pixel offset
@@ -60,7 +60,7 @@ internal object MertensGpu {
             sb.append("{float a=dec(texture2D($t,p00).$c);float b=dec(texture2D($t,p10).$c);float c=dec(texture2D($t,p01).$c);float d=dec(texture2D($t,p11).$c);\n")
             sb.append("wt$k=mix(mix(a,b,f),mix(c,d,f),yf);}\n")
         }
-        // face / sky masks (work size, bilinear): R = face / person, G = sky
+        // face mask (work size, bilinear): R = face / person
         sb.append("vec4 mk=texture2D(uM,(vec2(fx,fy)+0.5)/uWork);\n")
         sb.append("const vec3 YW=vec3(0.299,0.587,0.114);\n")
         sb.append("vec3 s0=S(x,y);float l0=dot(s0,YW);\n")
@@ -87,11 +87,11 @@ internal object MertensGpu {
         sb.append("float c1=mix(mix(dec(q0.zw),dec(q1.zw),f),mix(dec(q2.zw),dec(q3.zw),f),yf);\n")
         sb.append("float c2=mix(mix(dec(r0.xy),dec(r1.xy),f),mix(dec(r2.xy),dec(r3.xy),f),yf);\n")
         sb.append("vec3 c=den+(vec3(c0,c1,c2)*512.0-256.0)/255.0;\n")
-        // tone finish (same curve as MertensTone.argb); the sky keeps a little extra colour
+        // tone finish (same curve as MertensTone.argb)
         sb.append("float y0=dot(c,YW);float yc=clamp(y0,0.0,1.0);\n")
         sb.append("float v=clamp((yc-uTone.x)/(uTone.y-uTone.x),0.0,1.0);\n")
         sb.append("float y1=clamp(v-uTone.z*sin(6.2831853*v)/6.2831853,0.0,1.0);\n")
-        sb.append("vec3 d=(c-y0)*uSat*(1.0+uSkyBoost*mk.g);float hi=max(d.r,max(d.g,d.b));float lo=min(d.r,min(d.g,d.b));float s=1.0;\n")
+        sb.append("vec3 d=(c-y0)*uSat;float hi=max(d.r,max(d.g,d.b));float lo=min(d.r,min(d.g,d.b));float s=1.0;\n")
         sb.append("if(y1+hi>1.0&&hi>0.000001)s=min(s,(1.0-y1)/hi);\n")
         sb.append("if(y1+lo<0.0&&lo<-0.000001)s=min(s,y1/(-lo));\n")
         sb.append("d*=s;\n")
@@ -243,7 +243,6 @@ internal object MertensGpu {
             GLES20.glUniform1i(u("uM"), count + 4)
             GLES20.glUniform1f(u("uDn"), prep.denoise)
             GLES20.glUniform1f(u("uSharp"), prep.sharpen)
-            GLES20.glUniform1f(u("uSkyBoost"), prep.skyBoost)
             fun bind(unit: Int, tex: Int) {
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + unit)
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
