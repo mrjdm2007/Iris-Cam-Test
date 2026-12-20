@@ -1877,6 +1877,7 @@ class CameraController(
                 }
             }
             liveFocus = res.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: -1f
+            afStateNow = res.get(CaptureResult.CONTROL_AF_STATE) ?: -1
             liveFaceCount = res.get(CaptureResult.STATISTICS_FACES)?.size ?: 0
             grade.wantClipStats = cfg.highlightMeter || gaOn
             tickPortraitRamp()
@@ -2434,6 +2435,10 @@ class CameraController(
             if (aeLock && aeLockAvail) b.set(CaptureRequest.CONTROL_AE_LOCK, true)
         }
         if (flash && cfg.flashMode == 1) b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_SINGLE)
+        if (!capture && flashPreLight && flashAvail) { // dim focus light of the two-stage flash
+            b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_TORCH)
+            dimTorchKey()?.let { (k, level) -> try { b.set(k, level) } catch (_: Exception) {} }
+        }
         // Keep the preview's ZSL ring buffer active when this camera supports it.
         if (zeroShutterLagEligible()) {
             b.set(CaptureRequest.CONTROL_ENABLE_ZSL, true)
@@ -2583,24 +2588,90 @@ class CameraController(
         busy = true
         ui.onBusy(true)
         handler.postDelayed({ if (!busy) ui.onBusy(false) }, if (lastCooldownMs > 0L) lastCooldownMs else 250L)
-        val useFlash = flashAvail && cfg.flashMode != 0 && cfg.photoExposureMode == 0 && cfg.scene == 0 && effMode() != 2
-        if (useFlash) {
+        val useFlash = flashAvail && cfg.flashMode != 0 && cfg.photoExposureMode == 0 && cfg.scene == 0 && effMode() != 2 &&
+            (cfg.flashMode == 1 || liveIso >= 400 || liveExpNs > 25_000_000L) // AUTO: only when the scene is dark enough to need it
+        if (useFlash) runFlashSequence(allowHighIso) else doCapture(allowHighIso)
+    }
+
+    // ---------- two-stage flash ----------
+    @Volatile private var flashPreLight = false
+    @Volatile private var flashRestoreFocus = false
+    @Volatile var afStateNow = -1
+
+    /** (key, level) for a DIM torch when the phone supports torch strength (Android 15+), else null (full torch is used). */
+    @Suppress("UNCHECKED_CAST")
+    private fun dimTorchKey(): Pair<CaptureRequest.Key<Int>, Int>? = try {
+        val req = chars.availableCaptureRequestKeys.firstOrNull { it.name == "android.flash.strengthLevel" } as? CaptureRequest.Key<Int>
+        val maxKey = chars.keys.firstOrNull { it.name == "android.flash.info.strengthMaximumLevel" } as? CameraCharacteristics.Key<Int>
+        val mx = maxKey?.let { chars.get(it) } ?: 0
+        if (req != null && mx > 1) req to (mx * 0.18f).toInt().coerceAtLeast(1) else null
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * 1. a dim light comes on and autofocus runs in it (AE pre-capture runs at the same time, so the camera's own pre-flash
+     *    happens now and not as an extra blink later);
+     * 2. as soon as focus is found it is locked (the focus control stays where it is) and the light goes off;
+     * 3. one bright flash takes the picture; afterwards the focus lock is released.
+     * It repeats for every flash photo.
+     */
+    private fun runFlashSequence(allowHighIso: Boolean) {
+        val s = session
+        if (s == null) { doCapture(allowHighIso); return }
+        val wasLocked = afLocked
+        val canLock = !manualFocus && !wasLocked && minFocusDiopters > 0f
+        if (dimTorchKey() == null && !flashHintShown) {
+            flashHintShown = true
+            handler.post { ui.onMessage("This phone cannot dim its flash: the focus light is at full power") }
+        }
+        flashPreLight = true
+        updateRepeating()
+        handler.postDelayed({
             try {
                 val b = buildPhotoPreview() ?: throw IllegalStateException("no preview")
-                applyPhotoControls(b, true)
-                if (!manualFocus) {
-                    b.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
-                }
-                b.set(
-                    CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER,
-                    CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_START
-                )
+                applyPhotoControls(b, false)
+                if (!manualFocus && !wasLocked) b.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
+                b.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_START)
                 s.capture(b.build(), null, handler)
             } catch (_: Exception) {
             }
-            handler.postDelayed({ doCapture(allowHighIso) }, 900)
-        } else {
-            doCapture(allowHighIso)
+            val deadline = SystemClock.elapsedRealtime() + 2400L
+            val poll = object : Runnable {
+                override fun run() {
+                    val st = afStateNow
+                    val settled = st == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED || st == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED
+                    if (!settled && !wasLocked && !manualFocus && SystemClock.elapsedRealtime() < deadline) {
+                        handler.postDelayed(this, 70L)
+                        return
+                    }
+                    // 2. hold the focus where the lens is now, light off
+                    if (canLock && liveFocus >= 0f) {
+                        afLockDiopters = liveFocus.coerceIn(0f, minFocusDiopters)
+                        afLocked = true
+                        flashRestoreFocus = true
+                    }
+                    flashPreLight = false
+                    updateRepeating()
+                    ui.onStateChanged()
+                    // 3. a moment for the light to go fully dark, then the bright flash and the picture
+                    handler.postDelayed({ doCapture(allowHighIso) }, 380L)
+                }
+            }
+            handler.postDelayed(poll, 150L)
+        }, 220L)
+    }
+    private var flashHintShown = false
+
+    /** Called when a shot ends: releases the focus lock that the flash sequence set. */
+    private fun releaseFlashFocus() {
+        flashPreLight = false
+        if (flashRestoreFocus) {
+            flashRestoreFocus = false
+            afLocked = false
+            afLockDiopters = -1f
+            updateRepeating()
+            ui.onStateChanged()
         }
     }
 
@@ -2608,6 +2679,7 @@ class CameraController(
 
     private fun finishBusy() {
         busy = false
+        handler.post { releaseFlashFocus() }
         handler.post { ui.onBusy(false) }
     }
 
@@ -2833,7 +2905,7 @@ class CameraController(
             if (modnetPhoto() && sh.autoPortraitConfirmed && sh.portraitBlurPercent > 0) ModNetMatte.preload() // compile while the shot is taken
             sh.denoiseMode = cfg.denoiseMode
             sh.iso = if (bracket != null) bracket.iso[hdrRefIndex(bracket.exp.size)] else if (photoManualExposure()) cfg.iso else liveIso
-            if (cfg.eyeRadialBlur && cfg.mode == 1 && eyeNx >= 0f && SystemClock.elapsedRealtime() - eyeAtMs < 1_500L) sh.eye = floatArrayOf(eyeNx, eyeNy)
+            if (cfg.eyeRadialBlur && cfg.mode == 1 && eyeNx >= 0f && SystemClock.elapsedRealtime() - eyeAtMs < 4_000L) sh.eye = floatArrayOf(eyeNx, eyeNy)
             if (bracket != null && bracket.exp.size >= 2) {
                 val rIdx = hdrRefIndex(bracket.exp.size)
                 val base = bracket.exp[rIdx].toDouble() * bracket.iso[rIdx]
@@ -2858,6 +2930,7 @@ class CameraController(
 
     private val captureCb = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, res: TotalCaptureResult) {
+            handler.post { releaseFlashFocus() } // the flash picture is taken: the focus lock set for it is released
             synchronized(lock) {
                 shot?.let {
                     it.result = res
@@ -3060,6 +3133,7 @@ class CameraController(
         sh.eye?.let { e -> // photo-only eye radial blur (gentle, centred on the eye)
             val eb = runCatching { PhotoEyeBlur.apply(out, e[0], e[1]) }.getOrNull()
             if (eb != null) { out.recycle(); out = eb }
+            else handler.post { ui.onMessage("Eye radial blur could not run on this photo") }
         }
         if (sh.backgroundColorShift) {
             val shifted = runCatching {

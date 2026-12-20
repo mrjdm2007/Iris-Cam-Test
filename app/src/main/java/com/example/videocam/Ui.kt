@@ -169,6 +169,39 @@ object Ui {
             View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
     }
 
+    // ---------- press feedback ----------
+
+    /**
+     * Subtle press animation: the control sinks to 94% while a finger is on it and springs back with a tiny overshoot.
+     * Uses a state-list animator, so it never touches the control's own click / long-press / drag handling.
+     */
+    fun pressFx(v: View, depth: Float = 0.94f) {
+        fun anim(scale: Float, ms: Long, ip: android.view.animation.Interpolator) = android.animation.AnimatorSet().apply {
+            playTogether(
+                android.animation.ObjectAnimator.ofFloat(v, View.SCALE_X, scale),
+                android.animation.ObjectAnimator.ofFloat(v, View.SCALE_Y, scale)
+            )
+            duration = ms
+            interpolator = ip
+        }
+        val sla = android.animation.StateListAnimator()
+        sla.addState(intArrayOf(android.R.attr.state_pressed), anim(depth, 90, android.view.animation.DecelerateInterpolator()))
+        sla.addState(intArrayOf(), anim(1f, 170, android.view.animation.OvershootInterpolator(2.2f)))
+        v.stateListAnimator = sla
+    }
+
+    /** Gives every tappable control under [root] the press animation (sliders, drag frames and scrollers are left alone). */
+    fun applyPressFx(root: View) {
+        if (root !is ViewGroup) return
+        for (i in 0 until root.childCount) {
+            val c = root.getChildAt(i)
+            val skip = c is android.widget.SeekBar || c is ZoomSlider || c is VerticalSlider || c is DragFrame ||
+                c is android.widget.HorizontalScrollView || c is android.widget.ScrollView || c is android.view.TextureView
+            if (!skip && c.isClickable && c.stateListAnimator == null) pressFx(c)
+            if (c is ViewGroup) applyPressFx(c)
+        }
+    }
+
     // ---------- dialogs ----------
 
     /** A pick-one list in the app's style: one rounded row per choice. Replaces the plain system list dialog. */

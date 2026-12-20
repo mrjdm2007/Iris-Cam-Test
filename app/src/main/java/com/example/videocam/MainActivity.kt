@@ -93,7 +93,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
         val AMBER = 0xFFD0BCFF.toInt()
-        val GREY = 0xFF9E9E9E.toInt()
+        val GREY = 0xFF9A94A3.toInt()
         val RED = 0xFFFF5252.toInt()
         val BITRATES = listOf(20, 35, 50, 80, 100, 150, 200)
         val PULL_SECONDS = listOf(1, 2, 3, 5, 8, 12, 20)
@@ -351,7 +351,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         FilmFx.userScale = cfg.filmGrainPct / 100f
         cfg.mode = 1 // the app always opens in photo mode
-        if (cfg.denoiseMode == 2) DenoiseNet.warmUp() // session created once at start-up
         cfg.portrait = true
         cfg.ratio = 0
         cfg.faceAf = false // starts 3 s after opening, to keep launch light
@@ -626,13 +625,19 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun chipBg(active: Boolean) = materialSurface(
-        if (active) 0xFFD0BCFF.toInt() else 0xFF2A2830.toInt(),
+        if (active) 0xFFD0BCFF.toInt() else 0xF21C1A22.toInt(),
         18,
-        if (active) 0xFFD0BCFF.toInt() else 0xFF49454F.toInt(),
+        if (active) 0xFFD0BCFF.toInt() else 0xFF3A3642.toInt(),
         if (active) 0x33FFFFFF else 0x33D0BCFF
     )
 
     private fun setActive(t: TextView, on: Boolean) {
+        val was = t.currentTextColor == 0xFF381E72.toInt()
+        if (was != on && t.isAttachedToWindow && t.alpha > 0f) { // a small pop when a control switches on or off
+            t.animate().scaleX(1.07f).scaleY(1.07f).setDuration(80)
+                .withEndAction { t.animate().scaleX(1f).scaleY(1f).setDuration(150).setInterpolator(android.view.animation.OvershootInterpolator(2f)).start() }
+                .start()
+        }
         t.background = chipBg(on)
         t.setTextColor(if (on) 0xFF381E72.toInt() else 0xFFF3F0E8.toInt())
         t.elevation = dp(if (on) 2 else 0).toFloat()
@@ -663,11 +668,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val l = TextView(this).apply {
             text = label
             setTextColor(GREY)
-            textSize = 9f
+            textSize = 9.5f
+            letterSpacing = 0.1f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             gravity = Gravity.CENTER
         }
         val v = TextView(this).apply {
-            setTextColor(Color.WHITE)
+            setTextColor(Ui.TEXT)
             textSize = 14f
             gravity = Gravity.CENTER
             setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
@@ -677,7 +684,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             gravity = Gravity.CENTER
             setPadding(dp(10), dp(5), dp(10), dp(5))
             setMinimumHeight(dp(48))
-            background = materialSurface(0xFF211F26.toInt(), 14, 0xFF49454F.toInt())
+            background = materialSurface(0xFF1C1A22.toInt(), 14, 0xFF3A3642.toInt())
             elevation = dp(1).toFloat()
             isClickable = true
             isFocusable = true
@@ -706,7 +713,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val s = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = materialSurface(0xE6211F26.toInt(), 20, 0x5549454F)
+            background = materialSurface(0xE61C1A22.toInt(), 20, 0x663A3642)
             elevation = dp(3).toFloat()
             setPadding(dp(8), dp(5), dp(8), dp(5))
         }
@@ -724,7 +731,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         this.text = text
         setTextColor(GREY)
         textSize = 10f
-        letterSpacing = 0.06f
+        letterSpacing = 0.1f
         setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
     }
 
@@ -735,6 +742,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     ): DragFrame {
         val f = DragFrame(this, key)
         f.onSelected = { selectFrameForResize(f) }
+        f.onSized = { scheduleDefaultsRelayout() }
         f.addView(
             child,
             FrameLayout.LayoutParams(if (w == WRAP) WRAP else MATCH, if (h == WRAP) WRAP else MATCH)
@@ -769,11 +777,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
     /** Photo / video pill switch: a dark pill with a round amber thumb that slides under the active mode's icon. */
     private class ModeSwitch(context: Context) : TextView(context) {
         private val d = context.resources.displayMetrics.density
-        private val pill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF222222.toInt() }
-        private val thumb = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE8C26C.toInt() }
-        private val dark = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF3F2E06.toInt() }
-        private val cream = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFEDE3D3.toInt() }
-        private val hole = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE8C26C.toInt(); style = Paint.Style.STROKE }
+        private val pill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF21C1A22.toInt() }
+        private val thumb = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFD0BCFF.toInt() }
+        private val dark = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF381E72.toInt() }
+        private val cream = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE6E0E9.toInt() }
+        private val hole = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFD0BCFF.toInt(); style = Paint.Style.STROKE }
         private var pos = 0f // 0 = photo (thumb left) .. 1 = video (thumb right)
         private var target = 0f
         private var anim: android.animation.ValueAnimator? = null
@@ -877,7 +885,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             textSize = 13f
             setTextColor(0xFFF3F0E8.toInt())
             setPadding(dp(14), dp(11), dp(14), dp(11))
-            background = materialSurface(0xFF29262F.toInt(), 14, 0x5549454F)
+            background = materialSurface(0xFF29262F.toInt(), 14, 0x663A3642)
             isClickable = true
             isFocusable = true
             setOnClickListener { onClick() }
@@ -1528,6 +1536,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun buildUi() {
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        // Camera cut-outs (notch / punch hole): the preview fills the screen, the controls keep clear of the cut-out.
+        root.setOnApplyWindowInsetsListener { _, ins ->
+            var l = 0; var t = 0; var r = 0; var b = 0
+            if (Build.VERSION.SDK_INT >= 28) ins.displayCutout?.let { l = it.safeInsetLeft; t = it.safeInsetTop; r = it.safeInsetRight; b = it.safeInsetBottom }
+            if (l != insL || t != insT || r != insR || b != insB) {
+                insL = l; insT = t; insR = r; insB = b
+                if (::cam.isInitialized && root.width > 0) root.post { applyOrientationLayout(); root.post { reapplyUnsavedDefaults() } }
+            }
+            ins
+        }
         root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, orr, ob ->
             if (r - l != orr - ol || b - t != ob - ot) root.post { relayoutPreview() }
         }
@@ -1597,7 +1615,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setTextColor(0xFFF3F0E8.toInt())
             textSize = 10f
             setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = materialSurface(0xE6211F26.toInt(), 14, 0x66494D55)
+            background = materialSurface(0xE61C1A22.toInt(), 14, 0x66494D55)
             elevation = dp(3).toFloat()
             visibility = View.GONE
         }
@@ -1626,9 +1644,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = GradientDrawable().apply {
-                setColor(0xD91D1B20.toInt())
+                setColor(0xE615131A.toInt())
                 cornerRadii = floatArrayOf(0f, 0f, 0f, 0f, dp(22).toFloat(), dp(22).toFloat(), dp(22).toFloat(), dp(22).toFloat())
-                setStroke(dp(1), 0x5549454F)
+                setStroke(dp(1), 0x663A3642)
             }
             elevation = dp(4).toFloat()
             setPadding(dp(12), dp(6), dp(12), dp(10))
@@ -1860,7 +1878,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         exposureSummary = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = materialSurface(0xE6211F26.toInt(), 18, 0x5549454F)
+            background = materialSurface(0xE61C1A22.toInt(), 18, 0x663A3642)
             setPadding(dp(8), dp(5), dp(8), dp(5))
             listOf(exposureControlsChip, rMode.box, rIso.box, rShutter.box).forEach { item ->
                 addView(item, LinearLayout.LayoutParams(WRAP, WRAP).apply { setMargins(dp(3), dp(2), dp(3), dp(2)) })
@@ -1889,7 +1907,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             addView(sharedRackTime, LinearLayout.LayoutParams(dp(38), dp(34)).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) })
         }
         rackPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
-            background = materialSurface(0xE6211F26.toInt(), 12, 0x5549454F); elevation = dp(3).toFloat()
+            background = materialSurface(0xE61C1A22.toInt(), 12, 0x663A3642); elevation = dp(3).toFloat()
             addView(rackTargetLabel, LinearLayout.LayoutParams(MATCH, dp(22))); addView(rackRow1); addView(rackRow2)
         }
         drag("rackPanel", rackPanel, dp(92), dp(104), Gravity.END or Gravity.BOTTOM, 0, 0, dp(240), dp(8))
@@ -1904,9 +1922,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         thumb = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
+                cornerRadius = dp(14).toFloat()
                 setColor(0x99000000.toInt())
-                setStroke(dp(2), Color.WHITE)
+                setStroke(dp(2), Ui.TEXT)
             }
             outlineProvider = ViewOutlineProvider.BACKGROUND
             clipToOutline = true
@@ -2007,7 +2025,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER))
         }
         root.addView(transitionCover, lp(MATCH, MATCH, Gravity.CENTER))
+        if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
         setContentView(root)
+        Ui.applyPressFx(root)
         root.post { showFirstRunGuidePrompt() }
     }
 
@@ -2200,65 +2222,31 @@ class MainActivity : Activity(), CameraController.Callbacks {
         f.layoutParams = lp(w, h, g, l, t, r, b)
     }
 
-    /** Default positions for the current orientation (the user's own dragged positions are applied on top). */
+    private val toolOrder = listOf("toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer", "toolFast", "toolHdr", "toolPreview")
+    private var chromeBottomPx = 0
+    private var statusBlockPx = 0
+    private var defaultPlan: Map<String, IntArray>? = null
+    private var insL = 0
+    private var insT = 0
+    private var insR = 0
+    private var insB = 0
+
+    /**
+     * Anchors every default-positioned control top-left with no margin and its natural size. Where each one actually sits
+     * is then worked out from the real screen size, the cutout insets and the measured size of every panel (see
+     * [computePlan]), so nothing depends on one phone's resolution or aspect ratio. Panels you moved yourself are kept.
+     */
     private fun applyOrientationLayout() {
         val p = isPortrait()
-        val density = resources.displayMetrics.density
-        val screenW = (root.width / density).coerceAtLeast(320f)
-        val screenH = (root.height / density).coerceAtLeast(320f)
-        fun sx(fraction: Float) = dp((screenW * fraction).roundToInt())
-        fun sy(fraction: Float) = dp((screenH * fraction).roundToInt())
-
-        if (p) {
-            // Portrait reference: tools form a fixed bottom-left vertical stack.
-            // Use BOTTOM gravity so their positions cannot drift with screen centre.
-            val portraitTools = listOf("toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer")
-            portraitTools.forEachIndexed { i, key ->
-                val bottom = sy(0.218f) + dp((portraitTools.lastIndex - i) * 40)
-                setFrameLp(key, dp(70), WRAP, Gravity.START or Gravity.BOTTOM, dp(6), 0, 0, bottom)
-                // second column, to the right of the first: Fast moving objects, HDR, PREVIEW (so nothing sits on top of the LUT button)
-                when (key) {
-                    "toolLut" -> setFrameLp("toolFast", dp(70), WRAP, Gravity.START or Gravity.BOTTOM, dp(80), 0, 0, bottom)
-                    "toolPortrait" -> setFrameLp("toolHdr", dp(70), WRAP, Gravity.START or Gravity.BOTTOM, dp(80), 0, 0, bottom)
-                    "tool2x" -> setFrameLp("toolPreview", dp(70), WRAP, Gravity.START or Gravity.BOTTOM, dp(80), 0, 0, bottom)
-                }
-            }
-            setFrameLp("focusSlider", dp(56), MATCH, Gravity.END, 0, sy(0.16f), dp(6), sy(0.275f))
-            setFrameLp("focusTools", WRAP, WRAP, Gravity.END or Gravity.TOP, 0, sy(0.16f), dp(66), 0)
-
-            // Three independent bottom lanes, matching the portrait reference proportions.
-            setFrameLp("readouts", WRAP, WRAP, Gravity.START or Gravity.BOTTOM, dp(8), 0, 0, sy(0.38f))
-            setFrameLp("zoomPanel", WRAP, WRAP, Gravity.START or Gravity.BOTTOM, dp(4), 0, 0, sy(0.139f))
-            setFrameLp("exposurePanel", WRAP, WRAP, Gravity.START or Gravity.BOTTOM, dp(4), 0, 0, sy(0.055f))
-            setFrameLp("rackPanel", dp(92), dp(104), Gravity.END or Gravity.BOTTOM, 0, 0, sx(0.067f), sy(0.096f))
-            setFrameLp("rec", dp(64), dp(64), Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM, 0, 0, 0, dp(18))
-            setFrameLp("thumb", dp(52), dp(52), Gravity.START or Gravity.BOTTOM, dp(20), 0, 0, dp(24))
-            setFrameLp("mode", WRAP, WRAP, Gravity.END or Gravity.BOTTOM, 0, 0, dp(14), dp(32))
-            setFrameLp("smartIsoWarning", WRAP, WRAP, Gravity.TOP or Gravity.START, dp(14), dp(118), 0, 0)
-        } else {
-            // Landscape reference: tools are pinned below the top bar on the left.
-            listOf("toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer")
-                .forEachIndexed { i, key ->
-                    setFrameLp(key, dp(70), WRAP, Gravity.START or Gravity.TOP, dp(8), sy(0.135f) + dp(i * 42), 0, 0)
-                    when (key) {
-                        "toolLut" -> setFrameLp("toolFast", dp(70), WRAP, Gravity.START or Gravity.TOP, dp(82), sy(0.135f) + dp(i * 42), 0, 0)
-                        "toolPortrait" -> setFrameLp("toolHdr", dp(70), WRAP, Gravity.START or Gravity.TOP, dp(82), sy(0.135f) + dp(i * 42), 0, 0)
-                        "tool2x" -> setFrameLp("toolPreview", dp(70), WRAP, Gravity.START or Gravity.TOP, dp(82), sy(0.135f) + dp(i * 42), 0, 0)
-                    }
-                }
-            setFrameLp("focusSlider", dp(56), MATCH, Gravity.END, 0, sy(0.135f), dp(10), sy(0.034f))
-            setFrameLp("focusTools", WRAP, WRAP, Gravity.END or Gravity.TOP, 0, sy(0.135f), dp(76), 0)
-
-            // Landscape lanes are deliberately staggered to mirror the supplied screenshot.
-            setFrameLp("readouts", WRAP, WRAP, Gravity.START or Gravity.BOTTOM, sx(0.32f), 0, 0, sy(0.105f))
-            setFrameLp("zoomPanel", WRAP, WRAP, Gravity.START or Gravity.BOTTOM, sx(0.145f), 0, 0, sy(0.210f))
-            setFrameLp("exposurePanel", WRAP, WRAP, Gravity.START or Gravity.BOTTOM, sx(0.045f), 0, 0, sy(0.070f))
-            setFrameLp("rackPanel", dp(92), dp(104), Gravity.END or Gravity.BOTTOM, 0, 0, sx(0.078f), sy(0.180f))
-            setFrameLp("rec", dp(64), dp(64), Gravity.END or Gravity.BOTTOM, 0, 0, dp(160), dp(16))
-            setFrameLp("thumb", dp(52), dp(52), Gravity.END or Gravity.BOTTOM, 0, 0, dp(84), dp(22))
-            setFrameLp("mode", WRAP, WRAP, Gravity.END or Gravity.BOTTOM, 0, 0, sx(0.264f), dp(88))
-            setFrameLp("smartIsoWarning", WRAP, WRAP, Gravity.TOP or Gravity.START, dp(14), dp(72), 0, 0)
-        }
+        val tl = Gravity.TOP or Gravity.START
+        toolOrder.forEach { setFrameLp(it, dp(70), WRAP, tl, 0, 0, 0, 0) }
+        setFrameLp("histogram", dp(104), dp(48), tl, 0, 0, 0, 0)
+        setFrameLp("focusSlider", dp(56), dp(300), tl, 0, 0, 0, 0) // real height comes from the plan
+        setFrameLp("focusLock", dp(60), dp(40), tl, 0, 0, 0, 0)
+        listOf("focusTools", "readouts", "zoomPanel", "exposurePanel", "mode").forEach { setFrameLp(it, WRAP, WRAP, tl, 0, 0, 0, 0) }
+        setFrameLp("rackPanel", dp(92), dp(104), tl, 0, 0, 0, 0)
+        setFrameLp("rec", dp(64), dp(64), tl, 0, 0, 0, 0)
+        setFrameLp("thumb", dp(52), dp(52), tl, 0, 0, 0, 0)
 
         // The three primary exposure values have fixed, equal widths in both orientations.
         listOf(rMode, rIso, rShutter).forEach {
@@ -2290,13 +2278,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
         expLabel.visibility = if (p) View.GONE else View.VISIBLE
 
         // Portrait gets a dedicated second menu row; landscape keeps all five menus in the header.
-        val topParams = topBar.layoutParams as FrameLayout.LayoutParams
-        topParams.topMargin = if (p) dp(40) else 0
-        topBar.layoutParams = topParams
-        val secondRowParams = topRow2.layoutParams as FrameLayout.LayoutParams
-        secondRowParams.topMargin = if (p) dp(80) else dp(44)
-        topRow2.layoutParams = secondRowParams
-
         val parent = chipRow.parent as? ViewGroup
         if (p && parent !== topRow2) {
             parent?.removeView(chipRow)
@@ -2307,17 +2288,179 @@ class MainActivity : Activity(), CameraController.Callbacks {
             topBar.addView(chipRow, 2, LinearLayout.LayoutParams(0, WRAP, 1f))
             topRow2.visibility = View.GONE
         }
+        (timecode.layoutParams as LinearLayout.LayoutParams).width = dp(if (p) 84 else 112)
+        (meter.layoutParams as LinearLayout.LayoutParams).width = dp(if (p) 36 else 70)
 
-        (warn.layoutParams as FrameLayout.LayoutParams).topMargin = dp(if (p) 96 else 50)
-        (lockText.layoutParams as FrameLayout.LayoutParams).topMargin = dp(if (p) 140 else 94)
-        (falseLegend.layoutParams as FrameLayout.LayoutParams).topMargin = dp(if (p) 96 else 48)
+        // The menus start below the camera cut-out / notch (portrait) and clear of it on the sides (landscape).
+        val rootW = if (root.width > 0) root.width else resources.displayMetrics.widthPixels
+        val topParams = topBar.layoutParams as FrameLayout.LayoutParams
+        topParams.topMargin = if (p) insT + dp(8) else 0
+        topBar.layoutParams = topParams
+        topBar.setPadding(dp(12) + insL, dp(6), dp(12) + insR, dp(10))
+        topRow2.setPadding(dp(8) + insL, 0, dp(8) + insR, 0)
+        topBar.measure(View.MeasureSpec.makeMeasureSpec(rootW, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        val barH = topBar.measuredHeight
+        val secondRowParams = topRow2.layoutParams as FrameLayout.LayoutParams
+        secondRowParams.topMargin = topParams.topMargin + barH
+        topRow2.layoutParams = secondRowParams
+        var chrome = topParams.topMargin + barH
+        if (p) {
+            topRow2.measure(View.MeasureSpec.makeMeasureSpec(rootW, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            chrome += topRow2.measuredHeight
+        }
+        chromeBottomPx = chrome
+        statusBlockPx = chrome + dp(4) + dp(66) // three short status lines sit here, 22 dp apart
+
+        // status lines under the menus (warnings, lock text, smart-ISO note, false-colour legend)
+        (warn.layoutParams as FrameLayout.LayoutParams).apply { topMargin = chrome + dp(4); leftMargin = dp(14) + insL }
+        setFrameLp("smartIsoWarning", WRAP, WRAP, Gravity.TOP or Gravity.START, dp(14) + insL, chrome + dp(26), 0, 0)
+        (lockText.layoutParams as FrameLayout.LayoutParams).apply { topMargin = chrome + dp(48) }
+        (falseLegend.layoutParams as FrameLayout.LayoutParams).topMargin = chrome + dp(4)
         warn.requestLayout()
         lockText.requestLayout()
         falseLegend.requestLayout()
-        (timecode.layoutParams as LinearLayout.LayoutParams).width = dp(if (p) 84 else 112)
-        (meter.layoutParams as LinearLayout.LayoutParams).width = dp(if (p) 36 else 70)
         timecode.requestLayout()
         meter.requestLayout()
+        defaultPlan = null
+    }
+
+    /** Size in pixels that a default-positioned panel will occupy (its natural size times its default scale). */
+    private fun planSize(key: String): IntArray {
+        val f = frames.firstOrNull { it.key == key } ?: return intArrayOf(0, 0)
+        if (f.visibility == View.GONE || root.width <= 0) return intArrayOf(0, 0)
+        val lpf = f.layoutParams
+        f.measure(
+            if (lpf.width > 0) View.MeasureSpec.makeMeasureSpec(lpf.width, View.MeasureSpec.EXACTLY) else View.MeasureSpec.makeMeasureSpec(root.width, View.MeasureSpec.AT_MOST),
+            if (lpf.height > 0) View.MeasureSpec.makeMeasureSpec(lpf.height, View.MeasureSpec.EXACTLY) else View.MeasureSpec.makeMeasureSpec(root.height, View.MeasureSpec.AT_MOST)
+        )
+        val sc = if (key == "readouts") 0.68f else 1f // the readouts panel is shrunk so it never reaches the AF button
+        return intArrayOf((f.measuredWidth * sc).roundToInt(), (f.measuredHeight * sc).roundToInt())
+    }
+
+    /**
+     * Default layout for this screen: key -> [left, top, width, height] in pixels. Built from the safe area, the measured
+     * size of each panel and a collision check, so panels stack and never overlap on any screen shape or size.
+     */
+    private fun computePlan(): Map<String, IntArray> {
+        val out = HashMap<String, IntArray>()
+        val W = root.width
+        val H = root.height
+        if (W <= 0 || H <= 0) return out
+        val p = isPortrait()
+        val g = dp(8)
+        val left = insL + dp(8)
+        val right = insR + dp(8)
+        val topLimit = insT
+        val bottomEdge = H - insB - dp(if (p) 16 else 10)
+        val placed = ArrayList<IntArray>()
+
+        fun put(key: String, wantL: Int, wantTop: Int, up: Boolean): IntArray? {
+            val sz = planSize(key)
+            val w = sz[0]
+            val h = sz[1]
+            if (w <= 0 || h <= 0) return null
+            val l = wantL.coerceIn(left, maxOf(left, W - right - w))
+            var t = wantTop
+            var n = 0
+            while (n++ < 60) {
+                val hit = placed.firstOrNull { l < it[2] + g && l + w > it[0] - g && t < it[3] + g && t + h > it[1] - g } ?: break
+                t = if (up) hit[1] - g - h else hit[3] + g
+            }
+            t = t.coerceIn(topLimit, maxOf(topLimit, H - insB - h))
+            placed.add(intArrayOf(l, t, l + w, t + h))
+            val r = intArrayOf(l, t, w, h)
+            out[key] = r
+            return r
+        }
+        fun topOf(k: String, d: Int) = out[k]?.get(1) ?: d
+        fun botOf(k: String, d: Int) = out[k]?.let { it[1] + it[3] } ?: d
+        fun leftOf(k: String, d: Int) = out[k]?.get(0) ?: d
+        fun rightOf(k: String, d: Int) = out[k]?.let { it[0] + it[2] } ?: d
+
+        val toolW = dp(70)
+        val sliderW = dp(56)
+        val visTools = toolOrder.filter { planSize(it)[0] > 0 }
+        val rowH = visTools.maxOfOrNull { planSize(it)[1] } ?: dp(36)
+        val step = rowH + dp(4)
+
+        if (p) {
+            val th = planSize("thumb")
+            put("thumb", W - right - th[0] - dp(12), bottomEdge - th[1], true)
+            put("zoomPanel", left, bottomEdge - planSize("zoomPanel")[1], true)
+            val laneBottom = topOf("zoomPanel", bottomEdge) - g
+            put("exposurePanel", left, laneBottom - planSize("exposurePanel")[1], true)
+            val rc = planSize("rec")
+            put("rec", (W * 0.655f - rc[0] / 2f).roundToInt(), laneBottom - rc[1], true)
+            val md = planSize("mode")
+            put("mode", W - right - md[0] - dp(6), laneBottom - md[1], true)
+            val lane1Top = minOf(topOf("exposurePanel", laneBottom), topOf("rec", laneBottom), topOf("mode", laneBottom))
+            val fl = planSize("focusLock")
+            put("focusLock", W - right - fl[0], lane1Top - g - fl[1], true)
+            val rk = planSize("rackPanel")
+            put("rackPanel", W - right - sliderW - g - rk[0], lane1Top - g - rk[1], true)
+
+            // tools: bottom-aligned columns above the exposure panel, as many rows as the screen height allows
+            val toolsBottom = (out["exposurePanel"]?.get(1) ?: (laneBottom + g)) - g
+            val rows = ((toolsBottom - (statusBlockPx + dp(110))) / step).coerceIn(3, 5)
+            val cols = (visTools.size + rows - 1) / rows
+            for (c in 0 until cols) {
+                val n = minOf(rows, visTools.size - c * rows)
+                for (i in 0 until n) {
+                    val key = visTools[c * rows + i]
+                    val bottom = toolsBottom - (n - 1 - i) * step
+                    put(key, left + c * (toolW + dp(6)), bottom - planSize(key)[1], true)
+                }
+            }
+            put("readouts", left, statusBlockPx + g, false)
+            put("histogram", left, botOf("readouts", statusBlockPx) + g, false)
+            val ft = planSize("focusTools")
+            put("focusTools", W - right - ft[0], chromeBottomPx + g, false)
+            val sTop = botOf("focusTools", chromeBottomPx) + g
+            val sBottom = (out["focusLock"]?.get(1) ?: minOf(topOf("rec", bottomEdge), topOf("mode", bottomEdge), topOf("thumb", bottomEdge))) - g
+            out["focusSlider"] = intArrayOf(W - right - sliderW, sTop, sliderW, (sBottom - sTop).coerceAtLeast(dp(120)))
+        } else {
+            val sTop = chromeBottomPx + g
+            val slider = intArrayOf(W - right - sliderW, sTop, sliderW, (bottomEdge - sTop).coerceAtLeast(dp(120)))
+            out["focusSlider"] = slider
+            placed.add(intArrayOf(slider[0], slider[1], slider[0] + slider[2], slider[1] + slider[3]))
+            val rk = planSize("rackPanel")
+            val rackL = W - right - sliderW - dp(10) - rk[0]
+            put("rackPanel", rackL, bottomEdge - rk[1], true)
+            val th = planSize("thumb")
+            put("thumb", rackL - g - th[0], bottomEdge - th[1] - dp(6), true)
+            val rc = planSize("rec")
+            put("rec", leftOf("thumb", rackL) - dp(14) - rc[0], bottomEdge - rc[1], true)
+            val md = planSize("mode")
+            put("mode", rightOf("thumb", rackL) - md[0], topOf("thumb", bottomEdge) - g - md[1], true)
+            put("zoomPanel", left, bottomEdge - planSize("zoomPanel")[1], true)
+            put("exposurePanel", left, topOf("zoomPanel", bottomEdge) - g - planSize("exposurePanel")[1], true)
+            val rd = planSize("readouts")
+            put("readouts", maxOf(rightOf("zoomPanel", left) + g, (W * 0.34f).roundToInt()), bottomEdge - rd[1], true)
+
+            // tools: columns down the left side under the menus, as many rows as fit above the exposure panel
+            val startY = chromeBottomPx + g
+            val limit = topOf("exposurePanel", bottomEdge) - g
+            val rows = ((limit - startY) / step).coerceIn(2, 5)
+            for (i in visTools.indices) {
+                val c = i / rows
+                put(visTools[i], left + c * (toolW + dp(6)), startY + (i % rows) * step, false)
+            }
+            val ft = planSize("focusTools")
+            val colL = W - right - sliderW - dp(10) - ft[0]
+            put("focusTools", colL, chromeBottomPx + g, false)
+            put("focusLock", colL, botOf("focusTools", chromeBottomPx) + g, false)
+            put("histogram", colL, botOf("focusLock", botOf("focusTools", chromeBottomPx)) + g, false)
+        }
+        return out
+    }
+
+    private val defaultsRelayout = Runnable { defaultPlan = null; reapplyUnsavedDefaults() }
+
+    /** A panel changed size (a mode switch, an opened control): put the panels you have not moved back in order. */
+    private fun scheduleDefaultsRelayout() {
+        if (!::root.isInitialized || frames.any { it.editing }) return
+        root.removeCallbacks(defaultsRelayout)
+        root.postDelayed(defaultsRelayout, 120L)
     }
 
     // ---------- movable layout ----------
@@ -2406,36 +2549,18 @@ class MainActivity : Activity(), CameraController.Callbacks {
         "mode" to intArrayOf(1960, 800, 2208, 918)
     )
 
-    @Suppress("DEPRECATION")
     private fun applyDefaultTarget(f: DragFrame) {
-        val portrait = isPortrait()
-        val t = defaultTargets(portrait)[f.key] ?: return
         if (f.width <= 0 || f.height <= 0 || root.width <= 0 || root.height <= 0) return
-        val dm = android.util.DisplayMetrics()
-        windowManager.defaultDisplay.getRealMetrics(dm)
-        val refW = if (portrait) 1158f else 2576f
-        val refH = if (portrait) 2576f else 1158f
-        val loc = IntArray(2)
-        root.getLocationOnScreen(loc)
-        val sx = dm.widthPixels / refW
-        val sy = dm.heightPixels / refH
-        // The readouts panel is shrunk so it never reaches the AF button.
+        val plan = defaultPlan ?: computePlan().also { defaultPlan = it }
+        val t = plan[f.key] ?: return
         f.setPanelSizePercent(if (f.key == "readouts") 34 else 50)
-        if (f.key == "readouts" || f.key == "zoomPanel" || f.key == "exposurePanel") {
-            // These panels change width with the mode (photo readouts are wider): keep their left/top edge
-            // where the reference puts it so they only grow to the right. In photo mode the readouts sit
-            // below the AF button instead of on top of it.
-            val top = t[1]
-            // the panel scales around its centre, so compensate to keep its visible left/top edge on the target
-            val sc = f.scaleX
-            f.x = t[0] * sx - loc[0] - f.width * (1f - sc) / 2f
-            f.y = top * sy - loc[1] - f.height * (1f - sc) / 2f
-        } else {
-            val cx = (t[0] + t[2]) / 2f * sx - loc[0]
-            val cy = (t[1] + t[3]) / 2f * sy - loc[1]
-            f.x = cx - f.width / 2f
-            f.y = cy - f.height / 2f
+        if (f.key == "focusSlider") { // its height follows the free space between the top and bottom controls
+            val lpp = f.layoutParams
+            if (lpp.height != t[3] || lpp.width != t[2]) { lpp.width = t[2]; lpp.height = t[3]; f.layoutParams = lpp }
         }
+        val sc = f.scaleX // the panel scales around its centre: compensate so its visible top-left lands on the target
+        f.x = t[0] - f.width * (1f - sc) / 2f
+        f.y = t[1] - f.height * (1f - sc) / 2f
         f.post { f.clampIntoParent() }
     }
 
@@ -2443,6 +2568,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     /** Panels you have not moved yourself follow the reference layout for the current mode. */
     private fun reapplyUnsavedDefaults() {
+        defaultPlan = null
         val prefs = layoutPrefs()
         frames.forEach { if (prefs.getString(it.key, null) == null) applyDefaultTarget(it) }
     }
@@ -3165,6 +3291,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun applyPositions() {
+        defaultPlan = null
         // The previous layout schema stored overlapping panel coordinates. Rebase those
         // coordinates once so the new Material control dock starts from a clean layout.
         val prefs = layoutPrefs()
@@ -3204,7 +3331,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         selectedFrame?.let { selectFrameForResize(it) }
         applyOrientationLayout()
-        root.post { frames.forEach { applyDefaultTarget(it) } }
+        root.post { defaultPlan = null; frames.forEach { applyDefaultTarget(it) } }
     }
 
     // ---------- menus ----------
@@ -5056,11 +5183,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     if (eyeStable >= 2) cam.setEyeFocus(ex, ey, maxOf(0.04f, det.faceW * 0.45f))
                     else cam.setEyeFocus(det.faceCx, det.faceCy, faceBox)
                 } else {
-                    // Eye AF off (ultrawide, more than 1 face, face too small / large, or not yet 3 frames): Face AF only
+                    // Eye AF off (ultrawide, more than 1 face, face too small / large, or not yet 3 frames): Face AF only.
+                    // The eye radial blur still has a target: the eye line of a single steady face (a little above its centre).
+                    if (det.faceCount == 1 && eyeFaceStreak >= 3 && personConfirm.push(det.faceCx, det.faceCy, det.faceW))
+                        cam.noteEye(det.faceCx, (det.faceCy - det.faceW * 0.10f).coerceAtLeast(0f))
                     eyeView.hide()
                     eyeFilter.reset()
                     eyeStable = 0
-                    personConfirm.reset()
+                    if (det.faceCount != 1) personConfirm.reset()
                     cam.setEyeFocus(det.faceCx, det.faceCy, faceBox)
                 }
             } else {

@@ -28,12 +28,12 @@ object PhotoEyeBlur {
         val keep2 = FloatArray(mw * mh)
         for (y in 0 until mh) for (x in 0 until mw) {
             val d = hypot((x + 0.5f) / mw * w - cx, (y + 0.5f) / mh * h - cy) / maxD
-            keep1[y * mw + x] = 1f - 0.7f * smooth(0.12f, 0.75f, d)
-            keep2[y * mw + x] = 1f - 0.9f * smooth(0.35f, 1.0f, d).pow(1.4f)
+            keep1[y * mw + x] = 1f - 0.85f * smooth(0.10f, 0.70f, d)
+            keep2[y * mw + x] = 1f - 0.95f * smooth(0.30f, 0.95f, d).pow(1.2f)
         }
         val scale = max(1f, max(src.width, src.height) / 3000f) // radius follows the picture size
-        val blur1 = PhotoGpuProcessor.gaussianBlur(src, 3f * scale) ?: return null
-        val blur2 = PhotoGpuProcessor.gaussianBlur(src, 9f * scale) ?: run { blur1.recycle(); return null }
+        val blur1 = PhotoGpuProcessor.gaussianBlur(src, 5f * scale) ?: return null
+        val blur2 = PhotoGpuProcessor.gaussianBlur(src, 16f * scale) ?: run { blur1.recycle(); return null }
         val o1 = PhotoGpuProcessor.blendPortrait(src, blur1, keep1, mw, mh)
         blur1.recycle()
         if (o1 == null) { blur2.recycle(); return null }

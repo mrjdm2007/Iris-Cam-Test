@@ -89,6 +89,7 @@ object DenoiseNet {
                     val m = session() ?: return@runCatching
                     java.util.Arrays.fill(tensor, 0.5f)
                     runTile(m)
+                    touch()
                 }
             }
         }
@@ -111,7 +112,28 @@ object DenoiseNet {
         else -> 0.85f + 0.15f * ((iso - 750) / 2450f).coerceIn(0f, 1f)
     }
 
-    /** Returns a denoised copy of [src] (luminance by DnCNN, colour by the GLSL chroma filter), or null. [src] is not touched. */
+    /** Time the network may use per picture. DnCNN costs ~40 GMAC per 256 px tile, so a 12 MP picture at full size is minutes of work. */
+    private const val BUDGET_MS = 9000L
+    /** Downscale factor used by the last run (1 = full resolution). */
+    @Volatile var lastScale = 1
+
+    private val idle = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
+    private var idleTask: java.util.concurrent.ScheduledFuture<*>? = null
+
+    /** The GPU session and its buffers are freed 20 s after the last use, so the model does not sit in RAM all day. */
+    private fun touch() {
+        idleTask?.cancel(false)
+        idleTask = idle.schedule({ release() }, 20, java.util.concurrent.TimeUnit.SECONDS)
+    }
+
+    /**
+     * Returns a denoised copy of [src] (luminance by DnCNN, colour by the GLSL chroma filter), or null. [src] is not touched.
+     *
+     * The network is timed on one tile first. If the whole picture would not finish inside [BUDGET_MS], the luminance is
+     * averaged down by the smallest factor (2, 3, 4, 6, 8, 12) that does, DnCNN runs on that smaller picture, and the
+     * correction is scaled back up smoothly. So it always finishes, evenly over the whole picture, with no patchy tiles;
+     * on a slow phone it removes the blotchy low-frequency luminance noise rather than the finest grain.
+     */
     @Synchronized fun denoise(src: Bitmap, iso: Int, minOpacity: Float = 0f, onProgress: ((Int) -> Unit)? = null): Bitmap? {
         if ((iso < MIN_ISO && minOpacity <= 0f) || src.isRecycled || !available()) return null
         lastError = null
@@ -121,50 +143,118 @@ object DenoiseNet {
             val s = side
             val core = s - 2 * TRIM
             val maxA = maxOf(opacity(iso), minOpacity)
-            val out = src.copy(Bitmap.Config.ARGB_8888, true) ?: return null
-            val tilePx = IntArray(s * s)
-            val outPx = IntArray(core.coerceAtMost(w) * core.coerceAtMost(h))
+
+            // 1. time one tile (the first run may still be building GPU programs, so time the second)
+            java.util.Arrays.fill(tensor, 0.5f)
+            runTile(m)
+            val t0 = System.nanoTime()
+            runTile(m)
+            val tileMs = maxOf(1.0, (System.nanoTime() - t0) / 1e6)
+
+            // 2. smallest downscale that fits the time budget
+            var f = 1
+            for (cand in intArrayOf(1, 2, 3, 4, 6, 8, 12)) {
+                f = cand
+                val tiles = ((w + cand - 1) / cand + core - 1) / core * (((h + cand - 1) / cand + core - 1) / core)
+                if (tiles * tileMs <= BUDGET_MS) break
+            }
+            val lw = (w + f - 1) / f; val lh = (h + f - 1) / f
+            val totalTiles = ((lw + core - 1) / core) * ((lh + core - 1) / core)
+            if (totalTiles * tileMs > BUDGET_MS * 1.6) {
+                lastError = "model too slow on this phone (%.0f ms per tile)".format(tileMs)
+                return null
+            }
+            lastScale = f
+
+            // 3. luminance of the (possibly averaged-down) picture
+            val lowY = FloatArray(lw * lh)
+            val strip = IntArray(w * f)
+            for (by in 0 until lh) {
+                val rows = min(f, h - by * f)
+                src.getPixels(strip, 0, w, 0, by * f, w, rows)
+                for (bx in 0 until lw) {
+                    var sum = 0f; var n = 0
+                    val xe = min(w, (bx + 1) * f)
+                    for (r in 0 until rows) for (x in bx * f until xe) {
+                        val p = strip[r * w + x]
+                        sum += 0.299f * ((p shr 16) and 255) + 0.587f * ((p shr 8) and 255) + 0.114f * (p and 255)
+                        n++
+                    }
+                    lowY[by * lw + bx] = sum / (255f * n)
+                }
+            }
+
+            // 4. DnCNN over the luminance in overlapping tiles (16 px trimmed on interior sides)
+            val den = FloatArray(lw * lh)
+            val started = System.nanoTime()
+            var done = 0
             var cy = 0
-            while (cy < h) {
+            while (cy < lh) {
                 var cx = 0
-                while (cx < w) {
-                    val x0 = (cx - TRIM).coerceIn(0, maxOf(0, w - s))
-                    val y0 = (cy - TRIM).coerceIn(0, maxOf(0, h - s))
-                    val tw = min(s, w - x0); val th = min(s, h - y0)
-                    src.getPixels(tilePx, 0, tw, x0, y0, tw, th)
-                    // Y only (edge replication when the picture is smaller than a tile)
+                while (cx < lw) {
+                    if ((System.nanoTime() - started) / 1_000_000L > BUDGET_MS * 2 + 3000L) throw java.util.concurrent.TimeoutException("denoise took too long")
+                    val x0 = (cx - TRIM).coerceIn(0, maxOf(0, lw - s))
+                    val y0 = (cy - TRIM).coerceIn(0, maxOf(0, lh - s))
+                    val tw = min(s, lw - x0); val th = min(s, lh - y0)
                     for (ty in 0 until s) {
-                        val sy = min(ty, th - 1)
-                        for (tx in 0 until s) {
-                            val p = tilePx[sy * tw + min(tx, tw - 1)]
-                            tensor[ty * s + tx] = (0.299f * ((p shr 16) and 255) + 0.587f * ((p shr 8) and 255) + 0.114f * (p and 255)) / 255f
-                        }
+                        val sy = y0 + min(ty, th - 1)
+                        for (tx in 0 until s) tensor[ty * s + tx] = lowY[sy * lw + x0 + min(tx, tw - 1)]
                     }
                     val res = runTile(m)
-                    val ex = min(cx + core, w); val ey = min(cy + core, h)
-                    val cw = ex - cx; val chh = ey - cy
+                    val ex = min(cx + core, lw); val ey = min(cy + core, lh)
                     for (yy in cy until ey) for (xx in cx until ex) {
-                        val tx = xx - x0; val ty = yy - y0
-                        val i = ty * s + tx
-                        val p = tilePx[ty * tw + tx]
-                        var r = ((p shr 16) and 255) / 255f; var g = ((p shr 8) and 255) / 255f; var b = (p and 255) / 255f
-                        val y = 0.299f * r + 0.587f * g + 0.114f * b
-                        val yd = if (OUTPUT_IS_NOISE) y - res[i] else res[i]
-                        val shadow = 1f - smooth(0.2f, 0.7f, y)
-                        val a = maxA * (0.55f + 0.45f * shadow) // strongest in the shadows
-                        val delta = a * (yd - y) // luminance change only: colour is carried over unchanged
-                        r += delta; g += delta; b += delta
-                        outPx[(yy - cy) * cw + (xx - cx)] = (0xFF shl 24) or
-                            ((r * 255f + 0.5f).toInt().coerceIn(0, 255) shl 16) or ((g * 255f + 0.5f).toInt().coerceIn(0, 255) shl 8) or (b * 255f + 0.5f).toInt().coerceIn(0, 255)
+                        val i = (yy - y0) * s + (xx - x0)
+                        den[yy * lw + xx] = if (OUTPUT_IS_NOISE) lowY[yy * lw + xx] - res[i] else res[i]
                     }
-                    out.setPixels(outPx, 0, cw, cx, cy, cw, chh)
+                    done++
+                    onProgress?.invoke(done * 90 / totalTiles)
                     cx += core
                 }
                 cy += core
-                onProgress?.invoke((cy.coerceAtMost(h) * 100L / h).toInt())
             }
+            // den becomes the luminance correction (denoised - original) at low resolution
+            for (i in den.indices) den[i] -= lowY[i]
+
+            // 5. apply the correction to the full-size picture (bilinear when it was computed at a lower resolution)
+            val out = src.copy(Bitmap.Config.ARGB_8888, true) ?: return null
+            val ix0 = IntArray(w); val ix1 = IntArray(w); val wx = FloatArray(w)
+            for (x in 0 until w) {
+                val fx = if (f == 1) x.toFloat() else ((x + 0.5f) / f - 0.5f).coerceIn(0f, (lw - 1).toFloat())
+                ix0[x] = fx.toInt(); ix1[x] = min(ix0[x] + 1, lw - 1); wx[x] = fx - ix0[x]
+            }
+            val rowsPer = 64
+            val px = IntArray(w * rowsPer)
+            var y0 = 0
+            while (y0 < h) {
+                val n = min(rowsPer, h - y0)
+                out.getPixels(px, 0, w, 0, y0, w, n)
+                for (ry in 0 until n) {
+                    val y = y0 + ry
+                    val fy = if (f == 1) y.toFloat() else ((y + 0.5f) / f - 0.5f).coerceIn(0f, (lh - 1).toFloat())
+                    val iy0 = fy.toInt(); val iy1 = min(iy0 + 1, lh - 1); val wy = fy - iy0
+                    val r0 = iy0 * lw; val r1 = iy1 * lw
+                    for (x in 0 until w) {
+                        val d0 = den[r0 + ix0[x]] * (1f - wx[x]) + den[r0 + ix1[x]] * wx[x]
+                        val d1 = den[r1 + ix0[x]] * (1f - wx[x]) + den[r1 + ix1[x]] * wx[x]
+                        val corr = d0 * (1f - wy) + d1 * wy
+                        val p = px[ry * w + x]
+                        var r = ((p shr 16) and 255) / 255f; var g = ((p shr 8) and 255) / 255f; var b = (p and 255) / 255f
+                        val yl = 0.299f * r + 0.587f * g + 0.114f * b
+                        val shadow = 1f - smooth(0.2f, 0.7f, yl)
+                        val delta = maxA * (0.55f + 0.45f * shadow) * corr // luminance change only: colour is carried over
+                        r += delta; g += delta; b += delta
+                        px[ry * w + x] = (0xFF shl 24) or
+                            ((r * 255f + 0.5f).toInt().coerceIn(0, 255) shl 16) or ((g * 255f + 0.5f).toInt().coerceIn(0, 255) shl 8) or (b * 255f + 0.5f).toInt().coerceIn(0, 255)
+                    }
+                }
+                out.setPixels(px, 0, w, 0, y0, w, n)
+                y0 += n
+            }
+            onProgress?.invoke(95)
             // colour noise: one GLSL bilateral pass on Cb/Cr, strength follows the same ISO ladder
             val c = PhotoGpuProcessor.chromaDenoise(out, (maxA * 1.15f).coerceIn(0.45f, 1f))
+            onProgress?.invoke(100)
+            touch()
             if (c != null) { out.recycle(); c } else out
         } catch (t: Throwable) {
             android.util.Log.w("IrisCam", "Heavy denoise failed", t)
