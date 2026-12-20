@@ -68,8 +68,6 @@ dependencies {
     implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
     implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("com.google.ai.edge.litert:litert:2.1.0")
-    implementation("org.tensorflow:tensorflow-lite:2.16.1")      // DnCNN denoise: Interpreter + GPU delegate with serialization cache
-    implementation("org.tensorflow:tensorflow-lite-gpu:2.16.1")
 }
 
 base {
