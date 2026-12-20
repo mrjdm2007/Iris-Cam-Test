@@ -456,3 +456,9 @@ Left:
 - Preview and recorder still use two GL contexts / two draws (sharing one context needs a rewrite of the camera surface plumbing).
 - Photo: remaining 8-bit GPU passes between decode and encode (PhotoGpuProcessor FBOs are RGBA8); JPEG re-encode at q97+.
 - Monitor left as is (per-frame JPEG).
+
+## v1.1 (UI + release pass; not compiled here)
+- Layout: `computePlan().put()` now moves a panel to the next free column instead of clamping it on top of another one (this put the HDR / preview tools under the zoom panel in landscape). Hidden panels (INVISIBLE / alpha 0) take no room (`planSize`); `DragFrame` re-plans when its visibility changes.
+  `resolveOverlaps()` runs after the saved layout is applied: of two overlapping panels the less important one (`PANEL_PRIORITY`) returns to its default slot. Layout schema 11 clears older saved layouts once.
+- The CPU/GPU/RAM readout is off by default (TOOLS > Load readout); it made release builds look like debug builds.
+- Release: R8 + resource shrinking on (`app/proguard-rules.pro` keeps ML Kit / LiteRT), version 1.1 (code 2). Without IRIS_KEYSTORE the release is still signed with the debug key; CI (`assembleRelease`) already builds release. Install `IrisCam-release.apk`, not the `.debug` package.
