@@ -406,3 +406,8 @@ uses it to refine its matte.
 ## v47
 
 - DnCNN float model bundled: `app/src/main/assets/models/dncnn.tflite` (2.2 MB, [1,256,256,1] float 0..1 in/out, output = denoised image). Checked with a TFLite runtime on synthetic noise (sigma 10 and 25): output PSNR 43.0 / 38.8 dB vs 28.2 / 20.3 dB noisy.
+
+## v48
+
+- Build fix: `org.tensorflow:tensorflow-lite(-gpu)` removed (LiteRT 2.1.0 already bundles org.tensorflow.lite.Interpreter/DataType/Tensor, so both together fail the duplicate-class check).
+  DnCNN is back on LiteRT's `CompiledModel` with `GpuOptions(serializationDir = codeCacheDir, modelCacheKey = "dncnn_25_v1", serializeProgramCache = true)` (checked against the v2.1.0 sources).

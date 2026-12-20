@@ -1,8 +1,10 @@
 package com.example.videocam
 
 import android.graphics.Bitmap
+import com.google.ai.edge.litert.Accelerator
 import com.google.ai.edge.litert.CompiledModel
 import com.google.ai.edge.litert.TensorBuffer
+import java.io.File
 import java.util.concurrent.Executors
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -14,8 +16,8 @@ import kotlin.math.sqrt
  *  - Model input [1, 256, 256, 1] float 0..1 (Y of BT.601). Only Y goes through the network; Cb/Cr are untouched by it.
  *  - 256 x 256 overlapping tiles; 16 px are trimmed on every interior side when stitching (no seams).
  *  - Skipped below ISO 350. Blend opacity: 35-50% at ISO 350-750, 65-80% above ISO 750, mostly into the shadows.
- *  - One LiteRT CompiledModel session (GPU with CPU fallback) is created once ([warmUp] at start-up /
- *    when Heavy is chosen); input/output tensor buffers are reused for every tile.
+ *  - One LiteRT compiled model (GPU with program-cache serialization in codeCacheDir, CPU fallback) is created once ([warmUp] at start-up /
+ *    when Heavy is chosen); one input array is reused for every tile.
  *  - Colour noise: [PhotoGpuProcessor.chromaDenoise] (Cb/Cr bilateral, luminance untouched).
  *
  * The model file is NOT bundled: put it at assets/models/ or in the app's files/models/ folder as one of [FILES].
@@ -30,57 +32,60 @@ object DenoiseNet {
     fun assetName(): String? = FILES.firstOrNull { AiModels.has(it) }
     fun available(): Boolean = runCatching { assetName() != null }.getOrDefault(false)
 
+    private const val CACHE_TOKEN = "dncnn_25_v1" // bump it when the model file changes
+
     private val exec = Executors.newSingleThreadExecutor()
     private var model: CompiledModel? = null
-    private var inputs: List<TensorBuffer> = emptyList()
-    private var outputs: List<TensorBuffer> = emptyList()
+    private var ins: List<TensorBuffer> = emptyList()
+    private var outs: List<TensorBuffer> = emptyList()
     private var side = 256
-    private lateinit var inF: FloatArray
-    private lateinit var outF: FloatArray
+    private var tensor = FloatArray(256 * 256) // reused for every tile
 
     /**
-     * LiteRT selects the GPU accelerator when available and falls back to CPU if GPU compilation fails.
-     * Tensor buffers are allocated once and reused for all image tiles.
+     * The LiteRT GPU compiled model is created once. Its compiled programs are serialized into the app's code cache
+     * (GpuOptions.serializationDir + modelCacheKey: LiteRT's counterpart of GpuDelegateFactory.Options.setSerializationParams),
+     * so shader compilation happens only on the first run after install or after the model changes. CPU fallback.
      */
+    private fun open(name: String): CompiledModel {
+        val ctx = AiModels.ctx
+        val f = File(ctx.filesDir, name)
+        fun make(o: CompiledModel.Options) =
+            if (f.isFile) CompiledModel.create(f.absolutePath, o) else CompiledModel.create(ctx.assets, name, o)
+        val gpu = CompiledModel.Options(Accelerator.GPU)
+        gpu.gpuOptions = CompiledModel.GpuOptions(
+            serializationDir = ctx.codeCacheDir.absolutePath,
+            modelCacheKey = CACHE_TOKEN,
+            serializeProgramCache = true
+        )
+        return try { make(gpu) } catch (_: Throwable) { make(CompiledModel.Options(Accelerator.CPU)) }
+    }
+
     @Synchronized private fun session(): CompiledModel? {
         if (model == null) {
             val name = assetName() ?: return null
-            val m = AiModels.open(name)
-            val input = m.createInputBuffers()
-            val output = m.createOutputBuffers()
-            val inputSize = input[0].readFloat().size
-            val outputSize = output[0].readFloat().size
-            side = Math.round(sqrt(inputSize.toDouble())).toInt().coerceIn(64, 1024)
-            if (inputSize != side * side || outputSize < side * side) {
-                input.forEach { runCatching { it.close() } }
-                output.forEach { runCatching { it.close() } }
-                m.close()
-                throw IllegalStateException("Unsupported DnCNN tensor shape: input=$inputSize output=$outputSize")
-            }
-            inputs = input
-            outputs = output
-            inF = FloatArray(inputSize)
-            outF = FloatArray(outputSize)
+            val m = open(name)
+            ins = m.createInputBuffers(); outs = m.createOutputBuffers()
+            side = Math.round(sqrt(ins[0].readFloat().size.toDouble())).toInt().coerceIn(64, 1024)
+            tensor = FloatArray(side * side)
             model = m
         }
         return model
     }
 
-    private fun runTile(m: CompiledModel) {
-        inputs[0].writeFloat(inF)
-        m.run(inputs, outputs)
-        val result = outputs[0].readFloat()
-        System.arraycopy(result, 0, outF, 0, min(result.size, outF.size))
+    private fun runTile(m: CompiledModel): FloatArray {
+        ins[0].writeFloat(tensor)
+        m.run(ins, outs)
+        return outs[0].readFloat()
     }
 
-    /** Creates the session (and runs one empty tile to warm the selected accelerator) in the background, once. */
+    /** Creates the session (and runs one empty tile so the GPU programs are built or loaded from the cache) in the background, once. */
     fun warmUp() {
         if (model != null || !available()) return
         exec.execute {
             runCatching {
                 synchronized(this) {
                     val m = session() ?: return@runCatching
-                    inF.fill(0.5f)
+                    java.util.Arrays.fill(tensor, 0.5f)
                     runTile(m)
                 }
             }
@@ -88,12 +93,8 @@ object DenoiseNet {
     }
 
     @Synchronized fun release() {
-        runCatching { inputs.forEach { it.close() } }
-        runCatching { outputs.forEach { it.close() } }
-        runCatching { model?.close() }
-        model = null
-        inputs = emptyList()
-        outputs = emptyList()
+        runCatching { ins.forEach { it.close() }; outs.forEach { it.close() }; model?.close() }
+        model = null; ins = emptyList(); outs = emptyList()
     }
 
     private fun smooth(e0: Float, e1: Float, v: Float): Float {
@@ -133,10 +134,10 @@ object DenoiseNet {
                         val sy = min(ty, th - 1)
                         for (tx in 0 until s) {
                             val p = tilePx[sy * tw + min(tx, tw - 1)]
-                            inF[ty * s + tx] = (0.299f * ((p shr 16) and 255) + 0.587f * ((p shr 8) and 255) + 0.114f * (p and 255)) / 255f
+                            tensor[ty * s + tx] = (0.299f * ((p shr 16) and 255) + 0.587f * ((p shr 8) and 255) + 0.114f * (p and 255)) / 255f
                         }
                     }
-                    runTile(m)
+                    val res = runTile(m)
                     val ex = min(cx + core, w); val ey = min(cy + core, h)
                     val cw = ex - cx; val chh = ey - cy
                     for (yy in cy until ey) for (xx in cx until ex) {
@@ -145,7 +146,7 @@ object DenoiseNet {
                         val p = tilePx[ty * tw + tx]
                         var r = ((p shr 16) and 255) / 255f; var g = ((p shr 8) and 255) / 255f; var b = (p and 255) / 255f
                         val y = 0.299f * r + 0.587f * g + 0.114f * b
-                        val yd = if (OUTPUT_IS_NOISE) y - outF[i] else outF.get(i)
+                        val yd = if (OUTPUT_IS_NOISE) y - res[i] else res[i]
                         val shadow = 1f - smooth(0.2f, 0.7f, y)
                         val a = maxA * (0.4f + 0.6f * shadow) // mostly into the shadows
                         val delta = a * (yd - y) // luminance change only: colour is carried over unchanged
