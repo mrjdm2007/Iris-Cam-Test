@@ -181,7 +181,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private lateinit var statusText: TextView
     private lateinit var warn: TextView
     private lateinit var smartIsoWarning: TextView
-    private lateinit var facePortraitStatus: TextView
     private lateinit var lockText: TextView
     private lateinit var countdownText: TextView
     private lateinit var meter: ProgressBar
@@ -1669,24 +1668,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
             visibility = View.GONE
         }
         drag("smartIsoWarning", smartIsoWarning, WRAP, WRAP, Gravity.TOP or Gravity.START, dp(14), dp(94))
-        facePortraitStatus = TextView(this).apply {
-            text = "Face detected — Tap to enable Portrait Mode."
-            setTextColor(Color.rgb(76, 220, 120))
-            textSize = 12f
-            setShadowLayer(3f, 0f, 0f, Color.BLACK)
-            gravity = Gravity.CENTER
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener {
-                if (cfg.mode == 1 && cam.liveFaceCount in 1..2 && !cam.hasValidAutoPortraitConfirmation()) {
-                    cam.confirmAutoPortraitForFiveMinutes()
-                    updateSmartIsoWarning()
-                }
-            }
-            visibility = View.GONE
-        }
-        drag("facePortraitStatus", facePortraitStatus, WRAP, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, dp(16), 0, dp(16), dp(28))
         lockText = TextView(this).apply {
             setTextColor(AMBER)
             textSize = 13f
@@ -2033,17 +2014,18 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         root.addView(transitionCover, lp(MATCH, MATCH, Gravity.CENTER))
         setContentView(root)
-        root.post { showFirstRunLayoutTip() }
+        root.post { showFirstRunGuidePrompt() }
     }
 
-    private fun showFirstRunLayoutTip() {
+    /** First launch only: invite the user to read the settings guide (replaces the old layout tip). */
+    private fun showFirstRunGuidePrompt() {
         val prefs = getSharedPreferences("onboarding", MODE_PRIVATE)
-        if (prefs.getBoolean("layout_tip_seen", false)) return
-        prefs.edit().putBoolean("layout_tip_seen", true).apply()
+        if (prefs.getBoolean("guide_prompt_seen", false)) return
+        prefs.edit().putBoolean("guide_prompt_seen", true).apply()
         MaterialAlertDialogBuilder(this)
-            .setTitle("Personalise your layout")
-            .setMessage("Edit the controls to fit your screen. Open TOOLS, then choose “Edit layout” to move and resize the panels.")
-            .setPositiveButton("Open TOOLS") { _, _ -> popup(toolsChip, toolsItems()) }
+            .setTitle("Read the settings guide")
+            .setMessage("Iris Cam has a lot of controls, and the guide explains each one in plain words. You can search it, and it is always available under TOOLS › Settings guide.")
+            .setPositiveButton("Read the guide") { _, _ -> SettingsGuide.show(this) }
             .setNegativeButton("Later", null)
             .show()
     }
@@ -2259,7 +2241,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setFrameLp("thumb", dp(52), dp(52), Gravity.START or Gravity.BOTTOM, dp(20), 0, 0, dp(24))
             setFrameLp("mode", WRAP, WRAP, Gravity.END or Gravity.BOTTOM, 0, 0, dp(14), dp(32))
             setFrameLp("smartIsoWarning", WRAP, WRAP, Gravity.TOP or Gravity.START, dp(14), dp(118), 0, 0)
-            setFrameLp("facePortraitStatus", WRAP, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, dp(16), 0, dp(16), dp(28))
         } else {
             // Landscape reference: tools are pinned below the top bar on the left.
             listOf("toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer")
@@ -2283,7 +2264,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setFrameLp("thumb", dp(52), dp(52), Gravity.END or Gravity.BOTTOM, 0, 0, dp(84), dp(22))
             setFrameLp("mode", WRAP, WRAP, Gravity.END or Gravity.BOTTOM, 0, 0, sx(0.264f), dp(88))
             setFrameLp("smartIsoWarning", WRAP, WRAP, Gravity.TOP or Gravity.START, dp(14), dp(72), 0, 0)
-            setFrameLp("facePortraitStatus", WRAP, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, dp(16), 0, dp(16), dp(28))
         }
 
         // The three primary exposure values have fixed, equal widths in both orientations.
@@ -3961,14 +3941,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun updateSmartIsoWarning() {
         val show = cfg.mode == 1 && cfg.photoExposureMode == 1 && cam.smartIsoNeedsHigh()
         smartIsoWarning.visibility = if (show) View.VISIBLE else View.GONE
-        val eligibleFaceCount = cam.liveFaceCount in 1..2
-        val confirmed = cam.hasValidAutoPortraitConfirmation()
-        facePortraitStatus.text = if (confirmed) {
-            "Face detected, portrait mode active (blur follows focus)."
-        } else {
-            "Face detected — Tap to enable Portrait Mode."
-        }
-        facePortraitStatus.visibility = if (cfg.mode == 1 && eligibleFaceCount) View.VISIBLE else View.GONE
     }
 
     private fun refreshReadouts() {
@@ -4465,12 +4437,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
+    /** Full-screen Sensor Probe. Leaving this screen pauses MainActivity, which releases the camera until we return. */
     private fun showCapabilities() {
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Phone capabilities")
-            .setMessage(if (cfg.mode == 1) cam.sensorReport() else cam.capabilitiesReport())
-            .setPositiveButton("OK", null)
-            .show()
+        startActivity(Intent(this, SensorProbeActivity::class.java))
     }
 
     // ---------- presets / pulls ----------

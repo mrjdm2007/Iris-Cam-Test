@@ -52,5 +52,10 @@
             android:name=".LightActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
+        <!-- Phone capabilities / Sensor Probe: full screen, follows the sensor so it works in portrait and landscape -->
+        <activity
+            android:name=".SensorProbeActivity"
+            android:exported="false"
+            android:screenOrientation="fullSensor" />
     </application>
 </manifest>
