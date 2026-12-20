@@ -11,8 +11,8 @@ android {
         applicationId = "com.iris.cam"
         minSdk = 29
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") } // phones only: smaller APK
     }
 
@@ -33,7 +33,9 @@ android {
         release {
             isDebuggable = false
             isJniDebuggable = false
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("iris") ?: signingConfigs.getByName("debug")
         }
         debug {
