@@ -1,12 +1,8 @@
 package com.example.videocam
 
 import android.graphics.Bitmap
-import org.tensorflow.lite.Interpreter
-import org.tensorflow.lite.gpu.GpuDelegate
-import org.tensorflow.lite.gpu.GpuDelegateFactory
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.nio.FloatBuffer
+import com.google.ai.edge.litert.CompiledModel
+import com.google.ai.edge.litert.TensorBuffer
 import java.util.concurrent.Executors
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -18,8 +14,8 @@ import kotlin.math.sqrt
  *  - Model input [1, 256, 256, 1] float 0..1 (Y of BT.601). Only Y goes through the network; Cb/Cr are untouched by it.
  *  - 256 x 256 overlapping tiles; 16 px are trimmed on every interior side when stitching (no seams).
  *  - Skipped below ISO 350. Blend opacity: 35-50% at ISO 350-750, 65-80% above ISO 750, mostly into the shadows.
- *  - One TFLite interpreter (GPU delegate with serialization caching in codeCacheDir, CPU fallback) is created once ([warmUp] at start-up /
- *    when Heavy is chosen); one direct input buffer and one output buffer are reused for every tile.
+ *  - One LiteRT CompiledModel session (GPU with CPU fallback) is created once ([warmUp] at start-up /
+ *    when Heavy is chosen); input/output tensor buffers are reused for every tile.
  *  - Colour noise: [PhotoGpuProcessor.chromaDenoise] (Cb/Cr bilateral, luminance untouched).
  *
  * The model file is NOT bundled: put it at assets/models/ or in the app's files/models/ folder as one of [FILES].
@@ -34,64 +30,57 @@ object DenoiseNet {
     fun assetName(): String? = FILES.firstOrNull { AiModels.has(it) }
     fun available(): Boolean = runCatching { assetName() != null }.getOrDefault(false)
 
-    private const val CACHE_TOKEN = "dncnn_25_v1" // bump it when the model file changes
-
     private val exec = Executors.newSingleThreadExecutor()
-    private var interp: Interpreter? = null
-    private var gpu: GpuDelegate? = null
-    private var modelBuf: ByteBuffer? = null // must stay alive as long as the interpreter
+    private var model: CompiledModel? = null
+    private var inputs: List<TensorBuffer> = emptyList()
+    private var outputs: List<TensorBuffer> = emptyList()
     private var side = 256
-    private lateinit var inBuf: ByteBuffer   // one direct buffer, reused for every tile
-    private lateinit var outBuf: ByteBuffer
-    private lateinit var inF: FloatBuffer
-    private lateinit var outF: FloatBuffer
+    private lateinit var inF: FloatArray
+    private lateinit var outF: FloatArray
 
     /**
-     * The interpreter is created once. The GPU delegate stores its compiled programs in the app's code cache
-     * (serialization params), so shader compilation happens only on the first run after install / model change.
-     * If the GPU delegate can't be used, the same model runs on the CPU.
+     * LiteRT selects the GPU accelerator when available and falls back to CPU if GPU compilation fails.
+     * Tensor buffers are allocated once and reused for all image tiles.
      */
-    @Synchronized private fun session(): Interpreter? {
-        if (interp == null) {
+    @Synchronized private fun session(): CompiledModel? {
+        if (model == null) {
             val name = assetName() ?: return null
-            val bytes = AiModels.bytes(name)
-            val mb = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
-            mb.put(bytes); mb.rewind()
-            var ip: Interpreter
-            try {
-                val g = GpuDelegate(
-                    GpuDelegateFactory.Options().setSerializationParams(AiModels.ctx.codeCacheDir.absolutePath, CACHE_TOKEN)
-                )
-                gpu = g
-                ip = Interpreter(mb, Interpreter.Options().addDelegate(g))
-            } catch (_: Throwable) { // no usable GPU delegate on this phone
-                runCatching { gpu?.close() }
-                gpu = null
-                ip = Interpreter(mb, Interpreter.Options().setNumThreads(4))
+            val m = AiModels.open(name)
+            val input = m.createInputBuffers()
+            val output = m.createOutputBuffers()
+            val inputSize = input[0].readFloat().size
+            val outputSize = output[0].readFloat().size
+            side = Math.round(sqrt(inputSize.toDouble())).toInt().coerceIn(64, 1024)
+            if (inputSize != side * side || outputSize < side * side) {
+                input.forEach { runCatching { it.close() } }
+                output.forEach { runCatching { it.close() } }
+                m.close()
+                throw IllegalStateException("Unsupported DnCNN tensor shape: input=$inputSize output=$outputSize")
             }
-            side = Math.round(sqrt(ip.getInputTensor(0).numElements().toDouble())).toInt().coerceIn(64, 1024)
-            inBuf = ByteBuffer.allocateDirect(side * side * 4).order(ByteOrder.nativeOrder())
-            outBuf = ByteBuffer.allocateDirect(side * side * 4).order(ByteOrder.nativeOrder())
-            inF = inBuf.asFloatBuffer(); outF = outBuf.asFloatBuffer()
-            modelBuf = mb
-            interp = ip
+            inputs = input
+            outputs = output
+            inF = FloatArray(inputSize)
+            outF = FloatArray(outputSize)
+            model = m
         }
-        return interp
+        return model
     }
 
-    private fun runTile(m: Interpreter) {
-        inBuf.rewind(); outBuf.rewind()
-        m.run(inBuf, outBuf)
+    private fun runTile(m: CompiledModel) {
+        inputs[0].writeFloat(inF)
+        m.run(inputs, outputs)
+        val result = outputs[0].readFloat()
+        System.arraycopy(result, 0, outF, 0, min(result.size, outF.size))
     }
 
-    /** Creates the session (and runs one empty tile so the GPU programs are built or loaded from the cache) in the background, once. */
+    /** Creates the session (and runs one empty tile to warm the selected accelerator) in the background, once. */
     fun warmUp() {
-        if (interp != null || !available()) return
+        if (model != null || !available()) return
         exec.execute {
             runCatching {
                 synchronized(this) {
                     val m = session() ?: return@runCatching
-                    for (i in 0 until side * side) inF.put(i, 0.5f)
+                    inF.fill(0.5f)
                     runTile(m)
                 }
             }
@@ -99,9 +88,12 @@ object DenoiseNet {
     }
 
     @Synchronized fun release() {
-        runCatching { interp?.close() }
-        runCatching { gpu?.close() }
-        interp = null; gpu = null; modelBuf = null
+        runCatching { inputs.forEach { it.close() } }
+        runCatching { outputs.forEach { it.close() } }
+        runCatching { model?.close() }
+        model = null
+        inputs = emptyList()
+        outputs = emptyList()
     }
 
     private fun smooth(e0: Float, e1: Float, v: Float): Float {
@@ -141,7 +133,7 @@ object DenoiseNet {
                         val sy = min(ty, th - 1)
                         for (tx in 0 until s) {
                             val p = tilePx[sy * tw + min(tx, tw - 1)]
-                            inF.put(ty * s + tx, (0.299f * ((p shr 16) and 255) + 0.587f * ((p shr 8) and 255) + 0.114f * (p and 255)) / 255f)
+                            inF[ty * s + tx] = (0.299f * ((p shr 16) and 255) + 0.587f * ((p shr 8) and 255) + 0.114f * (p and 255)) / 255f
                         }
                     }
                     runTile(m)
@@ -153,7 +145,7 @@ object DenoiseNet {
                         val p = tilePx[ty * tw + tx]
                         var r = ((p shr 16) and 255) / 255f; var g = ((p shr 8) and 255) / 255f; var b = (p and 255) / 255f
                         val y = 0.299f * r + 0.587f * g + 0.114f * b
-                        val yd = if (OUTPUT_IS_NOISE) y - outF.get(i) else outF.get(i)
+                        val yd = if (OUTPUT_IS_NOISE) y - outF[i] else outF.get(i)
                         val shadow = 1f - smooth(0.2f, 0.7f, y)
                         val a = maxA * (0.4f + 0.6f * shadow) // mostly into the shadows
                         val delta = a * (yd - y) // luminance change only: colour is carried over unchanged
