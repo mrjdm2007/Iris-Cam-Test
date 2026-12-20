@@ -98,6 +98,8 @@ class CameraController(
         fun onBusy(busy: Boolean)
         fun onPhotoCaptured()
         fun onPhotoSaved(uri: Uri?)
+        /** A photo is waiting / being processed: [percent] 0..100, or -1 when it is finished. */
+        fun onProcessing(id: Int, percent: Int) {}
         fun onLongExposure(sec: Int)
         fun onActivePhysicalLensChanged(id: String)
     }
@@ -146,6 +148,7 @@ class CameraController(
         var hdrExposure: FloatArray? = null
         /** Index of the 0 EV (reference) frame in [jpegs]. */
         var hdrRef: Int = 1
+        var id: Int = 0 // processing-queue number
         /** ISO of the (reference) frame, and the Denoise setting at the shutter (0 Off, 1 Basic, 2 Heavy). */
         var iso: Int = 0
         var denoiseMode: Int = 1
@@ -2560,6 +2563,10 @@ class CameraController(
             if (longEndAt != 0L) cancelCapture()
             return
         }
+        if (jobCount.get() >= 3) { // three photos are already waiting / being processed
+            ui.onMessage("3 photos are still processing: wait a moment")
+            return
+        }
         val s = session ?: return
         if (reader == null) return
         val now = SystemClock.elapsedRealtime()
@@ -2924,8 +2931,22 @@ class CameraController(
             busy = false
             handler.post { ui.onBusy(false) }
         }
+        sh.id = jobIds.incrementAndGet()
+        prog(sh, 0)
         jobCount.incrementAndGet()
         procExec.execute { processShot(sh) }
+    }
+
+    private val jobIds = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** Reports processing progress of a shot to the UI ("Processing...27%"). */
+    private fun prog(sh: Shot, percent: Int) { handler.post { ui.onProcessing(sh.id, percent) } }
+
+    /** ISO of the shot: planned value, else the one the camera reported. */
+    private fun effectiveIso(sh: Shot): Int {
+        if (sh.iso > 0) return sh.iso
+        val r = runCatching { sh.result?.get(CaptureResult.SENSOR_SENSITIVITY) }.getOrNull()
+        return r ?: 800
     }
 
     private fun autoPortraitSubject(sh: Shot): Boolean =
@@ -2949,9 +2970,12 @@ class CameraController(
 
     private fun finishLook(bmp0: Bitmap, sh: Shot): Bitmap {
         var bmp = bmp0
+        prog(sh, 66)
         if (heavyPhotoDenoise(sh)) { // normal photo, Heavy: DnCNN on luminance (256 px tiles) + chroma filter, before any look is applied
-            DenoiseNet.denoise(bmp, sh.iso)?.let { d -> bmp0.recycle(); bmp = d }
-        } else if (sh.denoiseMode == 2 && !sh.hdr && sh.iso >= DenoiseNet.MIN_ISO && !DenoiseNet.available()) {
+            val d = DenoiseNet.denoise(bmp, effectiveIso(sh), 0f) { pct -> prog(sh, 66 + pct * 22 / 100) }
+            if (d != null) { bmp0.recycle(); bmp = d }
+            else handler.post { ui.onMessage("Heavy denoise could not run (${DenoiseNet.lastError ?: "no result"}); saved without it") }
+        } else if (sh.denoiseMode == 2 && !sh.hdr && effectiveIso(sh) >= DenoiseNet.MIN_ISO && !DenoiseNet.available()) {
             handler.post { ui.onMessage("Heavy denoise model not found (models/dncnn_25.tflite): using Basic") }
         }
         // The person cut-out only depends on the picture's shape, not its colours, so it is made on another thread
@@ -3071,6 +3095,7 @@ class CameraController(
 
     private fun processShot(sh: Shot) {
         var saved: Uri? = null
+        prog(sh, 5)
         try {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val base = "IMG_${stamp}_L${sh.lens}"
@@ -3124,6 +3149,7 @@ class CameraController(
         } finally {
             if (sh.format == ImageFormat.RAW_SENSOR) busy = false
             jobCount.decrementAndGet()
+            handler.post { ui.onProcessing(sh.id, -1) }
             val u = saved
             if (u != null) lastPhotoUri = u
             handler.post {
@@ -3167,7 +3193,7 @@ class CameraController(
      */
     private fun hdrDenoise(sh: Shot): Float = when {
         sh.denoiseMode == 0 -> 0f
-        sh.denoiseMode == 2 -> 0f // Heavy: luminance is left alone, only colour noise is smoothed (hdrChromaDenoise)
+        sh.denoiseMode == 2 -> 1.0f // Heavy: the edge-preserving denoise runs too; DnCNN and the colour filter follow on the fused picture
         cfg.nrOff || (cfg.sensorOutput && cfg.sensorDisableNr) -> 0.2f
         else -> when (cfg.photoNr.coerceIn(0, 2)) { 0 -> 0.5f; 1 -> 1.0f; else -> 1.8f }
     }
@@ -3183,17 +3209,28 @@ class CameraController(
         }
     }
 
-    private fun heavyPhotoDenoise(sh: Shot): Boolean = sh.denoiseMode == 2 && !sh.hdr && sh.iso >= DenoiseNet.MIN_ISO && DenoiseNet.available()
+    private fun heavyPhotoDenoise(sh: Shot): Boolean = sh.denoiseMode == 2 && !sh.hdr && effectiveIso(sh) >= DenoiseNet.MIN_ISO && DenoiseNet.available()
 
     private fun fuseShot(sh: Shot): MertensHdr.Result? {
-        return try {
+        prog(sh, 12)
+        val fused = try {
             MertensHdr.fuse(sh.jpegs, sh.hdrRef, sh.rotDeg, sh.hdrExposure, sh.hdrFactor, hdrDenoise(sh), hdrChromaDenoise(sh),
                 (sh.cutout ?: CutoutCache.fresh(4_000L))?.let { HdrMasks.Upright(it.mask, it.w, it.h) })
         } catch (t: Throwable) {
             Log.w("IrisCam", "Mertens fusion failed", t)
             handler.post { ui.onMessage("HDR fusion failed (${t.javaClass.simpleName}); using the normal 0 EV frame") }
             null
+        } ?: return null
+        prog(sh, 60)
+        if (sh.denoiseMode != 2 || !DenoiseNet.available()) return fused
+        // Heavy: DnCNN on the luminance of the FUSED picture (the frames themselves stay untouched), always at least 55%
+        val d = DenoiseNet.denoise(fused.bitmap, maxOf(effectiveIso(sh), DenoiseNet.MIN_ISO), 0.55f) { pct -> prog(sh, 60 + pct * 28 / 100) }
+        if (d == null) {
+            handler.post { ui.onMessage("Heavy denoise could not run (${DenoiseNet.lastError ?: "no result"}); saved without it") }
+            return fused
         }
+        fused.bitmap.recycle()
+        return MertensHdr.Result(d, fused.gainMap, fused.ghostFraction, fused.shifts)
     }
 
     /** Fuses, encodes and saves the bracket. Returns the saved Uri, or null if fusion was not possible. */
@@ -3214,7 +3251,7 @@ class CameraController(
                 when {
                     blob == null -> ui.onMessage("HDR fusion saved (no gain map could be added)")
                     UltraHdr.recognised(blob) == false -> ui.onMessage("Saved, but this phone's decoder didn't report an HDR gain map")
-                    else -> ui.onMessage("Fused 3-frame Ultra HDR saved to Pictures/Iris Cam")
+                    else -> {} // saved: the progress pill just disappears
                 }
             }
         } catch (t: Throwable) {
@@ -3268,6 +3305,7 @@ class CameraController(
     }
 
     private fun saveBytes(bytes: ByteArray, name: String, sh: Shot? = null): Uri {
+        sh?.let { prog(it, 92) }
         val uri = newImageUri(name, "image/jpeg")
         ctx.contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
         writeExif(uri, sh)
@@ -3276,6 +3314,7 @@ class CameraController(
     }
 
     private fun saveBitmap(bmp: Bitmap, name: String, q: Int, sh: Shot? = null): Uri {
+        sh?.let { prog(it, 92) }
         val uri = newImageUri(name, "image/jpeg")
         ctx.contentResolver.openOutputStream(uri)!!.use { bmp.compress(Bitmap.CompressFormat.JPEG, q, it) }
         writeExif(uri, sh)

@@ -772,6 +772,68 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Minimal monochrome shutter/video glyph used by the photo/video mode switch. */
+
+    /** Photo / video pill switch: a dark pill with a round amber thumb that slides under the active mode's icon. */
+    private class ModeSwitch(context: Context) : TextView(context) {
+        private val d = context.resources.displayMetrics.density
+        private val pill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF222222.toInt() }
+        private val thumb = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE8C26C.toInt() }
+        private val dark = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF3F2E06.toInt() }
+        private val cream = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFEDE3D3.toInt() }
+        private val hole = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE8C26C.toInt(); style = Paint.Style.STROKE }
+        private var pos = 0f // 0 = photo (thumb left) .. 1 = video (thumb right)
+        private var target = 0f
+        private var anim: android.animation.ValueAnimator? = null
+        private val path = android.graphics.Path()
+        init { isClickable = true; isFocusable = true }
+
+        fun setPhoto(photo: Boolean, animate: Boolean = true) {
+            val t = if (photo) 0f else 1f
+            if (t == target) return
+            target = t
+            anim?.cancel()
+            if (!animate) { pos = t; invalidate(); return }
+            anim = android.animation.ValueAnimator.ofFloat(pos, t).apply {
+                duration = 180
+                addUpdateListener { pos = it.animatedValue as Float; invalidate() }
+                start()
+            }
+        }
+
+        override fun onMeasure(w: Int, h: Int) = setMeasuredDimension((88 * d).toInt(), (42 * d).toInt())
+
+        private fun camera(c: android.graphics.Canvas, cx: Float, cy: Float, s: Float, body: Paint, lens: Paint) {
+            val w = s * 1.15f; val h = s * 0.82f
+            c.drawRoundRect(cx - w / 2, cy - h / 2 + s * 0.06f, cx + w / 2, cy + h / 2 + s * 0.06f, s * 0.12f, s * 0.12f, body)
+            c.drawRoundRect(cx - s * 0.22f, cy - h / 2 - s * 0.08f, cx + s * 0.22f, cy - h / 2 + s * 0.14f, s * 0.06f, s * 0.06f, body)
+            lens.strokeWidth = s * 0.14f
+            c.drawCircle(cx, cy + s * 0.08f, s * 0.2f, lens)
+        }
+
+        private fun video(c: android.graphics.Canvas, cx: Float, cy: Float, s: Float, p: Paint) {
+            val w = s * 0.86f; val h = s * 0.76f
+            c.drawRoundRect(cx - s * 0.62f, cy - h / 2, cx - s * 0.62f + w, cy + h / 2, s * 0.14f, s * 0.14f, p)
+            path.reset()
+            path.moveTo(cx + s * 0.34f, cy - s * 0.12f); path.lineTo(cx + s * 0.62f, cy - s * 0.3f)
+            path.lineTo(cx + s * 0.62f, cy + s * 0.3f); path.lineTo(cx + s * 0.34f, cy + s * 0.12f); path.close()
+            c.drawPath(path, p)
+        }
+
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            val w = width.toFloat(); val h = height.toFloat()
+            val r = h / 2f
+            canvas.drawRoundRect(0f, 0f, w, h, r, r, pill)
+            val tx = r + (w - 2 * r) * pos
+            canvas.drawCircle(tx, r, r, thumb)
+            val ic = h * 0.30f
+            val leftC = r; val rightC = w - r
+            // photo icon (left): dark on the thumb, cream otherwise; video icon (right) the other way round
+            val photoOn = pos < 0.5f
+            camera(canvas, leftC, r, ic, if (photoOn) dark else cream, if (photoOn) hole else Paint(hole).apply { color = 0xFF222222.toInt(); strokeWidth = ic * 0.14f; style = Paint.Style.STROKE })
+            video(canvas, rightC, r, ic, if (photoOn) cream else dark)
+        }
+    }
+
     private class CameraModeIconDrawable(context: Context, private val photo: Boolean) : android.graphics.drawable.Drawable() {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
@@ -1816,6 +1878,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setOnClickListener { cam.toggleAeLock() }
         }
         val expStrip = strip(null, expSlider, aeButton) // no EXPOSURE label: the slider gets the room
+        // compact: a shorter wheel and a snug lock button, so the panel leaves room for the shutter
+        (expSlider.layoutParams as LinearLayout.LayoutParams).width = dp(if (isPortrait()) 150 else 210)
+        aeButton.setPadding(dp(4), dp(8), dp(4), dp(8))
 
         exposureSummary = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1874,7 +1939,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         drag("thumb", thumb, dp(52), dp(52), Gravity.END or Gravity.BOTTOM, 0, 0, dp(166), dp(22))
 
-        modeChip = chip("") { switchMode() }
+        modeChip = ModeSwitch(this).apply { setOnClickListener { switchMode() } }
         drag("mode", modeChip, WRAP, WRAP, Gravity.END or Gravity.BOTTOM, 0, 0, dp(70), dp(88))
 
         countdownText = TextView(this).apply {
@@ -2343,7 +2408,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         "rackPanel" to intArrayOf(760, 1750, 960, 1940),
         "rec" to intArrayOf(658, 2103, 852, 2297),
         "thumb" to intArrayOf(875, 2298, 1015, 2440),
-        "mode" to intArrayOf(875, 2126, 1004, 2254)
+        "mode" to intArrayOf(875, 2130, 1123, 2248)
     ) else mapOf(
         // reference landscape screenshot (2576 x 1158)
         "toolFast" to intArrayOf(160, 257, 347, 352),
@@ -2364,7 +2429,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         "rackPanel" to intArrayOf(2128, 868, 2375, 1148),
         "rec" to intArrayOf(1715, 935, 1919, 1139),
         "thumb" to intArrayOf(1962, 955, 2102, 1095),
-        "mode" to intArrayOf(1969, 788, 2098, 917)
+        "mode" to intArrayOf(1960, 800, 2208, 918)
     )
 
     @Suppress("DEPRECATION")
@@ -3130,9 +3195,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // The previous layout schema stored overlapping panel coordinates. Rebase those
         // coordinates once so the new Material control dock starts from a clean layout.
         val prefs = layoutPrefs()
-        if (prefs.getInt("layout_schema", 0) < 9) {
+        if (prefs.getInt("layout_schema", 0) < 10) {
             // schema 4: new default layout (the reference portrait / landscape screenshots)
-            prefs.edit().clear().putInt("layout_schema", 9).apply()
+            prefs.edit().clear().putInt("layout_schema", 10).apply()
         }
         frames.forEach { f ->
             f.setPanelSizePercent(prefs.getInt("size_${f.key}", 50))
@@ -3790,19 +3855,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         setActive(filtersChip, cfg.filterId != 0)
         setActive(gridChip, cfg.grid != 0)
         setActive(toolsChip, false)
-        modeChip.text = ""
         modeChip.contentDescription = if (photo) "Switch to video mode" else "Switch to photo mode"
-        modeChip.textSize = 25f
-        modeChip.setPadding(dp(10), dp(4), dp(10), dp(4))
-        modeChip.minWidth = dp(48)
-        modeChip.minHeight = dp(48)
-        modeChip.gravity = Gravity.CENTER
-        modeChip.setCompoundDrawablesRelativeWithIntrinsicBounds(
-            null, null,
-            if (photo) CameraModeIconDrawable(this, true) else CameraModeIconDrawable(this, false),
-            null
-        )
-        setActive(modeChip, false)
+        (modeChip as ModeSwitch).setPhoto(photo)
         val pullVis = if (photo || !dollyOn()) View.GONE else View.VISIBLE
         if (::rackPanel.isInitialized) rackPanel.visibility = pullVis
         zoomPresetChips.forEach { (value, chip) ->
@@ -5658,6 +5712,55 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     override fun onClipSaved() {
         loadLatestClip()
+    }
+
+    // ---------- "Processing...27%" pills: one per photo that is waiting / being processed ----------
+
+    private class ProcJob(val view: TextView, var target: Int = 0, var shown: Int = 0)
+    private val procJobs = LinkedHashMap<Int, ProcJob>()
+    private var procBox: LinearLayout? = null
+    private var procTicks = 0
+    private val procTicker = object : Runnable {
+        override fun run() {
+            procTicks++
+            procJobs.values.forEach { j ->
+                if (j.shown < j.target) j.shown = minOf(j.target, j.shown + maxOf(1, (j.target - j.shown) / 3))
+                else if (j.shown < j.target + 12 && j.shown < 96 && j.target > 0 && procTicks % 3 == 0) j.shown++ // creeps on between the real steps
+                j.view.text = "Processing...${j.shown}%"
+            }
+            if (procJobs.isNotEmpty()) root.postDelayed(this, 250L)
+        }
+    }
+
+    override fun onProcessing(id: Int, percent: Int) {
+        runOnUiThread {
+            if (percent < 0) {
+                procJobs.remove(id)?.let { procBox?.removeView(it.view) }
+                return@runOnUiThread
+            }
+            var box = procBox
+            if (box == null) {
+                box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
+                root.addView(box, lp(WRAP, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, dp(150), 0, 0))
+                procBox = box
+            }
+            val boxView: LinearLayout = box!!
+            val job = procJobs.getOrPut(id) {
+                val tv = TextView(this).apply {
+                    textSize = 12f
+                    setTextColor(Color.WHITE)
+                    text = "Processing...0%"
+                    setPadding(dp(12), dp(5), dp(12), dp(5))
+                    background = roundBg(0xCC1E1E22.toInt(), 14, 0x55FFFFFF)
+                }
+                boxView.addView(tv, LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(4) })
+                val wasIdle = procJobs.isEmpty()
+                ProcJob(tv).also { if (wasIdle) root.postDelayed(procTicker, 250L) }
+            }
+            job.target = maxOf(job.target, percent)
+            job.view.text = "Processing...${job.shown}%"
+            if (procJobs.size == 1 && percent >= 0) root.removeCallbacks(procTicker).also { root.postDelayed(procTicker, 250L) }
+        }
     }
 
     override fun onPhotoSaved(uri: Uri?) {

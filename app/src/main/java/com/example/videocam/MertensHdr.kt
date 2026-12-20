@@ -129,7 +129,7 @@ object MertensHdr {
         val faceUp = HdrMasks.combine(HdrMasks.faces(jpegs[ref], rotN), person, 0.7f)
         val faceMask = faceUp?.let { HdrMasks.toSensor(it, rotN, ww, wh) }
         val skyMask = HdrMasks.sky(work[ref], ww, wh, rotN, faceMask)
-        val params = MertensParams(hdrFactor = hdrFactor, ghostMargin = 8, denoise = denoise, chromaDenoise = chromaDenoise, weightBlur = 7, sigma = 0.23f, faceMask = faceMask, skyMask = skyMask)
+        val params = MertensParams(hdrFactor = hdrFactor, ghostMargin = 8, denoise = denoise, chromaDenoise = chromaDenoise, chromaKeep = (0.30f + 0.04f * (jpegs.size - 3)).coerceIn(0.3f, 0.5f), weightBlur = 3, faceMask = faceMask, skyMask = skyMask)
         val prep = Mertens.prepare(work.toTypedArray(), ww, wh, ref, exposure, params)
         val t1 = android.os.SystemClock.elapsedRealtime()
 

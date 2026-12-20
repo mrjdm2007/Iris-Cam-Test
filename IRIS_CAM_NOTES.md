@@ -411,3 +411,19 @@ uses it to refine its matte.
 
 - Build fix: `org.tensorflow:tensorflow-lite(-gpu)` removed (LiteRT 2.1.0 already bundles org.tensorflow.lite.Interpreter/DataType/Tensor, so both together fail the duplicate-class check).
   DnCNN is back on LiteRT's `CompiledModel` with `GpuOptions(serializationDir = codeCacheDir, modelCacheKey = "dncnn_25_v1", serializeProgramCache = true)` (checked against the v2.1.0 sources).
+
+## v49
+
+- Heavy denoise: DnCNN opacity raised (55-75% ISO 350-750, 85-100% above), HDR Heavy now also runs DnCNN on the fused picture (min 55%) plus the GPU edge-preserving denoise
+  (before, HDR Heavy only had the chroma filter, ISO-gated from 400). Errors are shown ("Heavy denoise could not run (...)"). ISO falls back to the capture result, then 800.
+- HDR colour: each frame's tint (3 channel gains) and saturation are matched to the 0 EV frame (work size in `Mertens.matchColours`, full size in the pyramid shader);
+  chromaKeep rises with the frame count (0.6 at 3 frames, 0.75 at 6).
+- Processing pills ("Processing...27%") replace the saved messages; more than 3 photos pending blocks the shutter (`jobCount`).
+- Photo/video pill switch (`ModeSwitch`); the exposure panel is shorter (wheel 150 dp portrait); layout schema 10.
+
+## v50 (halos / artificial HDR look)
+
+- Cause of the halos: weights are computed at ~1024 px and were blurred more (weightBlur 7) and sampled bilinearly at the full-size pyramid levels, so a weight transition could cross a real edge (bright sky vs. dark object).
+  Now: fine levels (>= half working width) upsample the weights EDGE-AWARE (joint bilateral guided by the reference frame's luminance pyramid; same guide for all frames, so the weights still sum to 1). Coarse levels stay plain bilinear.
+- weightBlur back to 3, exposure sigma back to 0.2, sharpen 0.5 -> 0.25, chromaKeep 0.6..0.85 -> 0.30..0.50 (the half-size colour reference could bleed colour across edges).
+- The reference frame is processed first in the GPU pass (it builds the guide pyramid).

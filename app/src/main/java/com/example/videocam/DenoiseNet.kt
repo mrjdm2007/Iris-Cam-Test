@@ -28,6 +28,8 @@ object DenoiseNet {
     const val OUTPUT_IS_NOISE = false
     const val MIN_ISO = 350
     private const val TRIM = 16
+    /** Last problem (shown to the user when Heavy could not run). */
+    @Volatile var lastError: String? = null
 
     fun assetName(): String? = FILES.firstOrNull { AiModels.has(it) }
     fun available(): Boolean = runCatching { assetName() != null }.getOrDefault(false)
@@ -65,7 +67,7 @@ object DenoiseNet {
             val name = assetName() ?: return null
             val m = open(name)
             ins = m.createInputBuffers(); outs = m.createOutputBuffers()
-            side = Math.round(sqrt(ins[0].readFloat().size.toDouble())).toInt().coerceIn(64, 1024)
+            side = 256 // DnCNN-25 is exported for a fixed 256 x 256 x 1 input
             tensor = FloatArray(side * side)
             model = m
         }
@@ -102,22 +104,23 @@ object DenoiseNet {
         return t * t * (3f - 2f * t)
     }
 
-    /** Share of the denoised luminance blended back: 35-50% at ISO 350-750, 65-80% above ISO 750. */
+    /** Share of the denoised luminance blended back: 55-75% at ISO 350-750, 85-100% above ISO 750 (the first values were too gentle: grain stayed visible). */
     fun opacity(iso: Int): Float = when {
         iso < MIN_ISO -> 0f
-        iso <= 750 -> 0.35f + 0.15f * (iso - MIN_ISO) / (750 - MIN_ISO).toFloat()
-        else -> 0.65f + 0.15f * ((iso - 750) / 2450f).coerceIn(0f, 1f)
+        iso <= 750 -> 0.55f + 0.20f * (iso - MIN_ISO) / (750 - MIN_ISO).toFloat()
+        else -> 0.85f + 0.15f * ((iso - 750) / 2450f).coerceIn(0f, 1f)
     }
 
     /** Returns a denoised copy of [src] (luminance by DnCNN, colour by the GLSL chroma filter), or null. [src] is not touched. */
-    @Synchronized fun denoise(src: Bitmap, iso: Int): Bitmap? {
-        if (iso < MIN_ISO || src.isRecycled || !available()) return null
+    @Synchronized fun denoise(src: Bitmap, iso: Int, minOpacity: Float = 0f, onProgress: ((Int) -> Unit)? = null): Bitmap? {
+        if ((iso < MIN_ISO && minOpacity <= 0f) || src.isRecycled || !available()) return null
+        lastError = null
         return try {
             val m = session() ?: return null
             val w = src.width; val h = src.height
             val s = side
             val core = s - 2 * TRIM
-            val maxA = opacity(iso)
+            val maxA = maxOf(opacity(iso), minOpacity)
             val out = src.copy(Bitmap.Config.ARGB_8888, true) ?: return null
             val tilePx = IntArray(s * s)
             val outPx = IntArray(core.coerceAtMost(w) * core.coerceAtMost(h))
@@ -148,7 +151,7 @@ object DenoiseNet {
                         val y = 0.299f * r + 0.587f * g + 0.114f * b
                         val yd = if (OUTPUT_IS_NOISE) y - res[i] else res[i]
                         val shadow = 1f - smooth(0.2f, 0.7f, y)
-                        val a = maxA * (0.4f + 0.6f * shadow) // mostly into the shadows
+                        val a = maxA * (0.55f + 0.45f * shadow) // strongest in the shadows
                         val delta = a * (yd - y) // luminance change only: colour is carried over unchanged
                         r += delta; g += delta; b += delta
                         outPx[(yy - cy) * cw + (xx - cx)] = (0xFF shl 24) or
@@ -158,12 +161,14 @@ object DenoiseNet {
                     cx += core
                 }
                 cy += core
+                onProgress?.invoke((cy.coerceAtMost(h) * 100L / h).toInt())
             }
             // colour noise: one GLSL bilateral pass on Cb/Cr, strength follows the same ISO ladder
-            val c = PhotoGpuProcessor.chromaDenoise(out, (maxA * 1.15f).coerceIn(0.3f, 0.95f))
+            val c = PhotoGpuProcessor.chromaDenoise(out, (maxA * 1.15f).coerceIn(0.45f, 1f))
             if (c != null) { out.recycle(); c } else out
         } catch (t: Throwable) {
             android.util.Log.w("IrisCam", "Heavy denoise failed", t)
+            lastError = t.javaClass.simpleName + (t.message?.let { ": " + it.take(80) } ?: "")
             release()
             null
         }

@@ -88,7 +88,7 @@ class MertensParams(
     /** GPU finish: edge-preserving noise reduction (1 = normal, 0 = off) and gentle detail sharpening (0..1). */
     val denoise: Float = 1f,
     val chromaDenoise: Float = 0f,
-    val sharpen: Float = 0.5f,
+    val sharpen: Float = 0.25f,
     /** Working-size masks in sensor orientation, 0..1: faces / people and sky. Null = none. */
     val faceMask: FloatArray? = null,
     val skyMask: FloatArray? = null,
@@ -98,6 +98,8 @@ class MertensParams(
     val skyHold: Float = 0.7f,
     /** Colour fidelity: 0..1 share of the (colour-true) weighted average's chromaticity kept in the pyramid result. */
     val chromaKeep: Float = 0.6f,
+    /** Match each frame's tint and saturation to the reference before fusing. */
+    val colorMatch: Boolean = true,
     /** false = raw Mertens result, no tone finish (used to compare against reference implementations). */
     val finish: Boolean = true,
     /** keeps the ghost masks in the result (tests only) */
@@ -133,6 +135,11 @@ class MertensPrepared internal constructor(
     var chromaKeep = 0f
     /** Chroma-only micro-denoise strength 0..0.5 (Heavy HDR denoise; scaled by ISO). */
     var chromaDn = 0f
+    /** Per frame: channel gains and saturation factor that bring its colours to the reference frame's. */
+    var colorGain: Array<FloatArray>? = null
+    /** Working-size luminance (0..255) of the reference frame: guide for the edge-aware weight upsampling. */
+    var refLuma: ByteArray? = null
+    var colorSat: FloatArray? = null
     /** w*h RGBA: R = face / person, G = sky. Null = none. */
     var maskBytes: ByteArray? = null
 }
@@ -921,6 +928,17 @@ object Mertens {
             }
         }
 
+        // ---- colour match: wide brackets (5-6 frames) otherwise drift in tint / saturation between frames ----
+        val cGain = Array(count) { floatArrayOf(1f, 1f, 1f) }
+        val cSat = FloatArray(count) { 1f }
+        if (p.colorMatch && count > 2) {
+            for (k in 0 until count) {
+                if (k == ref) continue
+                matchColours(al[ref], al[k], n, cGain[k], cSat, k)
+                alLuma[k] = lumaOf(al[k])
+            }
+        }
+
         // ---- weights: pass 1 (sum over frames, for the per-pixel normalisation) ----
         val gray = FloatArray(n)
         val raw = FloatArray(n)
@@ -1044,6 +1062,9 @@ object Mertens {
         prepared.sharpen = p.sharpen
         prepared.chromaKeep = p.chromaKeep
         prepared.chromaDn = p.chromaDenoise
+        prepared.colorGain = cGain
+        prepared.refLuma = alLuma[ref]
+        prepared.colorSat = cSat
         if (p.faceMask != null || p.skyMask != null) {
             val mb = ByteArray(n * 4)
             for (i in 0 until n) {
@@ -1060,6 +1081,64 @@ object Mertens {
      * does not change with exposure, so where frames are not clipped we take the colour they agree on and give it to the
      * fused luminance. Luma-neutral: only chroma moves, so the tone the pyramid produced is untouched.
      */
+    /**
+     * Estimates, on pixels that are well exposed in both frames, per-channel gains (tint) and a saturation factor that make
+     * [frame] look like [ref], then applies them to [frame] in place. The gains / factor are returned for the full-size GPU pass.
+     */
+    private fun matchColours(ref: IntArray, frame: IntArray, n: Int, gains: FloatArray, sats: FloatArray, k: Int) {
+        val step = max(1, n / 80000)
+        var cnt = 0
+        var y0s = 0.0; var r0s = 0.0; var g0s = 0.0; var b0s = 0.0
+        var y1s = 0.0; var r1s = 0.0; var g1s = 0.0; var b1s = 0.0
+        var i = 0
+        while (i < n) {
+            val a = ref[i]; val b = frame[i]
+            val ar = ((a shr 16) and 255) / 255f; val ag = ((a shr 8) and 255) / 255f; val ab = (a and 255) / 255f
+            val br = ((b shr 16) and 255) / 255f; val bg = ((b shr 8) and 255) / 255f; val bb = (b and 255) / 255f
+            val ya = 0.299f * ar + 0.587f * ag + 0.114f * ab
+            val yb = 0.299f * br + 0.587f * bg + 0.114f * bb
+            if (ya in 0.12f..0.88f && yb in 0.12f..0.88f) {
+                cnt++
+                y0s += ya; r0s += ar; g0s += ag; b0s += ab
+                y1s += yb; r1s += br; g1s += bg; b1s += bb
+            }
+            i += step
+        }
+        if (cnt < 1500) return
+        gains[0] = ((r0s * y1s) / (y0s * r1s)).toFloat().coerceIn(0.85f, 1.18f)
+        gains[1] = ((g0s * y1s) / (y0s * g1s)).toFloat().coerceIn(0.85f, 1.18f)
+        gains[2] = ((b0s * y1s) / (y0s * b1s)).toFloat().coerceIn(0.85f, 1.18f)
+        var c0 = 0.0; var c1 = 0.0
+        i = 0
+        while (i < n) {
+            val a = ref[i]; val b = frame[i]
+            val ar = ((a shr 16) and 255) / 255f; val ag = ((a shr 8) and 255) / 255f; val ab = (a and 255) / 255f
+            val br = ((b shr 16) and 255) / 255f * gains[0]; val bg = ((b shr 8) and 255) / 255f * gains[1]; val bb = (b and 255) / 255f * gains[2]
+            val ya = 0.299f * ar + 0.587f * ag + 0.114f * ab
+            val yb = 0.299f * br + 0.587f * bg + 0.114f * bb
+            if (ya in 0.12f..0.88f && yb in 0.12f..0.88f) {
+                c0 += abs(ar - ya) + abs(ag - ya) + abs(ab - ya)
+                c1 += abs(br - yb) + abs(bg - yb) + abs(bb - yb)
+            }
+            i += step
+        }
+        sats[k] = if (c1 > 1e-6) (c0 / c1).toFloat().coerceIn(0.9f, 1.6f) else 1f
+        val s = sats[k]
+        MPar.rows(n) { s0, e0 ->
+            for (j in s0 until e0) {
+                val q = frame[j]
+                val r = ((q shr 16) and 255) * (1f / 255f) * gains[0]
+                val g = ((q shr 8) and 255) * (1f / 255f) * gains[1]
+                val b = (q and 255) * (1f / 255f) * gains[2]
+                val y = 0.299f * r + 0.587f * g + 0.114f * b
+                val rr = ((y + (r - y) * s) * 255f + 0.5f).toInt().coerceIn(0, 255)
+                val gg = ((y + (g - y) * s) * 255f + 0.5f).toInt().coerceIn(0, 255)
+                val bb2 = ((y + (b - y) * s) * 255f + 0.5f).toInt().coerceIn(0, 255)
+                frame[j] = (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb2
+            }
+        }
+    }
+
     private fun chromaRestore(fused: Array<FloatArray>, al: Array<IntArray>, wb: Array<FloatArray>, n: Int, strength: Float, sky: FloatArray?, skyHold: Float) {
         val fr = fused[0]
         val fg = fused[1]

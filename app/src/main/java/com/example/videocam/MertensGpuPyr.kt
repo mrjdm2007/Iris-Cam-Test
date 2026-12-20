@@ -32,28 +32,57 @@ internal object MertensGpuPyr {
 
     private const val FS_DOWN = """#version 300 es
 precision highp float;
-uniform sampler2D uSrc;uniform vec2 uSrcSize;uniform vec2 uDstSize;uniform vec2 uShift;uniform float uBgr;
+uniform sampler2D uSrc;uniform vec2 uSrcSize;uniform vec2 uDstSize;uniform vec2 uShift;uniform float uBgr;uniform vec3 uCg;uniform float uCs;
 out vec4 o;
-vec3 ld(vec2 p){vec3 c=texture(uSrc,p/uSrcSize).rgb;return uBgr>0.5?c.bgr:c;}
+vec3 ld(vec2 p){vec3 c=texture(uSrc,p/uSrcSize).rgb;if(uBgr>0.5){c=c.bgr*uCg;float yy=dot(c,vec3(0.299,0.587,0.114));c=yy+(c-yy)*uCs;}return c;}
 void main(){
   vec2 p=gl_FragCoord.xy*(uSrcSize/uDstSize)+uShift;
   vec3 a=ld(p+vec2(-0.75,-0.75))+ld(p+vec2(0.75,-0.75))+ld(p+vec2(-0.75,0.75))+ld(p+vec2(0.75,0.75));
   o=vec4(a*0.25,1.0);
 }"""
 
+    /** Luminance of the reference frame (the guide for the edge-aware weight upsampling). */
+    private const val FS_GLUMA = """#version 300 es
+precision highp float;
+uniform sampler2D uSrc;uniform vec2 uSize;
+out vec4 o;
+void main(){
+  vec3 c=texture(uSrc,gl_FragCoord.xy/uSize).bgr;
+  o=vec4(dot(c,vec3(0.299,0.587,0.114)),0.0,0.0,1.0);
+}"""
+
+    /**
+     * Adds weight * Laplacian of one level. The weights live at working size; where a level is (almost) that fine they are
+     * upsampled EDGE-AWARE (joint bilateral, guided by the reference frame's luminance), so a weight transition never crosses
+     * a real edge: that is what removes the halos. The guide is the same for every frame, so the weights still sum to 1.
+     */
     private const val FS_ACC = """#version 300 es
 precision highp float;
-uniform sampler2D uCur;uniform sampler2D uNext;uniform sampler2D uW;
-uniform vec2 uSize;uniform vec2 uShift;uniform float uBgr;uniform float uTop;
+uniform sampler2D uCur;uniform sampler2D uNext;uniform sampler2D uW;uniform sampler2D uGuide;uniform sampler2D uGL;
+uniform vec2 uSize;uniform vec2 uShift;uniform float uBgr;uniform float uTop;uniform vec3 uCg;uniform float uCs;
+uniform vec2 uWork;uniform float uGuided;
 out vec4 o;
 float wgt(vec2 uv){
   vec2 d=0.5/uSize;
-  return 0.25*(texture(uW,uv+vec2(-d.x,-d.y)).r+texture(uW,uv+vec2(d.x,-d.y)).r+texture(uW,uv+vec2(-d.x,d.y)).r+texture(uW,uv+vec2(d.x,d.y)).r);
+  float bil=0.25*(texture(uW,uv+vec2(-d.x,-d.y)).r+texture(uW,uv+vec2(d.x,-d.y)).r+texture(uW,uv+vec2(-d.x,d.y)).r+texture(uW,uv+vec2(d.x,d.y)).r);
+  if(uGuided<0.5)return bil;
+  vec2 wp=uv*uWork-0.5;vec2 i0=floor(wp);vec2 f=wp-i0;
+  float yc=texture(uGuide,uv).r;
+  float tot=0.0;float nrm=0.0;
+  for(int j=0;j<2;j++){for(int i=0;i<2;i++){
+    vec2 q=(clamp(i0+vec2(float(i),float(j)),vec2(0.0),uWork-1.0)+0.5)/uWork;
+    float bw=(i==0?1.0-f.x:f.x)*(j==0?1.0-f.y:f.y);
+    float dy=texture(uGL,q).r-yc;
+    float rw=bw*exp(dy*dy*-50.0);
+    tot+=rw*texture(uW,q).r;nrm+=rw;
+  }}
+  float g=tot/max(nrm,1e-4);
+  return mix(bil,g,smoothstep(0.0,0.05,nrm));
 }
 void main(){
   vec2 uv=gl_FragCoord.xy/uSize;
   vec3 c=texture(uCur,(gl_FragCoord.xy+uShift)/uSize).rgb;
-  if(uBgr>0.5)c=c.bgr;
+  if(uBgr>0.5){c=c.bgr*uCg;float yy=dot(c,vec3(0.299,0.587,0.114));c=yy+(c-yy)*uCs;}
   vec3 l=uTop>0.5?c:c-texture(uNext,uv).rgb;
   o=vec4(l*wgt(uv),0.0);
 }"""
@@ -227,6 +256,7 @@ void main(){
             val pAcc = program(FS_ACC).also { if (it != 0) progs.add(it) }
             val pColl = program(FS_COLL).also { if (it != 0) progs.add(it) }
             val pFin = program(finalShader()).also { if (it != 0) progs.add(it) }
+            val pGl = program(FS_GLUMA).also { if (it != 0) progs.add(it) }
             if (pDown == 0 || pAcc == 0 || pColl == 0 || pFin == 0) return false
 
             val quad = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
@@ -260,6 +290,17 @@ void main(){
             for (l in 0..top) { target(rT[l], lv[l][0], lv[l][1]); clear() }
             target(nT, lv[1][0], lv[1][1]); clear()
 
+            // guide pyramid (reference frame luminance, one channel) + the reference luminance at working size
+            var guided = pGl != 0 && prep.refLuma != null
+            val gdT = IntArray(top + 1)
+            var lumaTex = 0
+            if (guided) {
+                for (l in 0..top) gdT[l] = newTex(lv[l][0], lv[l][1], GLES30.GL_R16F, GLES30.GL_RED, GLES30.GL_HALF_FLOAT, true).also { texs.add(it) }
+                GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
+                val lb = ByteBuffer.allocateDirect(w * h).order(ByteOrder.nativeOrder())
+                lb.put(prep.refLuma!!, 0, w * h).position(0)
+                lumaTex = newTex(w, h, GLES30.GL_R8, GLES30.GL_RED, GLES30.GL_UNSIGNED_BYTE, false, lb).also { texs.add(it) }
+            }
             val frameTex = newTex(fw, fh, GLES30.GL_RGBA8, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, true).also { texs.add(it) }
             val wTex = newTex(w, h, GLES30.GL_R16F, GLES30.GL_RED, GLES30.GL_FLOAT, true).also { texs.add(it) }
             val wBuf = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
@@ -271,8 +312,11 @@ void main(){
             GLES30.glUniform1i(u(pDown, "uSrc"), 0)
             GLES30.glUseProgram(pAcc)
             GLES30.glUniform1i(u(pAcc, "uCur"), 0); GLES30.glUniform1i(u(pAcc, "uNext"), 1); GLES30.glUniform1i(u(pAcc, "uW"), 2)
+            GLES30.glUniform1i(u(pAcc, "uGuide"), 3); GLES30.glUniform1i(u(pAcc, "uGL"), 4)
+            GLES30.glUniform2f(u(pAcc, "uWork"), w.toFloat(), h.toFloat())
 
-            for (k in 0 until count) {
+            val order = listOf(prep.ref) + (0 until count).filter { it != prep.ref }
+            for (k in order) {
                 // frame k, strip by strip, into the single full-size frame texture (the CPU never holds more than one strip)
                 var y = 0
                 while (y < fh) {
@@ -289,9 +333,32 @@ void main(){
                 GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R16F, w, h, 0, GLES30.GL_RED, GLES30.GL_FLOAT, wBuf)
                 val fdx = prep.shifts[k][0] * sx
                 val fdy = prep.shifts[k][1] * sy
+                val cg = prep.colorGain?.get(k) ?: floatArrayOf(1f, 1f, 1f)
+                val cs = prep.colorSat?.get(k) ?: 1f
 
-                // Gaussian pyramid of the (aligned) frame
                 GLES30.glDisable(GLES30.GL_BLEND)
+                if (k == prep.ref && guided) { // the reference frame comes first: build the guide pyramid from it
+                    GLES30.glUseProgram(pGl)
+                    GLES30.glUniform1i(u(pGl, "uSrc"), 0)
+                    GLES30.glUniform2f(u(pGl, "uSize"), fw.toFloat(), fh.toFloat())
+                    target(gdT[0], fw, fh)
+                    if (GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) != GLES30.GL_FRAMEBUFFER_COMPLETE) guided = false
+                    else {
+                        bind(0, frameTex)
+                        draw()
+                        GLES30.glUseProgram(pDown)
+                        GLES30.glUniform3f(u(pDown, "uCg"), 1f, 1f, 1f); GLES30.glUniform1f(u(pDown, "uCs"), 1f)
+                        GLES30.glUniform2f(u(pDown, "uShift"), 0f, 0f); GLES30.glUniform1f(u(pDown, "uBgr"), 0f)
+                        for (l in 1..top) {
+                            target(gdT[l], lv[l][0], lv[l][1])
+                            bind(0, gdT[l - 1])
+                            GLES30.glUniform2f(u(pDown, "uSrcSize"), lv[l - 1][0].toFloat(), lv[l - 1][1].toFloat())
+                            GLES30.glUniform2f(u(pDown, "uDstSize"), lv[l][0].toFloat(), lv[l][1].toFloat())
+                            draw()
+                        }
+                    }
+                }
+                // Gaussian pyramid of the (aligned) frame
                 GLES30.glUseProgram(pDown)
                 for (l in 1..top) {
                     val srcSize = lv[l - 1]
@@ -301,6 +368,7 @@ void main(){
                     GLES30.glUniform2f(u(pDown, "uDstSize"), lv[l][0].toFloat(), lv[l][1].toFloat())
                     GLES30.glUniform2f(u(pDown, "uShift"), if (l == 1) fdx else 0f, if (l == 1) fdy else 0f)
                     GLES30.glUniform1f(u(pDown, "uBgr"), if (l == 1) 1f else 0f)
+                    GLES30.glUniform3f(u(pDown, "uCg"), cg[0], cg[1], cg[2]); GLES30.glUniform1f(u(pDown, "uCs"), cs)
                     draw()
                 }
                 // weighted Laplacian of every level added to the result pyramid
@@ -312,15 +380,22 @@ void main(){
                     bind(0, if (l == 0) frameTex else gT[l])
                     bind(1, if (l < top) gT[l + 1] else gT[l])
                     bind(2, wTex)
+                    val useGuide = guided && lv[l][0] * 2 >= w // only the fine levels need edge-aware weights
+                    if (useGuide) { bind(3, gdT[l]); bind(4, lumaTex) }
+                    GLES30.glUniform1f(u(pAcc, "uGuided"), if (useGuide) 1f else 0f)
                     GLES30.glUniform2f(u(pAcc, "uSize"), lv[l][0].toFloat(), lv[l][1].toFloat())
                     GLES30.glUniform2f(u(pAcc, "uShift"), if (l == 0) fdx else 0f, if (l == 0) fdy else 0f)
                     GLES30.glUniform1f(u(pAcc, "uBgr"), if (l == 0) 1f else 0f)
                     GLES30.glUniform1f(u(pAcc, "uTop"), if (l == top) 1f else 0f)
+                    GLES30.glUniform3f(u(pAcc, "uCg"), cg[0], cg[1], cg[2]); GLES30.glUniform1f(u(pAcc, "uCs"), cs)
                     draw()
                 }
                 // plain weighted average at half size (colour reference)
                 target(nT, lv[1][0], lv[1][1])
                 bind(0, gT[1]); bind(1, gT[1]); bind(2, wTex)
+                val useGuide1 = guided && lv[1][0] * 2 >= w
+                if (useGuide1) { bind(3, gdT[1]); bind(4, lumaTex) }
+                GLES30.glUniform1f(u(pAcc, "uGuided"), if (useGuide1) 1f else 0f)
                 GLES30.glUniform2f(u(pAcc, "uSize"), lv[1][0].toFloat(), lv[1][1].toFloat())
                 GLES30.glUniform2f(u(pAcc, "uShift"), 0f, 0f)
                 GLES30.glUniform1f(u(pAcc, "uBgr"), 0f)
@@ -330,6 +405,8 @@ void main(){
             }
             // the input-side memory is no longer needed
             del(frameTex); del(wTex)
+            if (lumaTex != 0) del(lumaTex)
+            for (l in 0..top) if (gdT[l] != 0) del(gdT[l])
             for (l in 1..top) del(gT[l])
             if (GLES30.glGetError() != GLES30.GL_NO_ERROR) return false
 
