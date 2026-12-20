@@ -43,7 +43,8 @@ object Ratios {
 
 data class Config(
     var cameraId: String = "",
-    var hiddenUi: String = "",           // App UI: comma list of main-screen button keys the user has hidden
+    var hiddenUi: String = "",
+    var denoiseMode: Int = 1,            // 0 Off, 1 Basic (phone ISP / fused-image denoise), 2 Heavy (HDR: chroma micro-denoise, photo: DnCNN)
     var portraitPhotoModel: Int = 0,     // photo portrait model: 0 = Basic (ML Kit), 1 = MODNet (LiteRT GPU)
     var width: Int = 3840,
     var height: Int = 2160,
@@ -73,7 +74,7 @@ data class Config(
     var peak: Int = 0,               // focus peaking: 0 = off, 1 = low, 2 = medium, 3 = high
     var timer: Int = 0,              // self-timer seconds (0, 3, 5, 10)
     var mode: Int = 0,               // 0 = video, 1 = photo
-    var photoFormat: Int = 0,        // 0 = phone JPEG, 1 = RAW develop, 2 = Ultra HDR 4-frame bracket, 3 = native Ultra HDR JPEG_R
+    var photoFormat: Int = 0,        // 0 = phone JPEG, 1 = RAW develop, 2 = Ultra HDR 3-frame bracket, 3 = native Ultra HDR JPEG_R
     var saveDng: Boolean = false,
     var photoQuality: Int = 95,
     var photoW: Int = 0,             // 0 = default ~8 MP capture
@@ -92,7 +93,7 @@ data class Config(
     var backgroundTemperature: Int = 0,        // neutral temperature
     var portrait: Boolean = false,
     var scene: Int = 0,              // photo scene: 0 normal, 1 night, 2 astro, 3 multi-frame HDR fusion
-    var hdrFrames: Int = 4,          // four-frame HDR bracket (-1.5, -0.5, +0.5, +1.5 EV)
+    var hdrFrames: Int = 4,          // HDR bracket: 2 to 6 frames (Mertens), default 4
     var upscale: Boolean = true,     // default: upscale 8 MP photos to 12.6 MP
     var bw: Boolean = false,         // photo black and white, high contrast
     var blue: Boolean = false,        // cool blue cinematic photo filter
@@ -148,6 +149,7 @@ data class Config(
     fun copyFrom(o: Config) {
         cameraId = o.cameraId
         hiddenUi = o.hiddenUi
+        denoiseMode = o.denoiseMode
         portraitPhotoModel = o.portraitPhotoModel
         width = o.width
         height = o.height
@@ -253,6 +255,7 @@ data class Config(
     fun toJson(): String = JSONObject()
         .put("cameraId", cameraId)
         .put("hiddenUi", hiddenUi)
+        .put("denoiseMode", denoiseMode)
         .put("portraitPhotoModel", portraitPhotoModel)
         .put("width", width)
         .put("height", height)
@@ -417,6 +420,8 @@ data class Config(
             return Config(
                 cameraId = o.optString("cameraId", d.cameraId),
                 hiddenUi = o.optString("hiddenUi", ""),
+                denoiseMode = o.optInt("denoiseMode", 1).coerceIn(0, 2),
+                hdrFrames = o.optInt("hdrFrames", 4).coerceIn(2, 6),
                 portraitPhotoModel = o.optInt("portraitPhotoModel", 0).coerceIn(0, 1),
                 width = o.optInt("width", d.width),
                 height = o.optInt("height", d.height),
@@ -466,7 +471,6 @@ data class Config(
                 backgroundTemperature = (o.optInt("backgroundTemperature", d.backgroundTemperature).let { if (it == 4) 0 else it }).coerceIn(-100, 100),
                 portrait = o.optBoolean("portrait", d.portrait),
                 scene = o.optInt("scene", d.scene),
-                hdrFrames = 4,
                 upscale = if (o.optInt("ver", 0) < 1) true else o.optBoolean("upscale", d.upscale),
                 bw = selectedFilter == 1,
                 blue = false,

@@ -49,8 +49,8 @@ interface MertensSink {
 
 class MertensParams(
     val contrastExp: Float = 1f,
-    /** 1 = textbook. (It used to be 0.6, which made the darker, more colourful frames lose too often and washed colours out.) */
-    val saturationExp: Float = 1.0f,
+    /** Below 1: strongly saturated frames (usually the dark ones) win less often, which stops the over-colourful "HDR" look. */
+    val saturationExp: Float = 0.6f,
     val exposureExp: Float = 1f,
     /** Width of the well-exposedness bell (0.2 in the paper). */
     val sigma: Float = 0.2f,
@@ -64,7 +64,7 @@ class MertensParams(
     val sCurve: Float = 0.2f,
     val saturation: Float = 1.0f,
     /** 0..1: how strongly colour is pulled back to what the unclipped frames actually show (fixes washed-out / tinted highlights). */
-    val chromaRestore: Float = 0.75f,
+    val chromaRestore: Float = 0.6f,
     /**
      * Extra weight for the reference (0 EV) frame wherever it is well exposed: the result keeps the mood and contrast of
      * the picture you framed, and the other frames only repair what the reference clipped or buried. 0 = textbook Mertens.
@@ -87,14 +87,17 @@ class MertensParams(
     val noiseFloor: Float = 1.5f,
     /** GPU finish: edge-preserving noise reduction (1 = normal, 0 = off) and gentle detail sharpening (0..1). */
     val denoise: Float = 1f,
+    val chromaDenoise: Float = 0f,
     val sharpen: Float = 0.5f,
     /** Working-size masks in sensor orientation, 0..1: faces / people and sky. Null = none. */
     val faceMask: FloatArray? = null,
     val skyMask: FloatArray? = null,
     /** 0..1: how far brighter frames are kept out of faces (no over-lifted faces). */
     val faceLiftCap: Float = 0.85f,
-    /** 0..1: how firmly the sky keeps to the darker frames (no bright-frame wash-out). There is no extra sky saturation any more. */
+    /** 0..1: how firmly the sky keeps its own colour (dark frame preferred, colour restored, no bright-frame wash-out). */
     val skyHold: Float = 0.7f,
+    /** Colour fidelity: 0..1 share of the (colour-true) weighted average's chromaticity kept in the pyramid result. */
+    val chromaKeep: Float = 0.6f,
     /** false = raw Mertens result, no tone finish (used to compare against reference implementations). */
     val finish: Boolean = true,
     /** keeps the ghost masks in the result (tests only) */
@@ -126,11 +129,10 @@ class MertensPrepared internal constructor(
     /** GPU finish settings (set by [Mertens.prepare]). */
     var denoise = 0f
     var sharpen = 0f
-    /** Ghost masks (working size, 1 = keep, null = no ghost in that frame) and, per frame, the table that maps reference luma to that frame's luma. */
-    var ghostMasks: Array<FloatArray?>? = null
-    var ghostInv: Array<FloatArray?>? = null
-    /** Low-frequency colour correction (working size, 3 planes, 0..1 units): what the chroma restore added to the fused picture. */
-    var chromaDelta: Array<FloatArray>? = null
+    /** How much of the plain weighted-average chromaticity is kept on top of the fused luminance (0..1). */
+    var chromaKeep = 0f
+    /** Chroma-only micro-denoise strength 0..0.5 (Heavy HDR denoise; scaled by ISO). */
+    var chromaDn = 0f
     /** w*h RGBA: R = face / person, G = sky. Null = none. */
     var maskBytes: ByteArray? = null
 }
@@ -778,18 +780,14 @@ object Mertens {
         return m
     }
 
-    /** Inverse brightness transfer function: reference luma -> this frame's luma (256 entries). */
-    private fun btfInverse(btf: Btf): FloatArray {
+    private fun inpaintGhost(frame: IntArray, ref: IntArray, m: FloatArray, btf: Btf): IntArray {
+        // inverse brightness transfer function: reference luma -> this frame's luma
         val inv = FloatArray(256)
         var zk = 0
         for (v in 0 until 256) {
             while (zk < 255 && btf.lut[zk] < v) zk++
             inv[v] = zk.toFloat()
         }
-        return inv
-    }
-
-    private fun inpaintGhost(frame: IntArray, ref: IntArray, m: FloatArray, inv: FloatArray): IntArray {
         val out = frame.copyOf()
         MPar.rows(frame.size) { a, b ->
             for (i in a until b) {
@@ -871,7 +869,7 @@ object Mertens {
                     if (brighter) { // faces are not lifted, skies are not washed out by the bright frame
                         wgt *= (1f - p.faceLiftCap * face) * (1f - 0.6f * p.skyHold * sky)
                     }
-                    if (ghost != null) wgt *= ghost[yc + x]
+                                if (ghost != null) wgt *= ghost[yc + x]
                     out[yc + x] = wgt + 1e-12f
                 }
             }
@@ -906,7 +904,6 @@ object Mertens {
 
         // ---- ghost masks ----
         val ghost = arrayOfNulls<FloatArray>(count)
-        val ghostInv = arrayOfNulls<FloatArray>(count)
         var ghostPix = 0L
         if (p.deghost) {
             for (k in 0 until count) {
@@ -918,9 +915,7 @@ object Mertens {
                     for (v in m) if (v < 0.5f) ghostPix++
                     // Swap the moved pixels for the reference's content at this frame's brightness. Zero weight alone is not
                     // enough: the object would still leak into the coarse pyramid levels around it.
-                    val inv = btfInverse(btf)
-                    ghostInv[k] = inv
-                    al[k] = inpaintGhost(al[k], al[ref], m, inv)
+                    al[k] = inpaintGhost(al[k], al[ref], m, btf)
                     alLuma[k] = lumaOf(al[k])
                 }
             }
@@ -995,12 +990,7 @@ object Mertens {
         val fused = res
         for (c in 0 until 3) { val f = fused[c]; for (i in 0 until n) f[i] = f[i].coerceIn(0f, 1f) }
 
-        var chromaDelta: Array<FloatArray>? = null
-        if (p.chromaRestore > 0f) {
-            val before = Array(3) { fused[it].copyOf() }
-            chromaRestore(fused, al, wb, n, p.chromaRestore)
-            chromaDelta = Array(3) { c -> FloatArray(n).also { d -> val f = fused[c]; val b0 = before[c]; for (i in 0 until n) d[i] = f[i] - b0[i] } }
-        }
+        if (p.chromaRestore > 0f || p.skyMask != null) chromaRestore(fused, al, wb, n, p.chromaRestore, p.skyMask, p.skyHold)
 
         // ---- low-frequency correction for the full-resolution pass: B = F - sum_k Wk * Ik ----
         val corr = Array(3) { FloatArray(n) }
@@ -1052,9 +1042,8 @@ object Mertens {
         val prepared = MertensPrepared(w, h, count, ref, shifts, wb, corr, tone, preview, gain, gw, gh, ghostPix.toFloat() / max(1, n), if (p.debug) ghost else null)
         prepared.denoise = p.denoise
         prepared.sharpen = p.sharpen
-        prepared.ghostMasks = if (ghost.any { it != null }) ghost else null
-        prepared.ghostInv = ghostInv
-        prepared.chromaDelta = chromaDelta
+        prepared.chromaKeep = p.chromaKeep
+        prepared.chromaDn = p.chromaDenoise
         if (p.faceMask != null || p.skyMask != null) {
             val mb = ByteArray(n * 4)
             for (i in 0 until n) {
@@ -1071,7 +1060,7 @@ object Mertens {
      * does not change with exposure, so where frames are not clipped we take the colour they agree on and give it to the
      * fused luminance. Luma-neutral: only chroma moves, so the tone the pyramid produced is untouched.
      */
-    private fun chromaRestore(fused: Array<FloatArray>, al: Array<IntArray>, wb: Array<FloatArray>, n: Int, strength: Float) {
+    private fun chromaRestore(fused: Array<FloatArray>, al: Array<IntArray>, wb: Array<FloatArray>, n: Int, strength: Float, sky: FloatArray?, skyHold: Float) {
         val fr = fused[0]
         val fg = fused[1]
         val fb = fused[2]
@@ -1099,7 +1088,8 @@ object Mertens {
                     sw += wk
                 }
                 if (sw < 0.2f) continue
-                val conf = smooth(0.2f, 0.6f, sw) * smooth(0.03f, 0.12f, yf) * strength
+                val st = if (sky != null) strength + (1f - strength) * sky[i] * skyHold else strength // sky: colour restored almost fully
+                val conf = smooth(0.2f, 0.6f, sw) * smooth(0.03f, 0.12f, yf) * st
                 val k = yf / sw
                 val dr = (sr * k - (fr[i] - yf)) * conf
                 val dg = (sg * k - (fg[i] - yf)) * conf

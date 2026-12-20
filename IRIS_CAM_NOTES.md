@@ -374,23 +374,35 @@ uses it to refine its matte.
 - Fibonacci grid is on by default (landscape only, as before).
 - Heat: eye/face scanning runs slowly when no face is in view, HDR fusion uses at most 4 threads and a 1024 px working size.
 
-## HDR fusion rework (4 frames, full-resolution pyramid)
+## v43
 
-- **Bracket**: 4 frames at -1.5, -0.5, +0.5 and +1.5 EV (`CameraController.HDR_EV`). The -0.5 EV frame is the reference
-  (`HDR_REF = 1`): it sets geometry and mood, the others repair what it clips or buries.
-- **Full-resolution pyramid** (`MertensPyrGpu.kt`, OpenGL ES 3, RGBA16F): frames and their Gaussian / Laplacian pyramids stay at full
-  resolution. `Mertens.prepare` still measures contrast / saturation / exposure, ghosts and the per-pixel normalisation, but only on a
-  ~1024 px copy; the normalised weight maps are sampled bilinearly (`GL_LINEAR`) at every pyramid level (levels finer than the weight map:
-  plain up-sampling, coarser levels: the weight map's mip chain). Frames are added one at a time into one accumulator pyramid.
-  Falls back to the older working-size pyramid + full-size blend (`MertensGpu` / CPU) when the GPU can't (no float render targets,
-  > 20 MP, out of memory, any GL error).
-- **Colour**: saturation weight exponent 0.6 -> 1.0 (dark, colourful frames no longer lose), chroma restore 0.6 -> 0.75 and its result is
-  applied as a low-frequency correction to the full-resolution fusion. The extra sky saturation (shader boost, saturated-sky weight,
-  extra sky chroma restore) is removed; the sky mask now only keeps the bright frames from washing the sky out.
-- **Denoise**: per frame, the fine Laplacian bands (levels 0-5) are Wiener-shrunk before they are weighted and summed. Strength follows the
-  frame's own measured noise (`MertensPyrGpu.noiseSigma`), more in the shadows, less on faces, chroma harder than luma. The edge-preserving
-  3x3 filter and sharpening of the finish stay.
-- **Menus**: "Eye radial blur (photo)" was hidden in photo mode because the video-only list matched it by name prefix; fixed.
-  TOOLS > App UI uses its own tinted check boxes so the ticks show.
-- Not run on a device here (the shaders were validated with glslangValidator and the Kotlin files type-checked); build with the
-  GitHub Actions workflow and test on the Edge 50 Neo. Logcat tag `IrisCam` prints which path ran ("full-resolution GPU pyramid" or the fallback).
+- HDR frames (TOOLS > HDR frames): 2 (-0.6, 0), 3 (-0.8, 0, +0.6), 4 (-1.6, -0.7, 0, +0.7), 5 (-1.8, -0.9, 0, +0.8, +1.5 EV). The 0 EV frame is the reference.
+- `MertensGpuPyr`: full-resolution Laplacian-pyramid fusion on the GPU (ES 3, half-float targets). Weights are computed at ~1024 px in `Mertens.prepare`
+  and sampled bilinearly at every pyramid level. Frames are processed one at a time. A half-size plain weighted average keeps the chromaticity
+  (`chromaKeep`). Falls back to the strip blend (`MertensGpu`), then the CPU, for pictures over 20 MP or phones without float render targets.
+- Extra sky saturation removed. Eye radial blur is listed in photo mode only. App UI dialog uses visible amber tick boxes.
+- Not compiled here: build and send any errors.
+
+## v44
+
+- 6-frame HDR option (-2.2, -1.4, -0.7, 0, +0.8, +1.6 EV); HDR default is now 4 frames (existing installs switched once).
+- Smoother transitions between bright areas: weight maps blurred more (weightBlur 7) and a wider exposure sigma (0.23). Detail still comes from the pyramid.
+- Noise reduction for HDR is applied once to the fused image (GPU finish; strength from Noise reduction settings), not per frame.
+
+## v45
+
+- TOOLS > Denoise: Off / Basic / Heavy (`Config.denoiseMode`).
+  - HDR Heavy: chroma-only bilateral (Cb/Cr) in the final GPU pass, luminance untouched, strength by ISO of the 0 EV frame (0 below 400, 0.3 at 500, 0.5 at high ISO).
+  - Photo Heavy: `DenoiseNet` = Qualcomm DnCNN (dncnn_25) on Y only, 256 px tiles, 16 px trimmed overlap, skipped below ISO 350, opacity 35-50% (ISO 350-750) / 65-80% (above),
+    mostly in shadows; chroma noise by a one-pass GLSL Cb/Cr bilateral (`PhotoGpuProcessor.chromaDenoise`, mode 11). Session created once (`DenoiseNet.warmUp()`).
+    The .tflite is not bundled: put `dncnn_25.tflite` (float) in assets/models or files/models. `OUTPUT_IS_NOISE` is false (the export returns the clean image).
+
+## v46
+
+- DnCNN now runs on the TFLite Interpreter (`org.tensorflow:tensorflow-lite(-gpu):2.16.1`) with
+  `GpuDelegateFactory.Options().setSerializationParams(codeCacheDir, "dncnn_25_v1")`: GPU programs are cached across launches. One direct ByteBuffer in/out is reused for all tiles.
+  Bump `CACHE_TOKEN` when the model file changes. CPU fallback if the GPU delegate fails. Confirmed from the ONNX export: output is the denoised image (`Sub` + `Clip`), input 0..1, so `OUTPUT_IS_NOISE = false`.
+
+## v47
+
+- DnCNN float model bundled: `app/src/main/assets/models/dncnn.tflite` (2.2 MB, [1,256,256,1] float 0..1 in/out, output = denoised image). Checked with a TFLite runtime on synthetic noise (sigma 10 and 25): output PSNR 43.0 / 38.8 dB vs 28.2 / 20.3 dB noisy.

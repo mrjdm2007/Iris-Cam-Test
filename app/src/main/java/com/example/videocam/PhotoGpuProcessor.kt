@@ -141,6 +141,28 @@ internal object PhotoGpuProcessor {
                 }
                 if (uRadius > 1.5 && rl < 0.1) { rn = rl * (0.88 + 0.12 * smoothstep(0.0, 0.1, rl)); }
                 gl_FragColor = vec4(rc * (rn / max(rl, 0.0001)), original.a);
+            } else if (uMode == 11) {
+                // chroma-only bilateral: Cb/Cr smoothed along edges, luminance untouched (uDenoise = strength 0..1)
+                float yc = dot(original.rgb, vec3(0.299, 0.587, 0.114));
+                vec2 dc = vec2(original.b - yc, original.r - yc);
+                vec2 dsum = dc;
+                float dws = 1.0;
+                for (int j = 0; j < 2; j++) {
+                    float rad = 2.5 * (1.0 + float(j));
+                    for (int i = 0; i < 8; i++) {
+                        float ang = float(i) * 0.7853982;
+                        vec3 q = texture2D(uSource, vTexCoord + vec2(cos(ang), sin(ang)) * uTexel * rad).rgb;
+                        float yq = dot(q, vec3(0.299, 0.587, 0.114));
+                        vec2 dq = vec2(q.b - yq, q.r - yq);
+                        float dl = yq - yc;
+                        vec2 dd = dq - dc;
+                        float wq = exp(dl * dl * -78.0) * exp(dot(dd, dd) * -312.0) * (j == 0 ? 1.0 : 0.6);
+                        dsum += wq * dq;
+                        dws += wq;
+                    }
+                }
+                vec2 f = mix(dc, dsum / dws, clamp(uDenoise, 0.0, 1.0));
+                gl_FragColor = vec4(yc + f.y, yc - (0.299 * f.y + 0.114 * f.x) / 0.587, yc + f.x, original.a);
             } else if (uMode == 6) {
                 gl_FragColor = original;
             } else {
@@ -252,6 +274,12 @@ internal object PhotoGpuProcessor {
     fun purkinjeShift(source: Bitmap, level: Int): Bitmap? {
         if (source.isRecycled || level <= 0) return null
         return render(source, null, FloatArray(1), 1, 1, 9, 0f, 1f, 0f, radiusPixels = level.toFloat())
+    }
+
+    /** Chroma-only bilateral denoise (Cb/Cr), luminance untouched. [strength] 0..1. */
+    fun chromaDenoise(source: Bitmap, strength: Float): Bitmap? {
+        if (source.isRecycled || strength <= 0f) return null
+        return render(source, null, FloatArray(1), 1, 1, 11, 0f, 1f, 0f, denoiseStrength = strength.coerceIn(0f, 1f))
     }
 
     /** Highlight roll-off before a non-LUT look (level 1 = soft knee, 2 = filmic). */

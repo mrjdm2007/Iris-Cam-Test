@@ -347,10 +347,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         cfg = store.load("last") ?: Config()
         // one-time: Fibonacci grid on by default
         getSharedPreferences("iris_ui", MODE_PRIVATE).let { ui ->
+            if (!ui.getBoolean("hdr4_default_v1", false)) { cfg.hdrFrames = 4; ui.edit().putBoolean("hdr4_default_v1", true).apply() }
             if (!ui.getBoolean("fib_default_v1", false)) { cfg.grid = 7; ui.edit().putBoolean("fib_default_v1", true).apply() }
         }
         FilmFx.userScale = cfg.filmGrainPct / 100f
         cfg.mode = 1 // the app always opens in photo mode
+        if (cfg.denoiseMode == 2) DenoiseNet.warmUp() // session created once at start-up
         cfg.portrait = true
         cfg.ratio = 0
         cfg.faceAf = false // starts 3 s after opening, to keep launch light
@@ -846,7 +848,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             } else "OFF · long-press PORTRAIT for Smart / Manual blur"
             add("PORTRAIT PHOTO MODE", portraitDetail) { showPortraitPhotoModeDialog() }
             add("CAPTURE FORMAT", when {
-                cam.effMode() == 2 -> "HDR · 4-frame Mertens fusion"
+                cam.effMode() == 2 -> "HDR · 3-frame Mertens fusion"
                 cfg.photoFormat == 3 && cam.ultraHdrAvailable -> "Native Ultra HDR JPEG_R"
                 cam.effMode() == 1 -> "RAW develop"
                 else -> "Standard JPEG"
@@ -1320,7 +1322,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    /** HDR chip (photo): 4-frame HDR on / off; long press opens the capture mode list. */
+    /** HDR chip (photo): 3-frame HDR on / off; long press opens the capture mode list. */
     private fun toggleHdr() {
         if (!idle()) return
         if (cfg.mode != 1) {
@@ -1340,7 +1342,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             prefs.edit().putInt("format_backup", cfg.photoFormat).apply()
             cfg.photoFormat = 2
             cfg.scene = 0
-            toast("HDR on · 4 frames at -1.5, -0.5, +0.5 and +1.5 EV")
+            toast("HDR on · ${cfg.hdrFrames} frames")
         }
         cfg.photoW = 0
         cfg.photoH = 0
@@ -1637,7 +1639,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         // LUT: tap switches the look on / off. Long press: video = LUT preview on / off, photo = pick the look / LUT
         tLut = chip("LUT", { if (cfg.mode == 0) toggleLutPreview() else showLooksDialog() }) { toggleLooks() }
-        // HDR (photo): 4-frame Mertens fusion on / off. PREVIEW: 1080p preview that shows exactly what will be saved
+        // HDR (photo): 3-frame Mertens fusion on / off. PREVIEW: 1080p preview that shows exactly what will be saved
         tHdr = chip("HDR", { pickCaptureMode() }) { toggleHdr() }
         tPreview = chip("PREVIEW") { toggleExactPreview() }
         tPortrait = chip("PORTRAIT", { showPortraitBlurDialog() }) { togglePortraitButton() }
@@ -2585,26 +2587,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun showAppUiDialog() {
         val hidden = hiddenUiKeys().toMutableSet()
-        val accent = 0xFFD0BCFF.toInt()
-        val dim = 0xFFCAC4D0.toInt()
-        val light = 0xFFE6E0E9.toInt()
-        // Own check boxes with explicit tint: the stock multi-choice rows drew no visible tick in this theme.
-        val tint = ColorStateList(
-            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-            intArrayOf(accent, dim)
-        )
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(4), dp(16), dp(4))
-        }
+        val amber = ColorStateList.valueOf(0xFFFFB300.toInt())
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), dp(8)) }
         uiItems.forEach { (key, label) ->
             box.addView(CheckBox(this).apply {
                 text = label
-                setTextColor(light)
-                textSize = 15f
-                buttonTintList = tint
+                textSize = 16f
+                setTextColor(Color.WHITE)
+                buttonTintList = amber // a clearly visible tick on the dark dialog
                 isChecked = key !in hidden
-                minimumHeight = dp(44)
+                setPadding(dp(8), dp(10), dp(8), dp(10))
                 setOnCheckedChangeListener { _, on ->
                     if (on) { hidden.remove(key); frames.firstOrNull { it.key == key }?.visibility = View.VISIBLE } else hidden.add(key)
                     cfg.hiddenUi = hidden.joinToString(",")
@@ -2617,6 +2609,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         MaterialAlertDialogBuilder(this)
             .setTitle("App UI · tick the buttons to show")
             .setView(ScrollView(this).apply { addView(box) })
+            .setBackground(android.graphics.drawable.GradientDrawable().apply { setColor(0xFF1E1E22.toInt()); cornerRadius = dp(20).toFloat() })
             .setPositiveButton("Done", null)
             .show()
     }
@@ -3247,9 +3240,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     )
 
-    private val photoOnly = listOf("Fast moving objects", "Double exposure", "Portrait photo model", "Eye radial blur (photo)")
-    // NOTE: names are matched by prefix. "Eye radial blur" must NOT be listed here: it would also hide the photo-only
-    // "Eye radial blur (photo)" entry in photo mode. The photo entry is hidden in video mode by [photoOnly].
+    private val photoOnly = listOf("Fast moving objects", "Double exposure", "Portrait photo model", "Eye radial blur (photo)", "HDR frames", "Denoise")
     private val videoOnly = listOf(
         "Video saturation", "Portrait video", "Stabilization", "Super steady", "Sensor output settings", "Match Cut Guide",
         "Dolly zoom", "Gentle exposure", "Focus pull time", "Auto LUT strength", "Preview quality", "2x method", "Autofocus:"
@@ -3592,7 +3583,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val sz = runCatching { cam.captureSize() }.getOrNull()
         val mp = if (sz != null) "%.1f MP".format(sz.width * sz.height / 1e6) else "?"
         val mode = when (cam.effMode()) {
-            2 -> "HDR (4-frame Mertens fusion + Ultra HDR)"
+            2 -> "HDR (3-frame Mertens fusion + Ultra HDR)"
             1 -> "RAW develop"
             else -> if (cfg.photoFormat == 3 && cam.ultraHdrAvailable && cfg.filterId == 0 && !cfg.flat) {
                 "Ultra HDR (native JPEG_R)"
@@ -3667,6 +3658,26 @@ class MainActivity : Activity(), CameraController.Callbacks {
             choose("Portrait photo model", listOf("Basic (ML Kit)", "MODNet · soft alpha matte (LiteRT)")) {
                 if (it == 1 && !AiModels.hasModnet()) toast("MODNet model file missing from the app; using Basic")
                 cfg.portraitPhotoModel = it
+                cfgDirty = true
+                store.save("last", cfg)
+            }
+        },
+        "Denoise: ${arrayOf("Off", "Basic", "Heavy")[cfg.denoiseMode.coerceIn(0, 2)]}" to {
+            choose("Denoise model", listOf(
+                "Off (no camera or fused-image noise removal)",
+                "Basic (phone ISP noise reduction; HDR: edge-preserving denoise of the fused image)",
+                "Heavy (HDR: chroma-only micro-denoise scaled by ISO · photo: DnCNN on luminance, ISO 350+)"
+            )) {
+                if (it == 2 && !DenoiseNet.available()) toast("Photo model not found (models/dncnn_25.tflite): HDR still uses the micro-denoise, normal photos fall back to Basic")
+                cfg.denoiseMode = it
+                if (it == 2) DenoiseNet.warmUp()
+                cfgDirty = true
+                store.save("last", cfg)
+            }
+        },
+        "HDR frames: ${cfg.hdrFrames}" to {
+            choose("HDR frames (Mertens)", listOf("2 frames (-0.6, 0 EV)", "3 frames (-0.8, 0, +0.6 EV)", "4 frames (-1.6, -0.7, 0, +0.7 EV) · default", "5 frames (-1.8, -0.9, 0, +0.8, +1.5 EV)", "6 frames (-2.2, -1.4, -0.7, 0, +0.8, +1.6 EV)")) {
+                cfg.hdrFrames = it + 2
                 cfgDirty = true
                 store.save("last", cfg)
             }
@@ -4194,7 +4205,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val modes = buildList {
             add("Phone JPEG (+ lens colour trim)" to 0)
             add("RAW develop — true colour (lenses with RAW)" to 1)
-            add("HDR — 4-frame Mertens fusion + Ultra HDR (needs manual exposure on the lens)" to 2)
+            add("HDR — 3-frame Mertens fusion + Ultra HDR (needs manual exposure on the lens)" to 2)
             if (cam.ultraHdrAvailable) add("Ultra HDR — native JPEG_R with HDR gain map" to 3)
         }
         choose("Capture mode", modes.map { it.first }) {
