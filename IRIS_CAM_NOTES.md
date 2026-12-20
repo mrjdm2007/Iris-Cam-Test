@@ -427,3 +427,32 @@ uses it to refine its matte.
   Now: fine levels (>= half working width) upsample the weights EDGE-AWARE (joint bilateral guided by the reference frame's luminance pyramid; same guide for all frames, so the weights still sum to 1). Coarse levels stay plain bilinear.
 - weightBlur back to 3, exposure sigma back to 0.2, sharpen 0.5 -> 0.25, chromaKeep 0.6..0.85 -> 0.30..0.50 (the half-size colour reference could bleed colour across edges).
 - The reference frame is processed first in the GPU pass (it builds the guide pyramid).
+
+## Hair detection round (photo native resolution + 1080p video)
+
+- Photo: a second model pass on a crop of the subject (`CutoutCache.cropPass`, square box + 25% margin cut from the FULL-size photo, 1024 px for ML Kit, 512 px for MODNet) replaces the whole-picture mask inside the box. Hair gets several times more model pixels.
+- Photo: `HairMatte` still does the outline / colour-model work at the 1080p-class working size, then `fullRes()` re-runs the strand-scale guided filter on the photo's own full-size luminance in 1024 px tiles (only tiles touching the matte edge). Result is an 8-bit alpha at the photo's exact size (`Cutout.hi`), uploaded straight to the GPU (`PhotoGpuProcessor.uploadBytesMask`) for the portrait blur and blend. No resolution cap: memory is 1 byte per photo pixel + one tile.
+- Video (1080p and below, 30 fps or less): the shared cut-out grid is now aspect-correct (768 px on the long side, e.g. 768x432 instead of 512x512 stretched), and the hair-aware matte (`MatteRefiner.refineScaled`, 512 px crop) starts at 2.5% blur (off below 2%) instead of 6.5% / 5.5%. Other resolutions / 60 fps keep the old thresholds.
+- Not compiled here: build and send any errors. Tunables: `CropRenderer.gridLong`, tile size and window radius in `HairMatte.fullRes`.
+
+## Video quality pass (recorder shader)
+- Downscale (camera size -> 1440p/1080p): 4 taps (ratio < 2.2) or 9 taps instead of one bilinear tap (`srcTap`, `uDs`).
+- 1 LSB triangular dither on the recorder output (banding in skies / shadows / LUT looks).
+- Digital EV gain is applied before contrast / roll-off / LUT (was after the LUT: clipped highlights).
+- Portrait blur pre-pass runs in highp. Not compiled here.
+
+## Quality + heat pass 2 (not compiled here: build and send any errors)
+Done:
+- `PreviewGrab`: one shared small GL readback replaces 7 `tv.getBitmap` calls (monitor excluded).
+- Preview blur now a half/quarter-res pre-pass; blur targets RGBA16F when supported (`GlUtil`).
+- Super steady: Catmull-Rom tap (`bicubicTap`) when the gyro mesh is active and no downscale applies.
+- Preview EV gain before roll-off/LUT (matches recorder). Preview capped to 30 fps (`PreviewGrade.maxFps`).
+- LUT texture is RGBA16F (`CineLut.Data.half`, `GlUtil.uploadLutTexture`) when `OES_texture_half_float(_linear)` exist, else RGBA8.
+- Photo: JPEG decode forced to sRGB (`ImgDecode`), so Display P3 sources no longer shift; `HairMatte` scratch arrays pooled per job (`tmpF`, cleared at the end of `refineMask`).
+- Encoder: `GlVideoRecorder` (MediaCodec + MediaMuxer) replaces MediaRecorder. VBR/CBR/CQ (`cfg.encMode`, asked after the codec picker), BT.709 / limited range / SDR transfer tags, realtime priority,
+  AAC audio from AudioRecord anchored to the monotonic clock, key-frame file split at `SPLIT_BYTES`, peak level for the meter. Video is written relative to the first frame; audio before it is dropped.
+Left:
+- 10-bit HEVC (needs a 10-bit EGL config in CropRenderer + Main10 profile).
+- Preview and recorder still use two GL contexts / two draws (sharing one context needs a rewrite of the camera surface plumbing).
+- Photo: remaining 8-bit GPU passes between decode and encode (PhotoGpuProcessor FBOs are RGBA8); JPEG re-encode at q97+.
+- Monitor left as is (per-frame JPEG).
