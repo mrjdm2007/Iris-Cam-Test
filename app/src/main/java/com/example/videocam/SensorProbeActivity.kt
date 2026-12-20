@@ -81,10 +81,6 @@ class SensorProbeActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
-        if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply {
-            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-        }
         buildFrame()
         val cached = cache
         if (cached != null) {
@@ -104,63 +100,16 @@ class SensorProbeActivity : Activity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        @Suppress("DEPRECATION")
-        if (hasFocus) window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or
-            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        Ui.immersive(this, hasFocus)
     }
 
-    // ---------- frame (top bar + scrolling body) ----------
+    // ---------- frame (shared page chrome from Ui) ----------
 
     private fun buildFrame() {
-        val root = FrameLayout(this).apply { setBackgroundColor(BG) }
-        val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-
-        // Top bar
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(px(20), px(12), px(12), px(12))
-            setBackgroundColor(0xFF15131A.toInt())
-        }
-        val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        titles.addView(text("SENSOR PROBE", 17f, TEXT, bold = true, spacing = 0.12f))
-        subtitle = text("Phone capabilities", 12f, MUTED).apply { setPadding(0, px(2), 0, 0) }
-        titles.addView(subtitle)
-        bar.addView(titles, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val close = text("Close", 14f, 0xFF381E72.toInt(), bold = true).apply {
-            gravity = Gravity.CENTER
-            setPadding(px(20), px(10), px(20), px(10))
-            background = rounded(ACCENT, 20f)
-            isClickable = true
-            setOnClickListener { finish() }
-        }
-        bar.addView(close)
-        column.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        column.addView(View(this).apply { setBackgroundColor(STROKE) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
-
-        // Body
-        content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(px(16), px(16), px(16), px(32))
-        }
-        scroll = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-            clipToPadding = false
-            addView(content, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        }
-        column.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        root.addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-
-        // Keep clear of the notch, the status bar and the navigation bar in either orientation.
-        @Suppress("DEPRECATION")
-        root.setOnApplyWindowInsetsListener { v, insets ->
-            v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
-            insets
-        }
-        setContentView(root)
-        root.requestApplyInsets()
+        val f = Ui.screen(this, "Sensor Probe", "Phone capabilities") { finish() }
+        scroll = f.scroll
+        content = f.content
+        subtitle = f.subtitle
     }
 
     private fun showMessage(msg: String) {

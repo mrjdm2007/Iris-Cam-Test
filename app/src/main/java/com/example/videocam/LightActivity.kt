@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
@@ -46,11 +47,17 @@ class LightActivity : Activity() {
         }
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xCC211F26.toInt())
-            val p = (16 * dp).toInt()
-            setPadding(p, p, p, p)
+            background = Ui.rounded(this@LightActivity, 0xF01C1A22.toInt(), 24f, Ui.STROKE)
+            val p = (20 * dp).toInt()
+            setPadding(p, p, p, (16 * dp).toInt())
         }
-        val label = TextView(this).apply { setTextColor(Color.WHITE); gravity = Gravity.CENTER }
+        val label = TextView(this).apply {
+            setTextColor(Ui.TEXT)
+            textSize = 15f
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, (12 * dp).toInt())
+        }
 
         fun apply() {
             if (mode < 0) {
@@ -74,6 +81,9 @@ class LightActivity : Activity() {
         fun slider(max: Int, value: Int, onChange: (Int) -> Unit) = SeekBar(this).apply {
             this.max = max
             progress = value
+            progressTintList = android.content.res.ColorStateList.valueOf(Ui.ACCENT)
+            thumbTintList = android.content.res.ColorStateList.valueOf(Ui.ACCENT)
+            setPadding((8 * dp).toInt(), (6 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt())
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar, v: Int, byUser: Boolean) { onChange(v); apply() }
                 override fun onStartTrackingTouch(s: SeekBar) {}
@@ -82,12 +92,28 @@ class LightActivity : Activity() {
                 }
             })
         }
-        fun title(t: String) = TextView(this).apply { text = t; setTextColor(Color.LTGRAY) }
+        fun title(t: String) = TextView(this).apply {
+            text = t.uppercase()
+            textSize = 10.5f
+            letterSpacing = 0.12f
+            setTextColor(Ui.MUTED)
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+            setPadding((4 * dp).toInt(), (8 * dp).toInt(), 0, (2 * dp).toInt())
+        }
 
         fun button(t: String, onClick: () -> Unit) = Button(this).apply {
             text = t
             isAllCaps = false
+            textSize = 14f
+            setTextColor(Ui.ON_ACCENT)
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+            background = Ui.surface(this@LightActivity, Ui.ACCENT, 20f)
+            stateListAnimator = null
+            minimumHeight = (44 * dp).toInt()
+            setPadding((18 * dp).toInt(), 0, (18 * dp).toInt(), 0)
             setOnClickListener { onClick() }
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { setMargins((4 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt(), 0) }
         }
         fun openPicker() = LightingPicker.show(this, mode) {
             mode = it

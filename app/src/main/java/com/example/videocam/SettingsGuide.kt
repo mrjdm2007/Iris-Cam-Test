@@ -1,21 +1,20 @@
 package com.example.videocam
 
 import android.app.Activity
-import android.graphics.Color
+import android.content.Context
+import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
-import android.view.ViewGroup
+import android.view.Gravity
+import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
 /** Searchable explanations for the controls exposed by Iris Cam. */
 object SettingsGuide {
-    private data class Entry(val section: String, val title: String, val detail: String)
+    internal data class Entry(val section: String, val title: String, val detail: String)
 
-    private val entries = listOf(
+    internal val entries = listOf(
         Entry("Focus", "Face and eye autofocus", "Works while the focus slider sits between about 40% and 90%, and not under focus lock. It locks onto one face first, then narrows to the eye once the eye has been steady for a moment. With more than one face it stays on Face AF."),
         Entry("Focus", "Rack A/B", "Marks two positions (zoom, exposure or focus) and glides between them over the time you choose. The small dot beside ZOOM or EXPOSURE shows which slider the shared A/B controls currently belong to."),
         Entry("Focus", "Focus pull time", "How long an automatic focus pull takes to move from one point to the next. Longer is gentler and looks more cinematic."),
@@ -59,57 +58,112 @@ object SettingsGuide {
         Entry("Utilities", "Edit layout", "Lets you move and resize panels. Portrait and landscape positions are saved separately; Reset restores defaults.")
     )
 
+    /** Opens the full-screen guide. */
     fun show(activity: Activity) {
-        val pad = (16 * activity.resources.displayMetrics.density).toInt()
-        val content = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad / 2, pad, pad / 2)
-        }
-        val search = EditText(activity).apply {
+        activity.startActivity(android.content.Intent(activity, SettingsGuideActivity::class.java))
+    }
+}
+
+/** Full-screen, searchable settings guide in the Sensor Probe style. Tap a card to open or close its explanation. */
+class SettingsGuideActivity : Activity() {
+    private lateinit var frame: Ui.Frame
+    private val open = HashSet<String>()
+    private var query = ""
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        frame = Ui.screen(this, "Settings guide", "${SettingsGuide.entries.size} topics") { finish() }
+        query = state?.getString("q") ?: ""
+        state?.getStringArrayList("open")?.let { open.addAll(it) }
+        render()
+    }
+
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        out.putString("q", query)
+        out.putStringArrayList("open", ArrayList(open))
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // The search box needs the keyboard, so only re-hide the bars when it is not being typed into.
+        if (hasFocus && currentFocus !is EditText) Ui.immersive(this, true)
+    }
+
+    private fun render() {
+        val c: Context = this
+        val content = frame.content
+        content.removeAllViews()
+
+        val search = EditText(c).apply {
             hint = "Search settings and features"
+            setHintTextColor(Ui.MUTED)
+            setTextColor(Ui.TEXT)
+            textSize = 15f
             isSingleLine = true
-        }
-        content.addView(search, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        val results = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(activity).apply { addView(results) }
-        content.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (440 * activity.resources.displayMetrics.density).toInt()))
-        fun render(query: String) {
-            results.removeAllViews()
-            val q = query.trim().lowercase()
-            val matches = entries.filter { q.isEmpty() || it.title.lowercase().contains(q) || it.section.lowercase().contains(q) || it.detail.lowercase().contains(q) }
-            if (matches.isEmpty()) {
-                results.addView(TextView(activity).apply { text = "No matches. Try another setting name or related term."; setTextColor(Color.LTGRAY); setPadding(pad, pad, pad, pad) })
-            }
-            var section = ""
-            matches.forEach { entry ->
-                if (entry.section != section) {
-                    section = entry.section
-                    results.addView(TextView(activity).apply {
-                        text = section.uppercase()
-                        setTextColor(0xFFD0BCFF.toInt())
-                        textSize = 11f
-                        setPadding(pad / 2, pad, pad / 2, pad / 4)
-                        setTypeface(typeface, android.graphics.Typeface.BOLD)
-                    })
+            setText(query)
+            setSelection(query.length)
+            setPadding(Ui.dp(c, 16), Ui.dp(c, 12), Ui.dp(c, 16), Ui.dp(c, 12))
+            background = Ui.rounded(c, Ui.CARD, 14f, Ui.STROKE)
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, st: Int, n: Int, a: Int) {}
+                override fun onTextChanged(s: CharSequence?, st: Int, b: Int, n: Int) {
+                    query = s?.toString() ?: ""
+                    renderResults(content, this@apply)
                 }
-                results.addView(TextView(activity).apply {
-                    text = entry.title + "  ›"
-                    setTextColor(Color.WHITE)
-                    textSize = 14f
-                    setPadding(pad, pad * 3 / 4, pad, pad * 3 / 4)
-                    setBackgroundColor(0xFF29272E.toInt())
-                    setOnClickListener {
-                        MaterialAlertDialogBuilder(activity).setTitle(entry.title).setMessage(entry.detail).setPositiveButton("Close", null).show()
-                    }
-                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, pad / 8, 0, pad / 8) })
-            }
+                override fun afterTextChanged(s: Editable?) {}
+            })
         }
-        search.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { render(s?.toString() ?: "") }
-            override fun afterTextChanged(s: Editable?) {}
-        })
-        render("")
-        MaterialAlertDialogBuilder(activity).setTitle("IRIS CAM · SETTINGS GUIDE").setView(content).setPositiveButton("Done", null).show()
+        content.addView(search, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { bottomMargin = Ui.dp(c, 4) })
+        renderResults(content, search)
+    }
+
+    /** Rebuilds only the result list, so the search box keeps focus while typing. */
+    private fun renderResults(content: LinearLayout, search: View) {
+        val c: Context = this
+        while (content.childCount > 1) content.removeViewAt(1)
+        val q = query.trim().lowercase()
+        val matches = SettingsGuide.entries.filter {
+            q.isEmpty() || it.title.lowercase().contains(q) || it.section.lowercase().contains(q) || it.detail.lowercase().contains(q)
+        }
+        if (matches.isEmpty()) {
+            content.addView(Ui.text(c, "No matches. Try another setting name or a related word.", 14f, Ui.MUTED, lineSpacing = 1.3f)
+                .apply { setPadding(Ui.dp(c, 4), Ui.dp(c, 24), Ui.dp(c, 4), 0) })
+            return
+        }
+        val cols = Ui.columns(c)
+        matches.groupBy { it.section }.forEach { (section, list) ->
+            content.addView(Ui.sectionLabel(c, section))
+            Ui.grid(c, content, list.map { card(it) }, cols, 10, equalHeight = false)
+        }
+    }
+
+    private fun card(e: SettingsGuide.Entry): View {
+        val c: Context = this
+        val key = e.section + "/" + e.title
+        val card = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.dp(c, 16), Ui.dp(c, 14), Ui.dp(c, 16), Ui.dp(c, 14))
+            background = Ui.surface(c, Ui.CARD, 16f, Ui.STROKE)
+            isClickable = true
+            isFocusable = true
+        }
+        val head = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(Ui.text(c, e.title, 15f, Ui.TEXT, bold = true, lineSpacing = 1.15f), LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+        val chevron = Ui.text(c, if (key in open) "−" else "+", 18f, Ui.ACCENT, bold = true).apply { setPadding(Ui.dp(c, 12), 0, 0, 0) }
+        head.addView(chevron)
+        card.addView(head)
+        val detail = Ui.text(c, e.detail, 13.5f, Ui.BODY, lineSpacing = 1.4f).apply {
+            setPadding(0, Ui.dp(c, 10), 0, 0)
+            visibility = if (key in open) View.VISIBLE else View.GONE
+        }
+        card.addView(detail)
+        card.setOnClickListener {
+            if (key in open) open.remove(key) else open.add(key)
+            val on = key in open
+            detail.visibility = if (on) View.VISIBLE else View.GONE
+            chevron.text = if (on) "−" else "+"
+        }
+        return card
     }
 }

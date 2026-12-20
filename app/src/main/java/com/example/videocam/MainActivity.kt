@@ -748,10 +748,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (items.size > 8) {
             // Long menus (Looks) open as a scrollable list so every item can be reached.
             val title = (anchor as? TextView)?.text?.toString()?.replace("▾", "")?.trim() ?: ""
-            MaterialAlertDialogBuilder(this)
-                .setTitle(title)
-                .setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }
-                .show()
+            Ui.listSheet(this, title, items.map { it.first }) { items[it].second() }
             return
         }
         val pm = PopupMenu(this, anchor)
@@ -764,10 +761,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun choose(title: String, labels: List<String>, onPick: (Int) -> Unit) {
-        MaterialAlertDialogBuilder(this)
-            .setTitle(title)
-            .setItems(labels.toTypedArray()) { _, i -> onPick(i) }
-            .show()
+        Ui.listSheet(this, title, labels, onPick)
     }
 
     /** Minimal monochrome shutter/video glyph used by the photo/video mode switch. */
@@ -907,7 +901,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val portraitDetail = if (cfg.portraitPhotoModeEnabled) {
                 if (cfg.portraitSmart) "ON · Smart blur (follows distance)" else "ON · Manual blur ${cfg.portraitBlurPercent}%"
             } else "OFF · long-press PORTRAIT for Smart / Manual blur"
-            add("PORTRAIT PHOTO MODE", portraitDetail) { showPortraitPhotoModeDialog() }
+            add("Portrait photo mode", portraitDetail) { showPortraitPhotoModeDialog() }
             add("CAPTURE FORMAT", when {
                 cam.effMode() == 2 -> "HDR · 3-frame Mertens fusion"
                 cfg.photoFormat == 3 && cam.ultraHdrAvailable -> "Native Ultra HDR JPEG_R"
@@ -926,7 +920,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             add("LENS", runCatching { cam.cameraLabel(cfg.cameraId) }.getOrDefault("Current lens")) { pickLens() }
         }
         MaterialAlertDialogBuilder(this)
-            .setTitle(if (photo) "PHOTO SETTINGS" else "VIDEO FORMAT")
+            .setTitle(if (photo) "Photo settings" else "Video format")
             .setView(ScrollView(this).apply { addView(box) })
             .setNegativeButton("Close", null)
             .show()
@@ -941,7 +935,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         )
         val names = Look.FILTER_NAMES
         val intensity = if (cfg.mode == 1) cfg.photoFilterIntensity else cfg.filterIntensity
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(8), dp(18), dp(8)) }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(8)) }
         val dlgRef = arrayOfNulls<androidx.appcompat.app.AlertDialog>(1)
         val backupLook = getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("look_backup", 0)
         box.addView(android.widget.Switch(this).apply {
@@ -972,11 +966,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val shiftDetail = if (cfg.backgroundColorShiftEnabled) {
                 "ON · Hue ${cfg.backgroundHueShift}° · Saturation ${cfg.backgroundSaturation}%"
             } else "OFF · Adjust background colour without changing the subject"
-            box.addView(panelAction("BACKGROUND COLOUR SHIFT", shiftDetail) {
+            box.addView(panelAction("Background colour shift", shiftDetail) {
                 showBackgroundColorShiftDialog()
             }, LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(0, dp(8), 0, dp(8)) })
             val bokehDetail = if (cfg.bokehEnhancementEnabled) "ON · Face-only · Strength ${cfg.bokehStrength}% · Glow ${cfg.bokehGlow}%" else "OFF · Auto activates with portrait mode when a face is detected"
-            box.addView(panelAction("BOKEH ENHANCEMENT", bokehDetail) {
+            box.addView(panelAction("Bokeh enhancement", bokehDetail) {
                 showBokehEnhancementDialog()
             }, LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(0, 0, 0, dp(8)) })
         }
@@ -1075,7 +1069,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }, LinearLayout.LayoutParams(MATCH, WRAP))
             box.addView(TextView(this).apply {
                 text = "Lowers the artificial grain of the four Vintage Film looks. Photos, preview and video all follow it."
-                setTextColor(0xFFBDB8C5.toInt()); textSize = 10f; setPadding(0, dp(2), 0, dp(6))
+                setTextColor(Ui.BODY); textSize = 11.5f; setPadding(0, dp(2), 0, dp(6))
             })
         }
         addRgbChannel("RED", cfg.rgbRed) { cfg.rgbRed = it }
@@ -1083,39 +1077,39 @@ class MainActivity : Activity(), CameraController.Callbacks {
         addRgbChannel("BLUE", cfg.rgbBlue) { cfg.rgbBlue = it }
         box.addView(TextView(this).apply {
             text = "100% is neutral · saved independently for each lens"
-            setTextColor(0xFFBDB8C5.toInt())
-            textSize = 10f
+            setTextColor(Ui.BODY)
+            textSize = 11.5f
             setPadding(0, dp(2), 0, dp(4))
         })
-        dlgRef[0] = MaterialAlertDialogBuilder(this).setTitle("LOOKS")
+        dlgRef[0] = MaterialAlertDialogBuilder(this).setTitle("Looks")
             .setView(ScrollView(this).apply { addView(box) })
             .setNegativeButton("Done", null).show()
     }
 
     private fun showPortraitPhotoModeDialog() {
         if (cfg.mode != 1 || !idle()) return
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(8), dp(18), dp(8)) }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(8)) }
         val note = TextView(this).apply {
-            text = "Photo-only. When one or two faces are detected, tap the green prompt to enable Portrait Mode. Confirmation lasts five minutes; effects turn off when the face leaves and reactivate if they return during that period. Three or more faces never activate portrait mode. Smart blur follows the distance on the focus slider: none at 5 m or further, rising to full at 2 m and closer. Manual keeps the blur at the amount you set."
-            setTextColor(0xFFBDB8C7.toInt()); textSize = 12f; setPadding(0, 0, 0, dp(10))
+            text = "Photo-only. When one or two faces are detected and Portrait Mode is switched on, the blur is applied. Confirmation lasts five minutes; effects turn off when the face leaves and reactivate if they return during that period. Three or more faces never activate portrait mode. Smart blur follows the distance on the focus slider: none at 5 m or further, rising to full at 2 m and closer. Manual keeps the blur at the amount you set."
+            setTextColor(Ui.BODY); textSize = 12f; setPadding(0, 0, 0, dp(10))
         }
         box.addView(note)
         val enabled = CheckBox(this).apply { text = "Default Portrait Photo Mode"; setTextColor(0xFFF3F0E8.toInt()); isChecked = cfg.portraitPhotoModeEnabled }
         box.addView(enabled)
         enabled.setOnCheckedChangeListener { _, checked -> cfg.portraitPhotoModeEnabled = checked; cfgDirty = true }
         addBlurModeControls(box, false)
-        MaterialAlertDialogBuilder(this).setTitle("PORTRAIT PHOTO MODE").setView(box).setNegativeButton("Done", null).show()
+        MaterialAlertDialogBuilder(this).setTitle("Portrait photo mode").setView(box).setNegativeButton("Done", null).show()
     }
 
     private fun showBokehEnhancementDialog() {
         if (cfg.mode != 1 || !idle()) return
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(8), dp(18), dp(8))
+            setPadding(dp(20), dp(12), dp(20), dp(8))
         }
         val note = TextView(this).apply {
             text = "Photo-only. Bokeh Enhancement follows the confirmed one/two-face Portrait Mode window. It uses the selected strength, glow and aperture settings, and enhances existing background highlights rather than creating optical bokeh from nothing. Default strength is 25%."
-            setTextColor(0xFFBDB8C7.toInt()); textSize = 12f; setPadding(0, 0, 0, dp(10))
+            setTextColor(Ui.BODY); textSize = 12f; setPadding(0, 0, 0, dp(10))
         }
         box.addView(note)
         val enabled = CheckBox(this).apply {
@@ -1165,7 +1159,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         strength.isEnabled = enabled.isChecked
         glow.isEnabled = enabled.isChecked
-        MaterialAlertDialogBuilder(this).setTitle("BOKEH ENHANCEMENT").setView(box).setNegativeButton("Done", null).show()
+        MaterialAlertDialogBuilder(this).setTitle("Bokeh enhancement").setView(box).setNegativeButton("Done", null).show()
     }
 
     private fun showBackgroundColorShiftDialog() {
@@ -1173,11 +1167,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(8), dp(18), dp(8))
+            setPadding(dp(20), dp(12), dp(20), dp(8))
         }
         val note = TextView(this).apply {
             text = "The original subject colours are protected. These controls affect the background of saved photos only."
-            setTextColor(0xFFBDB8C7.toInt())
+            setTextColor(Ui.BODY)
             textSize = 12f
             setPadding(0, 0, 0, dp(10))
         }
@@ -1283,7 +1277,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         updateEnabled()
 
         MaterialAlertDialogBuilder(this)
-            .setTitle("BACKGROUND COLOUR SHIFT")
+            .setTitle("Background colour shift")
             .setView(ScrollView(this).apply { addView(box) })
             .setNegativeButton("Done", null)
             .show()
@@ -2652,9 +2646,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             })
         }
         MaterialAlertDialogBuilder(this)
-            .setTitle("App UI · tick the buttons to show")
+            .setTitle("App UI")
             .setView(ScrollView(this).apply { addView(box) })
-            .setBackground(android.graphics.drawable.GradientDrawable().apply { setColor(0xFF1E1E22.toInt()); cornerRadius = dp(20).toFloat() })
             .setPositiveButton("Done", null)
             .show()
     }
@@ -3024,7 +3017,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val info = TextView(this).apply {
             text = "Sensor output always turns off looks, contrast, RGB trim, the flat profile, sharpening and " +
                 "colour-fringe correction. Stabilization and noise reduction are kept unless you tick them here."
-            setTextColor(0xFFB9B4C0.toInt())
+            setTextColor(Ui.BODY)
             textSize = 12f
             setPadding(0, 0, 0, dp(8))
         }
@@ -3072,7 +3065,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 "Manual keeps the blur at the amount you set. It starts only when a face is detected and rolls in and out over " +
                 "2 seconds. Looks and stabilization work together up to 1440p 30 fps; 1080p 60 fps keeps stabilization but " +
                 "records without a look. The blur is applied to the recording, not the live preview."
-            setTextColor(0xFFB9B4C0.toInt())
+            setTextColor(Ui.BODY)
             textSize = 12f
             setPadding(0, 0, 0, dp(8))
         }
