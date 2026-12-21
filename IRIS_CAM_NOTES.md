@@ -480,3 +480,8 @@ Left:
 ## v1.5
 - `ImgDecode.decode` returns a non-null Bitmap (throws on a bad JPEG): fixes the nullable-type error at CameraController.kt:3201.
 - The tool-drawer pill is now a gear (`ic_settings.xml`); it is filled when open and shows a small amber dot when a tool (look, portrait, fast-moving) is on while closed. Tool column spacing 6 dp.
+
+## v1.6
+- Bug: closing the tool drawer set the always-on tools (LUT, portrait, 1.4x, flash, timer) to GONE and nothing brought them back when it was reopened. `applyHiddenUi` now remembers what the drawer hid (`drawerHid`) and restores `ALWAYS_TOOLS`.
+- `toggleToolsDrawer()`: staggered fade + scale in / out, pop on the gear. Gear is a 52 dp pill. `planSize` no longer treats alpha as hidden.
+- Landscape histogram is right-aligned against the focus slider (it overlapped the slider track).
