@@ -367,7 +367,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         cfg = store.load("last") ?: Config()
         // one-time: Fibonacci grid on by default
         getSharedPreferences("iris_ui", MODE_PRIVATE).let { ui ->
-            if (!ui.getBoolean("hdr4_default_v1", false)) { cfg.hdrFrames = 4; ui.edit().putBoolean("hdr4_default_v1", true).apply() }
+            if (!ui.getBoolean("hdr2_default_v1", false)) { cfg.hdrFrames = 2; ui.edit().putBoolean("hdr2_default_v1", true).apply() }
             if (!ui.getBoolean("fib_default_v1", false)) { cfg.grid = 7; ui.edit().putBoolean("fib_default_v1", true).apply() }
         }
         FilmFx.userScale = cfg.filmGrainPct / 100f
@@ -1527,7 +1527,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val tab = chip(name) { pickExposureMode(i) }
             tab.textSize = 10f
             tab.minWidth = 0; tab.minimumWidth = 0
-            tab.setPadding(dp(8), dp(7), dp(8), dp(7))
+            tab.setPadding(dp(6), dp(7), dp(6), dp(7))
             modeTabs.add(tab)
             addView(tab, LinearLayout.LayoutParams(WRAP, WRAP))
         }
@@ -2379,7 +2379,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
             f.x = x.toFloat(); f.y = y.toFloat()
         }
         place(gear, x0, y0)
-        val rows = ((root.height - insB - dp(10) - y0 - h) / (h + gap)).coerceAtLeast(1)
+        val floor = frames.firstOrNull { it.key == "exposurePanel" && it.visibility == View.VISIBLE && it.y > y0 }?.y?.toInt()
+            ?: (root.height - insB - dp(10))
+        val rows = ((floor - gap - y0 - h) / (h + gap)).coerceAtLeast(1)
         kids.forEachIndexed { i, f -> place(f, x0 + (i / rows) * (w + gap), y0 + (i % rows + 1) * (h + gap)) }
         val bg = drawerBg ?: View(this).also {
             it.background = android.graphics.drawable.GradientDrawable().apply { setColor(0xE6121214.toInt()); cornerRadius = dp(22).toFloat() }
@@ -2440,15 +2442,15 @@ class MainActivity : Activity(), CameraController.Callbacks {
         setFrameLp("thumb", dp(52), dp(52), tl, 0, 0, 0, 0)
 
         // The three primary exposure values have fixed, equal widths in both orientations.
-        listOf(rMode, rIso, rShutter).forEach {
-            // rMode.box is not attached: the visible mode control is created by modeToggle().
-            // Unattached views have null layoutParams, so only resize readouts that are in the layout.
+        listOf(rIso, rShutter).forEach {
             val params = it.box.layoutParams as? LinearLayout.LayoutParams ?: return@forEach
-            params.width = dp(52)
-            params.height = dp(34)
+            params.width = dp(60)
+            params.height = WRAP
             it.box.layoutParams = params
-            it.value.textSize = if (p) 12f else 14f
-            it.box.setPadding(dp(if (p) 3 else 8), dp(3), dp(if (p) 3 else 8), dp(3))
+            it.value.textSize = 12f
+            it.value.maxLines = 1
+            (it.box.getChildAt(0) as? TextView)?.let { label -> label.maxLines = 1; label.textSize = 8f }
+            it.box.setPadding(dp(2), dp(2), dp(2), dp(2))
         }
         readBoxes.forEach {
             val params = it.layoutParams as LinearLayout.LayoutParams
@@ -2502,6 +2504,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
             chrome += topRow2.measuredHeight
         }
         chromeBottomPx = chrome
+        if (::statsView.isInitialized) (statsView.layoutParams as? FrameLayout.LayoutParams)?.let {
+            it.gravity = Gravity.TOP or (if (p) Gravity.START else Gravity.CENTER_HORIZONTAL)
+            it.topMargin = if (p) 0 else chrome + dp(2)
+            statsView.layoutParams = it
+        }
         val strip = if (p) dp(46) else 0
         statusBlockPx = chrome + strip + dp(4) + dp(66) // three short status lines sit here, 22 dp apart
 
@@ -2634,7 +2641,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             put("zoomPanel", left, bottomEdge - planSize("zoomPanel")[1], true)
             put("exposurePanel", left, topOf("zoomPanel", bottomEdge) - g - planSize("exposurePanel")[1], true)
             val rd = planSize("readouts")
-            put("readouts", maxOf(rightOf("zoomPanel", left) + g, (W * 0.34f).roundToInt()), bottomEdge - rd[1], true)
+            put("readouts", rightOf("zoomPanel", left) + g, bottomEdge - rd[1], true)
 
             val ft = planSize("focusTools")
             val colL = W - right - sliderW - dp(10) - ft[0]
@@ -3516,9 +3523,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // The previous layout schema stored overlapping panel coordinates. Rebase those
         // coordinates once so the new Material control dock starts from a clean layout.
         val prefs = layoutPrefs()
-        if (prefs.getInt("layout_schema", 0) < 14) {
+        if (prefs.getInt("layout_schema", 0) < 15) {
             // schema 4: new default layout (the reference portrait / landscape screenshots)
-            prefs.edit().clear().putInt("layout_schema", 14).apply()
+            prefs.edit().clear().putInt("layout_schema", 15).apply()
         }
         frames.forEach { f ->
             f.setPanelSizePercent(prefs.getInt("size_${f.key}", 50))
@@ -3622,6 +3629,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun videoImageItems(): List<Pair<String, () -> Unit>> = listOf(
         masterItem(),
+        "LiteIE low-light video (1080p 30): ${if (getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("liteie", false)) "On" else "Off"}" to {
+            val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
+            ui.edit().putBoolean("liteie", !ui.getBoolean("liteie", false)).apply()
+            streamChanged()
+        },
         videoSaturationItem(),
         highlightItem(),
         sensorOutputItem(),
@@ -4091,6 +4103,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 if (it == 2) DenoiseNet.warmUp()
                 cfgDirty = true
                 store.save("last", cfg)
+            }
+        },
+        "Shadow lift (Zero-DCE): ${getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("zerodce", 25).let { if (it == 0) "Off" else "$it%" }}" to {
+            val levels = listOf(0, 20, 25, 30, 35)
+            if (!ZeroDce.available()) toast("Add models/zerodce_512_fp16.tflite to use shadow lift")
+            else choose("Shadow lift after HDR", levels.map { if (it == 0) "Off" else "$it%" }) {
+                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce", levels[it]).apply()
             }
         },
         "HDR frames: ${cfg.hdrFrames}" to {
@@ -6128,6 +6147,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     setPadding(dp(12), dp(5), dp(12), dp(5))
                     background = roundBg(0xCC1E1E22.toInt(), 14, 0x55FFFFFF)
                 }
+                boxView.translationY = dp(110).toFloat()
                 boxView.addView(tv, LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(4) })
                 val wasIdle = procJobs.isEmpty()
                 ProcJob(tv).also { if (wasIdle) root.postDelayed(procTicker, 250L) }

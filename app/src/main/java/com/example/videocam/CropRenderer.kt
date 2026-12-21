@@ -77,6 +77,7 @@ class CropRenderer(
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var texId = 0
+    private val liteIe = LiteIe()
     private var program = 0
     private var uTex = 0
     private var uR = 0
@@ -387,7 +388,7 @@ class CropRenderer(
         val vs = "uniform mat4 uTex;uniform float uFlipY;uniform vec2 uEye;attribute vec4 aPos;attribute vec2 aTc;varying vec2 vTc;varying vec2 vUp;varying vec2 vEye;varying vec2 vCtr;" +
             "void main(){gl_Position=vec4(aPos.x,aPos.y*uFlipY,aPos.z,aPos.w);vUp=aTc;vTc=(uTex*vec4(aTc,0.0,1.0)).xy;vEye=(uTex*vec4(uEye,0.0,1.0)).xy;vCtr=(uTex*vec4(0.5,0.5,0.0,1.0)).xy;}"
         val fs = "#extension GL_OES_EGL_image_external : require\n" +
-            "precision highp float;varying vec2 vTc;varying vec2 vUp;varying vec2 vEye;varying vec2 vCtr;uniform vec2 uEye;uniform float uRadial;uniform samplerExternalOES sTex;" +
+            "precision highp float;varying vec2 vTc;varying vec2 vUp;varying vec2 vEye;varying vec2 vCtr;uniform vec2 uEye;uniform float uRadial;uniform samplerExternalOES sTex;" + LiteIe.GLSL + "" +
             "uniform vec4 uR;uniform vec4 uG;uniform vec4 uB;uniform vec4 uA;uniform vec4 uOffset;" +
             "uniform int uEffect;uniform float uStrength;uniform float uContrast;uniform vec2 uTexel;" +
             "uniform sampler2D uLut;uniform float uLutOn;uniform float uLutN;uniform float uLutStrength;uniform float uRedChroma;" +
@@ -420,6 +421,7 @@ class CropRenderer(
             "float contrast=1.0+clamp(uContrast,0.0,1.0);" +
             "vec3 rgb=(g.rgb-vec3(0.5))*contrast+vec3(0.5);" +
             "if(uRoll>0.5){rgb=rollOff(max(rgb,vec3(0.0)));}" +
+            "rgb=liteIe(rgb,vTc);" +
             "if(uLutOn>0.5){vec3 lc=clamp(rgb,0.0,1.0);rgb=mix(lc,lutSample(lc),uLutStrength);if(uSkin>0.001){rgb=skinLock(lc,rgb,sfg);}}" +
             "if(abs(uSat-1.0)>0.001){float sl=dot(rgb,vec3(0.2126,0.7152,0.0722));rgb=mix(vec3(sl),rgb,uSat);}" +
                         "if(uEffect==14){vec3 b=(texture2D(sTex,vTc+vec2(uTexel.x*3.0,0.0)).rgb+" +
@@ -598,6 +600,7 @@ class CropRenderer(
             GLES20.glClearColor(0f, 0f, 0f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             GLES20.glUseProgram(program)
+            liteIe.bind(program, texId)
             val m = activeFilterMatrix
             if (m != null && m.size >= 20) {
                 GLES20.glUniform4f(uR, m[0], m[1], m[2], m[3])

@@ -163,7 +163,7 @@ class CameraController(
     companion object {
         /** Bracket EVs per frame count; the 0 EV frame is the reference. */
         private val HDR_EV = mapOf(
-            2 to doubleArrayOf(-0.6, 0.0),
+            2 to doubleArrayOf(-0.8, 0.0),
             3 to doubleArrayOf(-0.8, 0.0, 0.6),
             4 to doubleArrayOf(-1.6, -0.7, 0.0, 0.7),
             5 to doubleArrayOf(-1.8, -0.9, 0.0, 0.8, 1.5),
@@ -861,7 +861,8 @@ class CameraController(
             } else if (portraitLean()) {
                 ui.onMessage("Portrait video at this size/frame rate: stabilization and noise reduction are switched off.")
             }
-            val useGlRenderer = cropIt || superSteadyActive() || (cfg.gentleExposure && !cfg.manualExposure) || fId > 0 || Perf.evGain != 1f || cfg.portrait || rgbActive || videoContrast > 0 ||
+            LiteIe.on = AiModels.ctx.getSharedPreferences("iris_ui", 0).getBoolean("liteie", false) && cfg.fps <= 30 && outSize().let { minOf(it.width, it.height) <= 1080 }
+            val useGlRenderer = LiteIe.on || cropIt || superSteadyActive() || (cfg.gentleExposure && !cfg.manualExposure) || fId > 0 || Perf.evGain != 1f || cfg.portrait || rgbActive || videoContrast > 0 ||
                 renderedOut || pvEligible || satOn
             // outSize() already returns swapped dimensions for gyro-selected portrait mode.
             // Keep the GL input in sensor landscape dimensions and the encoder target portrait.
@@ -1845,6 +1846,7 @@ class CameraController(
                 handler.post { updateRepeating() }
             }
             liveIso = res.get(CaptureResult.SENSOR_SENSITIVITY) ?: liveIso
+            LiteIe.iso = liveIso
             liveSkewNs = res.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW) ?: liveSkewNs
             sceneTick(res)
             res.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let {
@@ -3295,6 +3297,9 @@ class CameraController(
             null
         } ?: return null
         prog(sh, 60)
+        val lift = AiModels.ctx.getSharedPreferences("iris_ui", 0).getInt("zerodce", 25)
+        if (lift > 0 && ZeroDce.available() && !ZeroDce.apply(fused.bitmap, lift / 100f))
+            handler.post { ui.onMessage("Shadow lift could not run; saved plain HDR") }
         if (sh.denoiseMode != 2 || !DenoiseNet.available()) return fused
         // Heavy: DnCNN on the luminance of the FUSED picture (the frames themselves stay untouched), always at least 55%
         val d = DenoiseNet.denoise(fused.bitmap, maxOf(effectiveIso(sh), DenoiseNet.MIN_ISO), 0.55f) { pct -> prog(sh, 60 + pct * 28 / 100) }
