@@ -357,10 +357,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installCrashLog()
-        ToneFx.roll = { cfg.highlightRollOff }
+        ToneFx.roll = { if (cfg.mode == 1) cfg.highlightRollOff else 0 } // photo only
         ToneFx.skin = { cfg.skinLock }
         ToneFx.purk = { cfg.purkinje }
-        ToneFx.hlc = getSharedPreferences("iris_ui", MODE_PRIVATE).getFloat("hlc2", 0f)
+        ToneFx.hlc = 0f // video highlight reduction removed
         FilmFx.intensity = { (if (cfg.mode == 1) cfg.photoFilterIntensity else cfg.filterIntensity).coerceIn(0, 100) / 100f }
         super.onCreate(savedInstanceState)
         AiModels.ctx = applicationContext
@@ -2378,20 +2378,21 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val w = dp(70)
         val h = (kids + gear).maxOf { planSize(it.key)[1] }.coerceAtLeast(dp(36))
         val gap = dp(6)
+        val gw = planSize(gear.key)[0].coerceAtLeast(dp(44))
+        val others = frames.filter { it !== gear && it.key !in toolOrder && it.visibility == View.VISIBLE && it.width > 0 }
+        fun free(x: Int, y: Int) = others.none { o ->
+            x < o.x + o.width + gap && x + gw > o.x - gap && y < o.y + o.height + gap && y + h > o.y - gap
+        }
         var x0 = insL + dp(8)
-        val expF = frames.firstOrNull { it.key == "exposurePanel" && it.visibility == View.VISIBLE && it.y > root.height / 3 }
-        val bottom = expF?.y?.toInt() ?: (root.height - insB - dp(10))
-        var y0 = bottom - h - dp(8)
-        if (expF != null) {
-            // lower position: on the exposure wheel's row, right after it, if that spot is free of every other panel
-            val gw = planSize(gear.key)[0].coerceAtLeast(dp(44))
-            val cx = (expF.x + expF.width + dp(8)).toInt()
-            val cy = expF.y.toInt() + ((expF.height - h) / 2).coerceAtLeast(0)
-            val free = cx + gw < root.width - insR - dp(8) && frames.none { o ->
-                o !== gear && o !== expF && o.key !in toolOrder && o.visibility == View.VISIBLE &&
-                    cx < o.x + o.width + dp(6) && cx + gw > o.x - dp(6) && cy < o.y + o.height + dp(6) && cy + h > o.y - dp(6)
+        var y0 = root.height - insB - h - dp(8)
+        val xMax = (root.width * 3 / 4) - gw
+        search@ while (y0 > root.height / 3) {
+            var x = insL + dp(8)
+            while (x <= xMax) {
+                if (free(x, y0)) { x0 = x; break@search }
+                x += dp(8)
             }
-            if (free) { x0 = cx; y0 = cy }
+            y0 -= dp(8)
         }
         val top = chromeBottomPx + dp(if (isPortrait()) 54 else 8)
         fun place(f: DragFrame, x: Int, y: Int) {
@@ -2401,7 +2402,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         place(gear, x0, y0)
         val rows = ((y0 - top) / (h + gap)).coerceAtLeast(1)
-        kids.forEachIndexed { i, f -> place(f, x0 + (i / rows) * (w + gap), y0 - (i % rows + 1) * (h + gap)) }
+        val cols = ((kids.size + rows - 1) / rows).coerceAtLeast(1)
+        // keep the whole grid on screen when the button sits towards the right
+        val gx = kotlin.math.min(x0, root.width - insR - cols * (w + gap) - gap).coerceAtLeast(insL + gap)
+        kids.forEachIndexed { i, f -> place(f, gx + (i / rows) * (w + gap), y0 - (i % rows + 1) * (h + gap)) }
         val bg = drawerBg ?: View(this).also {
             it.background = android.graphics.drawable.GradientDrawable().apply { setColor(0xE6121214.toInt()); cornerRadius = dp(22).toFloat() }
             it.isClickable = true // touches between the buttons do not reach the preview
@@ -2410,12 +2414,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
             drawerBg = it
         }
         bg.visibility = if (toolsOpen && kids.isNotEmpty() && gear.visibility == View.VISIBLE) View.VISIBLE else View.GONE
-        val cols = ((kids.size + rows - 1) / rows).coerceAtLeast(1)
         val bw = cols * (w + gap) + gap
         val bh = (minOf(rows, kids.size) + 1) * (h + gap) + gap
         val lp = bg.layoutParams
         if (lp.width != bw || lp.height != bh) { lp.width = bw; lp.height = bh; bg.layoutParams = lp }
-        bg.x = (x0 - gap).toFloat(); bg.y = (y0 - minOf(rows, kids.size) * (h + gap) - gap).toFloat()
+        bg.x = (gx - gap).toFloat(); bg.y = (y0 - minOf(rows, kids.size) * (h + gap) - gap).toFloat()
         bg.pivotX = 0f; bg.pivotY = bh.toFloat()
     }
     /** Something in the drawer is switched on: the closed settings button shows a small amber dot. */
@@ -2463,8 +2466,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // The three primary exposure values have fixed, equal widths in both orientations.
         listOf(rIso, rShutter).forEach {
             val params = it.box.layoutParams as? LinearLayout.LayoutParams ?: return@forEach
-            params.width = dp(52)
+            params.width = WRAP
             params.height = WRAP
+            it.box.minimumWidth = dp(52)
             it.box.layoutParams = params
             it.value.textSize = 12f
             it.value.maxLines = 1
@@ -2473,7 +2477,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         (rWb.box.layoutParams as? LinearLayout.LayoutParams)?.let {
             // small AWB lock: wide enough for "AWB" / "LOCK" at these sizes, so nothing is clipped and it never touches its neighbours
-            it.width = dp(46); it.height = WRAP
+            it.width = WRAP; it.height = WRAP
+            rWb.box.minimumWidth = dp(46)
             it.setMargins(dp(4), dp(2), dp(3), dp(2))
             rWb.box.layoutParams = it
             rWb.value.textSize = 9.5f; rWb.value.maxLines = 1; rWb.value.setSingleLine(true); rWb.value.ellipsize = null
@@ -2648,7 +2653,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
             put("readouts", left, chromeBottomPx + dp(4), false)
             val ft = planSize("focusTools")
-            put("focusTools", W - right - ft[0], chromeBottomPx + g, false)
+            val ro = planSize("readouts")
+            val clash = left + ro[0] + g > W - right - ft[0]
+            put("focusTools", W - right - ft[0], if (clash) botOf("readouts", chromeBottomPx) + g else chromeBottomPx + g, false)
             val sTop = botOf("focusTools", chromeBottomPx) + g
             val hs = planSize("histogram")
             put("histogram", W - right - hs[0] - dp(8), insT + dp(11), false)
@@ -3660,13 +3667,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun videoImageItems(): List<Pair<String, () -> Unit>> = listOf(
         masterItem(),
-        "Video highlight reduction: ${HLC_NAMES[HLC_VALUES.indexOf(ToneFx.hlc).coerceAtLeast(0)]}" to {
-            choose("Video highlight reduction", HLC_NAMES) {
-                ToneFx.hlc = HLC_VALUES[it]
-                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putFloat("hlc2", ToneFx.hlc).apply()
-                streamChanged()
-            }
-        },
         videoSaturationItem(),
         highlightItem(),
         sensorOutputItem(),
@@ -4095,7 +4095,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     )
 
-    private fun toolsItems(): List<Pair<String, () -> Unit>> = forMode(toolsItemsAll()).filter { cfg.mode == 1 || !it.first.startsWith("Shadow lift") }
+    private fun toolsItems(): List<Pair<String, () -> Unit>> = forMode(toolsItemsAll()).filter { cfg.mode == 1 || !(it.first.startsWith("Shadow lift") || it.first.startsWith("Highlight roll-off")) }
 
     private fun toolsItemsAll() = toolsItemsRaw().filterNot { it.first.startsWith("Super steady") || (cfg.mode == 1 && it.first.startsWith("Gentle exposure")) } +
         shotGuides.menu { title, labels, pick -> choose(title, labels, pick) } +
@@ -4677,7 +4677,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
             if (cam.ultraHdrAvailable) add("Ultra HDR — native JPEG_R with HDR gain map" to 3)
         }
         choose("Capture mode", modes.map { it.first }) {
+            val wasHdr = cfg.photoFormat == 2
             cfg.photoFormat = modes[it].second
+            val isHdr = cfg.photoFormat == 2
+            if (isHdr != wasHdr) {
+                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce2", if (isHdr) 25 else 0).apply()
+                if (isHdr) ZeroDce.warmUp()
+            }
             if (cfg.photoFormat == 2 || cfg.photoFormat == 3) cfg.scene = 0
             cfg.photoW = 0
             cfg.photoH = 0

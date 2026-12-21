@@ -26,9 +26,19 @@ object MertensHdr {
 
     private class JpegSource(private val bytes: ByteArray, override val width: Int, override val height: Int) : MertensSource {
         private var dec: BitmapRegionDecoder? = null
+        private var full: Bitmap? = null
+
+        /** One whole decode. A JPEG region decode has to walk past every row above the strip, so strips repeat work. */
+        fun preload() {
+            full = try {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 })
+                    ?.takeIf { it.width == width && it.height == height }
+            } catch (_: OutOfMemoryError) { null } // strip decoding still works
+        }
 
         @Suppress("DEPRECATION")
         override fun readRows(y0: Int, y1: Int, dst: IntArray) {
+            full?.let { it.getPixels(dst, 0, width, 0, y0, width, y1 - y0); return }
             val d = dec ?: BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false).also { dec = it }
             val o = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
             val b = d.decodeRegion(Rect(0, y0, width, y1), o) ?: throw IllegalStateException("Couldn't decode part of an HDR frame")
@@ -41,6 +51,8 @@ object MertensHdr {
         }
 
         fun close() {
+            full?.recycle()
+            full = null
             try { dec?.recycle() } catch (_: Throwable) {}
             dec = null
         }
@@ -147,6 +159,8 @@ object MertensHdr {
         val out = Bitmap.createBitmap(ow, oh, Bitmap.Config.ARGB_8888)
         val sources = jpegs.map { JpegSource(it, fw, fh) }
         try {
+            // only for small brackets: each whole frame costs width x height x 4 bytes while blending
+            if (sources.size <= 2) Perf.parallelFor(sources.size) { sources[it].preload() }
             val srcArr = Array<MertensSource>(sources.size) { sources[it] }
             // the blend of the full-size frames runs on the GPU; the CPU loop is the fallback if the GPU can't do it
             val onGpu = MertensGpuPyr.render(srcArr, prep, rot, out) || MertensGpu.render(srcArr, prep, rot, out)
