@@ -448,7 +448,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         slider.onChange = { f ->
             cam.cancelRack()
             cam.setFocus(f)
-            subtleSliderHaptic(slider)
+            detentHaptic(slider, (f * 20).toInt(), (f * 20).toInt() % 20 == 0)
             refreshUi()
         }
         zoomSlider.onInteraction = { }
@@ -456,11 +456,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         zoomSlider.onChange = { z ->
             cam.cancelZoomPull()
             cam.setZoom(z)
-            subtleSliderHaptic(zoomSlider)
+            detentHaptic(zoomSlider, listOf(1f, 2f, 3f, 5f, 7f).count { z >= it - 0.02f }, true)
         }
         expSlider.onChange = { v ->
             cancelExpPull()
             applyExposureValue(v)
+            detentHaptic(expSlider, (v * 3).toInt(), (v * 3).toInt() % 3 == 0)
         }
         setupGestures()
         refreshUi()
@@ -643,8 +644,17 @@ class MainActivity : Activity(), CameraController.Callbacks {
         t.elevation = dp(if (on) 2 else 0).toFloat()
     }
 
+    private fun pressAnim() = android.animation.StateListAnimator().apply {
+        fun to(v: Float, ms: Long) = android.animation.ObjectAnimator.ofPropertyValuesHolder(null as Any?,
+            android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, v),
+            android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, v)).setDuration(ms)
+        addState(intArrayOf(android.R.attr.state_pressed), to(0.92f, 70))
+        addState(intArrayOf(), to(1f, 160))
+    }
+
     private fun chip(text: String, onLong: (() -> Unit)? = null, onClick: () -> Unit): TextView =
         TextView(this).apply {
+            stateListAnimator = pressAnim()
             this.text = text
             setTextColor(0xFFF3F0E8.toInt())
             textSize = 12f
@@ -788,6 +798,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         private val path = android.graphics.Path()
         init { isClickable = true; isFocusable = true }
 
+        private var gliding = false
+        private val holeOff = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF222222.toInt(); style = Paint.Style.STROKE }
+
         fun setPhoto(photo: Boolean, animate: Boolean = true) {
             val t = if (photo) 0f else 1f
             if (t == target) return
@@ -795,10 +808,19 @@ class MainActivity : Activity(), CameraController.Callbacks {
             anim?.cancel()
             if (!animate) { pos = t; invalidate(); return }
             anim = android.animation.ValueAnimator.ofFloat(pos, t).apply {
-                duration = 180
+                duration = 240
+                interpolator = android.view.animation.DecelerateInterpolator(1.5f)
                 addUpdateListener { pos = it.animatedValue as Float; invalidate() }
                 start()
             }
+        }
+
+        /** Glides to the other side first, then runs [then]: the camera restart would otherwise freeze the animation. */
+        fun glide(then: () -> Unit) {
+            if (gliding) return
+            gliding = true
+            setPhoto(target == 1f)
+            postDelayed({ gliding = false; then() }, 260L)
         }
 
         override fun onMeasure(w: Int, h: Int) = setMeasuredDimension((88 * d).toInt(), (42 * d).toInt())
@@ -825,12 +847,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val r = h / 2f
             canvas.drawRoundRect(0f, 0f, w, h, r, r, pill)
             val tx = r + (w - 2 * r) * pos
-            canvas.drawCircle(tx, r, r, thumb)
+            val stretch = r * 0.5f * (1f - kotlin.math.abs(2f * pos - 1f)) // the pill stretches mid-way
+            canvas.drawRoundRect(tx - r - stretch, 0f, tx + r + stretch, h, r, r, thumb)
             val ic = h * 0.30f
             val leftC = r; val rightC = w - r
             // photo icon (left): dark on the thumb, cream otherwise; video icon (right) the other way round
             val photoOn = pos < 0.5f
-            camera(canvas, leftC, r, ic, if (photoOn) dark else cream, if (photoOn) hole else Paint(hole).apply { color = 0xFF222222.toInt(); strokeWidth = ic * 0.14f; style = Paint.Style.STROKE })
+            camera(canvas, leftC, r, ic, if (photoOn) dark else cream, if (photoOn) hole else holeOff.also { it.strokeWidth = ic * 0.14f })
             video(canvas, rightC, r, ic, if (photoOn) cream else dark)
         }
     }
@@ -907,7 +930,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val sizeText = size?.let { "%.1f MP · %d × %d".format(it.width * it.height / 1e6, it.width, it.height) } ?: "Unavailable"
             add("PHOTO SIZE", sizeText) { pickPhotoRes() }
             val portraitDetail = if (cfg.portraitPhotoModeEnabled) {
-                if (cfg.portraitSmart) "ON · Smart blur (follows distance)" else "ON · Manual blur ${cfg.portraitBlurPercent}%"
+                if (cfg.portraitSmart) "ON · Smart blur (follows distance)" else "ON · Manual blur ${cfg.portraitBlurPercent / 2}%"
             } else "OFF · long-press PORTRAIT for Smart / Manual blur"
             add("Portrait photo mode", portraitDetail) { showPortraitPhotoModeDialog() }
             add("CAPTURE FORMAT", when {
@@ -1460,6 +1483,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun applyLook(id: Int) {
+        if (id > 0 && cfg.openGate && cfg.mode == 0) { toast("Looks are off in open gate"); return }
         if (!idle() || lookLocked()) return
         cfg.filterId = id
         cfg.bw = id == 1
@@ -1471,6 +1495,39 @@ class MainActivity : Activity(), CameraController.Callbacks {
         store.save("last", cfg) // the last look is remembered
         if (cfg.mode == 0) streamChanged() else applyLive()
         toast("${Look.FILTER_NAMES[id]} selected")
+    }
+
+    private val modeTabs = ArrayList<TextView>()
+
+    private fun modeToggle(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        modeTabs.clear()
+        listOf("AUTO", "SMART", "MANUAL").forEachIndexed { i, name ->
+            val tab = chip(name) { pickExposureMode(i) }
+            tab.textSize = 10f
+            tab.minWidth = 0; tab.minimumWidth = 0
+            tab.setPadding(dp(8), dp(7), dp(8), dp(7))
+            modeTabs.add(tab)
+            addView(tab, LinearLayout.LayoutParams(WRAP, WRAP))
+        }
+    }
+
+    private fun pickExposureMode(i: Int) {
+        if (cfg.mode == 1) {
+            if (i == 1 && !cam.smartIsoSupported) { toast("Smart mode needs manual sensor exposure support on this lens"); return }
+            cfg.photoExposureMode = i
+            cfgDirty = true
+        } else cfg.manualExposure = i == 2
+        cam.clearAeLock()
+        applyLive()
+        refreshReadouts()
+    }
+
+    private fun updateModeTabs() {
+        if (modeTabs.size < 3) return
+        val on = if (cfg.mode == 1) cfg.photoExposureMode else if (cfg.manualExposure) 2 else 0
+        modeTabs[1].visibility = if (cfg.mode == 1) View.VISIBLE else View.GONE
+        modeTabs.forEachIndexed { i, t -> setActive(t, i == on) }
     }
 
     private fun toggleExposureControls() {
@@ -1631,7 +1688,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         meter = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
         formatChip = chip("FORMAT ▾") { showFormatPanel() }
         imageChip = chip("IMAGE \u25BE") { popup(imageChip, imageItems()) }
-        filtersChip = chip("LOOKS ▾") { showLooksDialog() }
+        filtersChip = chip("LOOKS ▾") { if (cfg.openGate && cfg.mode == 0) toast("Looks are off in open gate") else showLooksDialog() }
         gridChip = chip("GRID \u25BE") { popup(gridChip, gridItems()) }
         toolsChip = chip("TOOLS \u25BE") { popup(toolsChip, toolsItems()) }
         statusText = TextView(this).apply {
@@ -1726,6 +1783,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val key = listOf("toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer")[index]
             drag(key, item, dp(70), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(8), dp(20 + index * 58), 0, 0)
         }
+        // MORE / LESS: one pill that opens and closes the whole tool drawer (LUT, portrait, 1.4x, flash, timer, HDR ...)
+        toolsOpen = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("tools_open", false)
+        tMore = chip("") { toggleToolsDrawer() }
+        tMore.maxLines = 1
+        tMore.textSize = 11f
+        tMore.setPadding(dp(4), dp(8), dp(4), dp(8))
+        updateMoreLabel()
+        drag("toolMore", tMore, dp(52), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(8), dp(20), 0, 0)
         // the LUT button is now in both modes; this one (photo only) sits below the timer
         tFast.setPadding(dp(4), dp(6), dp(4), dp(6))
         drag("toolFast", tFast, dp(70), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(82), dp(20 + 0 * 58), 0, 0)
@@ -1879,15 +1944,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = materialSurface(0xE61C1A22.toInt(), 18, 0x663A3642)
-            setPadding(dp(8), dp(5), dp(8), dp(5))
-            listOf(exposureControlsChip, rMode.box, rIso.box, rShutter.box).forEach { item ->
+            setPadding(dp(4), dp(2), dp(4), dp(2))
+            listOf(modeToggle(), rIso.box, rShutter.box).forEach { item ->
                 addView(item, LinearLayout.LayoutParams(WRAP, WRAP).apply { setMargins(dp(3), dp(2), dp(3), dp(2)) })
             }
         }
         val readouts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(exposureSummary, LinearLayout.LayoutParams(WRAP, WRAP).apply { setMargins(dp(3), 0, dp(3), dp(4)) })
-            addView(readScroll, LinearLayout.LayoutParams(WRAP, WRAP))
         }
         drag("readouts", readouts, WRAP, WRAP, Gravity.START or Gravity.BOTTOM, dp(76), 0, 0, dp(132))
         drag("zoomPanel", zoomStrip, WRAP, WRAP, Gravity.START or Gravity.BOTTOM, dp(76), 0, 0, dp(78))
@@ -1932,7 +1996,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         drag("thumb", thumb, dp(52), dp(52), Gravity.END or Gravity.BOTTOM, 0, 0, dp(166), dp(22))
 
-        modeChip = ModeSwitch(this).apply { setOnClickListener { switchMode() } }
+        modeChip = ModeSwitch(this).apply { setOnClickListener { if (idle()) glide { switchMode(); refreshUi() } } }
         drag("mode", modeChip, WRAP, WRAP, Gravity.END or Gravity.BOTTOM, 0, 0, dp(70), dp(88))
 
         countdownText = TextView(this).apply {
@@ -2222,7 +2286,113 @@ class MainActivity : Activity(), CameraController.Callbacks {
         f.layoutParams = lp(w, h, g, l, t, r, b)
     }
 
-    private val toolOrder = listOf("toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer", "toolFast", "toolHdr", "toolPreview")
+    private lateinit var tMore: TextView
+    private var toolsOpen = false
+    private val drawerHid = HashSet<String>()
+    private val ALWAYS_TOOLS = setOf("toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer")
+
+    /** Opens / closes the tool drawer: the buttons fade and scale in one after another (and back out), the gear pops. */
+    private fun toggleToolsDrawer() {
+        val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
+        tMore.animate().cancel()
+        tMore.animate().scaleX(0.9f).scaleY(0.9f).setDuration(70).withEndAction {
+            tMore.animate().scaleX(1f).scaleY(1f).setDuration(170).setInterpolator(android.view.animation.OvershootInterpolator(2.5f)).start()
+        }.start()
+        val gear = frames.firstOrNull { it.key == "toolMore" } ?: return
+        fun kids() = frames.filter { it.key in toolOrder && it.key != "toolMore" && it.visibility == View.VISIBLE }
+        val ease = android.view.animation.DecelerateInterpolator(1.6f)
+        if (drawerBusy) return
+        drawerBusy = true
+        if (toolsOpen) {
+            val vis = kids()
+            vis.forEachIndexed { i, f ->
+                f.animate().x(gear.x).y(gear.y).alpha(0f).scaleX(0.8f).scaleY(0.8f)
+                    .setStartDelay((vis.size - 1 - i) * 18L).setDuration(170).setInterpolator(ease).start()
+            }
+            drawerBg?.animate()?.alpha(0f)?.scaleX(0.3f)?.scaleY(0.15f)?.setStartDelay(60)?.setDuration(200)?.start()
+            root.postDelayed({
+                vis.forEach { it.alpha = 1f; it.scaleX = 1f; it.scaleY = 1f }
+                toolsOpen = false
+                drawerBusy = false
+                ui.edit().putBoolean("tools_open", false).apply()
+                refreshUi()
+            }, 200L + vis.size * 18L)
+        } else {
+            toolsOpen = true
+            ui.edit().putBoolean("tools_open", true).apply()
+            refreshUi()
+            drawerBusy = false
+            layoutDrawer()
+            drawerBusy = true
+            val vis = kids()
+            vis.forEachIndexed { i, f ->
+                val tx = f.x; val ty = f.y
+                f.x = gear.x; f.y = gear.y; f.alpha = 0f; f.scaleX = 0.8f; f.scaleY = 0.8f
+                f.animate().x(tx).y(ty).alpha(1f).scaleX(1f).scaleY(1f)
+                    .setStartDelay(i * 22L).setDuration(220).setInterpolator(ease).start()
+            }
+            drawerBg?.let {
+                it.alpha = 0f; it.scaleX = 0.3f; it.scaleY = 0.15f
+                it.animate().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(0).setDuration(240).setInterpolator(ease).start()
+            }
+            root.postDelayed({ drawerBusy = false; layoutDrawer() }, 240L + vis.size * 22L)
+        }
+    }
+
+    private var drawerBg: View? = null
+    private var drawerBusy = false
+
+    /** The gear sits in the top-left corner under the menus; its buttons form a fixed grid below it, above all panels. */
+    private fun layoutDrawer() {
+        if (!::root.isInitialized || root.width <= 0 || drawerBusy) return
+        val gear = frames.firstOrNull { it.key == "toolMore" } ?: return
+        val kids = toolOrder.drop(1).mapNotNull { k -> frames.firstOrNull { it.key == k && it.visibility == View.VISIBLE } }
+        val w = dp(70)
+        val h = (kids + gear).maxOf { planSize(it.key)[1] }.coerceAtLeast(dp(36))
+        val gap = dp(6)
+        val x0 = insL + dp(8)
+        val y0 = chromeBottomPx + dp(if (isPortrait()) 54 else 8)
+        fun place(f: DragFrame, x: Int, y: Int) {
+            f.setPanelSizePercent(50)
+            f.translationZ = dp(10).toFloat()
+            f.x = x.toFloat(); f.y = y.toFloat()
+        }
+        place(gear, x0, y0)
+        val rows = ((root.height - insB - dp(10) - y0 - h) / (h + gap)).coerceAtLeast(1)
+        kids.forEachIndexed { i, f -> place(f, x0 + (i / rows) * (w + gap), y0 + (i % rows + 1) * (h + gap)) }
+        val bg = drawerBg ?: View(this).also {
+            it.background = android.graphics.drawable.GradientDrawable().apply { setColor(0xE6121214.toInt()); cornerRadius = dp(22).toFloat() }
+            it.isClickable = true // touches between the buttons do not reach the preview
+            it.translationZ = dp(9).toFloat()
+            root.addView(it, FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.START))
+            drawerBg = it
+        }
+        bg.visibility = if (toolsOpen && kids.isNotEmpty() && gear.visibility == View.VISIBLE) View.VISIBLE else View.GONE
+        val cols = ((kids.size + rows - 1) / rows).coerceAtLeast(1)
+        val bw = cols * (w + gap) + gap
+        val bh = (minOf(rows, kids.size) + 1) * (h + gap) + gap
+        val lp = bg.layoutParams
+        if (lp.width != bw || lp.height != bh) { lp.width = bw; lp.height = bh; bg.layoutParams = lp }
+        bg.x = (x0 - gap).toFloat(); bg.y = (y0 - gap).toFloat()
+        bg.pivotX = 0f; bg.pivotY = 0f
+    }
+    /** Something in the drawer is switched on: the closed settings button shows a small amber dot. */
+    private fun toolsActive(): Boolean = cfg.fastMovingObjects || cfg.filterId > 0 || (if (cfg.mode == 0) cfg.portraitVideo else cfg.portraitPhotoModeEnabled)
+
+    private fun updateMoreLabel() {
+        if (!::tMore.isInitialized) return
+        val sb = android.text.SpannableStringBuilder(iconText(R.drawable.ic_settings, ""))
+        if (!toolsOpen && toolsActive()) {
+            val at = sb.length
+            sb.append(" ●")
+            sb.setSpan(android.text.style.ForegroundColorSpan(0xFFFFB300.toInt()), at, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.setSpan(android.text.style.RelativeSizeSpan(0.6f), at, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        tMore.text = sb
+        tMore.background = chipBg(toolsOpen)
+        tMore.contentDescription = if (toolsOpen) "Close settings tools" else "Open settings tools"
+    }
+    private val toolOrder = listOf("toolMore", "toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer", "toolFast", "toolHdr", "toolPreview")
     private var chromeBottomPx = 0
     private var statusBlockPx = 0
     private var defaultPlan: Map<String, IntArray>? = null
@@ -2240,7 +2410,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val p = isPortrait()
         val tl = Gravity.TOP or Gravity.START
         toolOrder.forEach { setFrameLp(it, dp(70), WRAP, tl, 0, 0, 0, 0) }
-        setFrameLp("histogram", dp(104), dp(48), tl, 0, 0, 0, 0)
+        setFrameLp("histogram", dp(72), dp(30), tl, 0, 0, 0, 0)
         setFrameLp("focusSlider", dp(56), dp(300), tl, 0, 0, 0, 0) // real height comes from the plan
         setFrameLp("focusLock", dp(60), dp(40), tl, 0, 0, 0, 0)
         listOf("focusTools", "readouts", "zoomPanel", "exposurePanel", "mode").forEach { setFrameLp(it, WRAP, WRAP, tl, 0, 0, 0, 0) }
@@ -2251,8 +2421,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // The three primary exposure values have fixed, equal widths in both orientations.
         listOf(rMode, rIso, rShutter).forEach {
             val params = it.box.layoutParams as LinearLayout.LayoutParams
-            params.width = dp(if (p) 78 else 86)
-            params.height = dp(if (p) 42 else 48)
+            params.width = dp(52)
+            params.height = dp(34)
             it.box.layoutParams = params
             it.value.textSize = if (p) 12f else 14f
             it.box.setPadding(dp(if (p) 3 else 8), dp(3), dp(if (p) 3 else 8), dp(3))
@@ -2309,12 +2479,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
             chrome += topRow2.measuredHeight
         }
         chromeBottomPx = chrome
-        statusBlockPx = chrome + dp(4) + dp(66) // three short status lines sit here, 22 dp apart
+        val strip = if (p) dp(46) else 0
+        statusBlockPx = chrome + strip + dp(4) + dp(66) // three short status lines sit here, 22 dp apart
 
         // status lines under the menus (warnings, lock text, smart-ISO note, false-colour legend)
-        (warn.layoutParams as FrameLayout.LayoutParams).apply { topMargin = chrome + dp(4); leftMargin = dp(14) + insL }
-        setFrameLp("smartIsoWarning", WRAP, WRAP, Gravity.TOP or Gravity.START, dp(14) + insL, chrome + dp(26), 0, 0)
-        (lockText.layoutParams as FrameLayout.LayoutParams).apply { topMargin = chrome + dp(48) }
+        (warn.layoutParams as FrameLayout.LayoutParams).apply { topMargin = chrome + strip + dp(4); leftMargin = dp(14) + insL }
+        setFrameLp("smartIsoWarning", WRAP, WRAP, Gravity.TOP or Gravity.START, dp(14) + insL, chrome + strip + dp(26), 0, 0)
+        (lockText.layoutParams as FrameLayout.LayoutParams).apply { topMargin = chrome + strip + dp(48) }
         (falseLegend.layoutParams as FrameLayout.LayoutParams).topMargin = chrome + dp(4)
         warn.requestLayout()
         lockText.requestLayout()
@@ -2327,13 +2498,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
     /** Size in pixels that a default-positioned panel will occupy (its natural size times its default scale). */
     private fun planSize(key: String): IntArray {
         val f = frames.firstOrNull { it.key == key } ?: return intArrayOf(0, 0)
-        if (f.visibility != View.VISIBLE || f.alpha < 0.05f || root.width <= 0) return intArrayOf(0, 0)
+        if (f.visibility != View.VISIBLE || root.width <= 0) return intArrayOf(0, 0)
         val lpf = f.layoutParams
         f.measure(
             if (lpf.width > 0) View.MeasureSpec.makeMeasureSpec(lpf.width, View.MeasureSpec.EXACTLY) else View.MeasureSpec.makeMeasureSpec(root.width, View.MeasureSpec.AT_MOST),
             if (lpf.height > 0) View.MeasureSpec.makeMeasureSpec(lpf.height, View.MeasureSpec.EXACTLY) else View.MeasureSpec.makeMeasureSpec(root.height, View.MeasureSpec.AT_MOST)
         )
-        val sc = if (key == "readouts") 0.68f else 1f // the readouts panel is shrunk so it never reaches the AF button
+        val sc = 1f
         return intArrayOf((f.measuredWidth * sc).roundToInt(), (f.measuredHeight * sc).roundToInt())
     }
 
@@ -2394,11 +2565,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         fun leftOf(k: String, d: Int) = out[k]?.get(0) ?: d
         fun rightOf(k: String, d: Int) = out[k]?.let { it[0] + it[2] } ?: d
 
-        val toolW = dp(70)
         val sliderW = dp(56)
-        val visTools = toolOrder.filter { planSize(it)[0] > 0 }
-        val rowH = visTools.maxOfOrNull { planSize(it)[1] } ?: dp(36)
-        val step = rowH + dp(4)
+        val gearTop = (if (p) statusBlockPx else chromeBottomPx) + g
+        placed.add(intArrayOf(left, gearTop, left + dp(70), gearTop + planSize("toolMore")[1]))
 
         if (p) {
             val th = planSize("thumb")
@@ -2416,23 +2585,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val rk = planSize("rackPanel")
             put("rackPanel", W - right - sliderW - g - rk[0], lane1Top - g - rk[1], true)
 
-            // tools: bottom-aligned columns above the exposure panel, as many rows as the screen height allows
-            val toolsBottom = (out["exposurePanel"]?.get(1) ?: (laneBottom + g)) - g
-            val rows = ((toolsBottom - (statusBlockPx + dp(110))) / step).coerceIn(3, 5)
-            val cols = (visTools.size + rows - 1) / rows
-            for (c in 0 until cols) {
-                val n = minOf(rows, visTools.size - c * rows)
-                for (i in 0 until n) {
-                    val key = visTools[c * rows + i]
-                    val bottom = toolsBottom - (n - 1 - i) * step
-                    put(key, left + c * (toolW + dp(6)), bottom - planSize(key)[1], true)
-                }
-            }
-            put("readouts", left, statusBlockPx + g, false)
-            put("histogram", left, botOf("readouts", statusBlockPx) + g, false)
+            put("readouts", left, chromeBottomPx + dp(4), false)
             val ft = planSize("focusTools")
             put("focusTools", W - right - ft[0], chromeBottomPx + g, false)
             val sTop = botOf("focusTools", chromeBottomPx) + g
+            val hs = planSize("histogram")
+            put("histogram", W - right - hs[0] - dp(8), insT + dp(11), false)
+            frames.firstOrNull { it.key == "histogram" }?.translationZ = dp(8).toFloat()
             val sBottom = (out["focusLock"]?.get(1) ?: minOf(topOf("rec", bottomEdge), topOf("mode", bottomEdge), topOf("thumb", bottomEdge))) - g
             out["focusSlider"] = intArrayOf(W - right - sliderW, sTop, sliderW, (sBottom - sTop).coerceAtLeast(dp(120)))
         } else {
@@ -2454,19 +2613,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val rd = planSize("readouts")
             put("readouts", maxOf(rightOf("zoomPanel", left) + g, (W * 0.34f).roundToInt()), bottomEdge - rd[1], true)
 
-            // tools: columns down the left side under the menus, as many rows as fit above the exposure panel
-            val startY = chromeBottomPx + g
-            val limit = topOf("exposurePanel", bottomEdge) - g
-            val rows = ((limit - startY) / step).coerceIn(2, 5)
-            for (i in visTools.indices) {
-                val c = i / rows
-                put(visTools[i], left + c * (toolW + dp(6)), startY + (i % rows) * step, false)
-            }
             val ft = planSize("focusTools")
             val colL = W - right - sliderW - dp(10) - ft[0]
             put("focusTools", colL, chromeBottomPx + g, false)
             put("focusLock", colL, botOf("focusTools", chromeBottomPx) + g, false)
-            put("histogram", colL, botOf("focusLock", botOf("focusTools", chromeBottomPx)) + g, false)
+            val hs = planSize("histogram")
+            put("histogram", W - right - sliderW - dp(10) - hs[0], botOf("focusLock", botOf("focusTools", chromeBottomPx)) + g, false)
         }
         return out
     }
@@ -2568,9 +2720,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun applyDefaultTarget(f: DragFrame) {
         if (f.width <= 0 || f.height <= 0 || root.width <= 0 || root.height <= 0) return
+        if (f.key in toolOrder) { layoutDrawer(); return }
         val plan = defaultPlan ?: computePlan().also { defaultPlan = it }
         val t = plan[f.key] ?: return
-        f.setPanelSizePercent(if (f.key == "readouts") 34 else 50)
+        f.setPanelSizePercent(50)
         if (f.key == "focusSlider") { // its height follows the free space between the top and bottom controls
             val lpp = f.layoutParams
             if (lpp.height != t[3] || lpp.width != t[2]) { lpp.width = t[2]; lpp.height = t[3]; f.layoutParams = lpp }
@@ -2587,7 +2740,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun reapplyUnsavedDefaults() {
         defaultPlan = null
         val prefs = layoutPrefs()
-        frames.forEach { if (prefs.getString(it.key, null) == null) applyDefaultTarget(it) }
+        frames.forEach { if (it.key in toolOrder || prefs.getString(it.key, null) == null) applyDefaultTarget(it) }
     }
 
 
@@ -2688,7 +2841,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     // ---------- live stats, performance ----------
 
-    private fun statsOn(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("stats_on", false) // load readout: off unless switched on in TOOLS
+    private fun statsOn(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("stats_on", true) // load readout: on unless switched off in TOOLS
     private fun locationOn(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("location_on", false)
 
     private fun loadColor(pct: Int): Int = when {
@@ -2764,7 +2917,22 @@ class MainActivity : Activity(), CameraController.Callbacks {
     /** Hidden buttons stay GONE whatever the mode refresh decides. */
     private fun applyHiddenUi() {
         val hidden = hiddenUiKeys()
-        frames.forEach { if (it.key in hidden) it.visibility = View.GONE }
+        updateMoreLabel()
+        frames.forEach {
+            if (it.key in hidden) it.visibility = View.GONE
+            // drawer closed: only the gear stays on screen (remember which buttons were showing)
+            else if (!toolsOpen && it.key != "toolMore" && it.key in toolOrder) {
+                if (it.visibility != View.GONE) drawerHid.add(it.key)
+                it.visibility = View.GONE
+            } else if (toolsOpen && it.key in drawerHid) {
+                // drawer open again: buttons that are always available come back (mode-specific ones were just re-decided by refreshUi)
+                drawerHid.remove(it.key)
+                if (it.key in ALWAYS_TOOLS) it.visibility = View.VISIBLE
+            }
+        }
+        frames.firstOrNull { it.key == "toolMore" }?.let { if (it.key !in hidden) it.visibility = View.VISIBLE }
+        if (!toolsOpen) drawerBg?.visibility = View.GONE
+        if (::root.isInitialized) root.post { if (!drawerBusy) layoutDrawer() }
     }
 
     private fun showAppUiDialog() {
@@ -2916,7 +3084,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val group = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
         val smart = RadioButton(this).apply {
             id = View.generateViewId()
-            text = if (video) "Smart blur: follows the subject's distance (0-16%, selfie 0-11%)" else "Smart blur: follows the subject's distance"
+            text = if (video) "Smart blur: follows the subject's distance (0-25%, selfie 0-17%)" else "Smart blur: follows the subject's distance"
             setTextColor(light)
         }
         val manual = RadioButton(this).apply {
@@ -2929,8 +3097,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         group.check(if (cfg.portraitSmart) smart.id else manual.id)
         val label = TextView(this).apply { setTextColor(light); textSize = 12f; setPadding(0, dp(8), 0, 0) }
         val bar = SeekBar(this).apply {
-            max = if (video) 100 else 200
-            progress = if (video) cfg.portraitVideoBlur.coerceIn(0, 100) else cfg.portraitBlurPercent.coerceIn(0, 200)
+            max = 100 // photo: 0-100%, 100% = the strongest blur (stored internally as 0-200)
+            progress = if (video) cfg.portraitVideoBlur.coerceIn(0, 100) else (cfg.portraitBlurPercent / 2).coerceIn(0, 100)
         }
         fun refresh() {
             val v = bar.progress
@@ -2944,7 +3112,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
-                if (video) cfg.portraitVideoBlur = value else cfg.portraitBlurPercent = value
+                if (video) cfg.portraitVideoBlur = value else cfg.portraitBlurPercent = value * 2
                 cfgDirty = true
                 refresh()
             }
@@ -3220,6 +3388,19 @@ class MainActivity : Activity(), CameraController.Callbacks {
         box.addView(info)
         box.addView(check)
         addBlurModeControls(box, true)
+        val fpsLabel = TextView(this).apply { setTextColor(light); textSize = 12f; text = "SEGMENTATION · ${cfg.segFps} fps"; setPadding(0, dp(8), 0, 0) }
+        val fpsBar = SeekBar(this).apply { max = 25; progress = cfg.segFps - 5 }
+        fpsBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
+                cfg.segFps = value + 5
+                cfgDirty = true
+                fpsLabel.text = "SEGMENTATION · ${cfg.segFps} fps"
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+        box.addView(fpsLabel)
+        box.addView(fpsBar, LinearLayout.LayoutParams(MATCH, WRAP))
         MaterialAlertDialogBuilder(this)
             .setTitle("Portrait video")
             .setView(ScrollView(this).apply { addView(box) })
@@ -3312,12 +3493,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // The previous layout schema stored overlapping panel coordinates. Rebase those
         // coordinates once so the new Material control dock starts from a clean layout.
         val prefs = layoutPrefs()
-        if (prefs.getInt("layout_schema", 0) < 11) {
+        if (prefs.getInt("layout_schema", 0) < 14) {
             // schema 4: new default layout (the reference portrait / landscape screenshots)
-            prefs.edit().clear().putInt("layout_schema", 11).apply()
+            prefs.edit().clear().putInt("layout_schema", 14).apply()
         }
         frames.forEach { f ->
             f.setPanelSizePercent(prefs.getInt("size_${f.key}", 50))
+            if (f.key in toolOrder) { applyDefaultTarget(f); return@forEach }
             val p = prefs.getString(f.key, null)?.split(",") ?: run {
                 applyDefaultTarget(f)
                 return@forEach
@@ -3340,7 +3522,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     /** Safety net for saved / odd layouts: when two visible panels overlap, the less important one goes back to its default slot. */
     private fun resolveOverlaps() {
         if (editing || !::root.isInitialized || root.width <= 0) return
-        val vis = frames.filter { it.visibility == View.VISIBLE && it.width > 0 && it.alpha > 0.05f }
+        val vis = frames.filter { it.key !in toolOrder && it.visibility == View.VISIBLE && it.width > 0 }
         fun rect(f: DragFrame): android.graphics.RectF {
             val sw = f.width * f.scaleX; val sh = f.height * f.scaleY
             val l = f.x + (f.width - sw) / 2f; val t = f.y + (f.height - sh) / 2f
@@ -3362,7 +3544,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun mirrorLayout() {
-        frames.forEach { it.x = root.width - it.x - it.width * it.scaleX; it.clampIntoParent() }
+        frames.filter { it.key !in toolOrder }.forEach { it.x = root.width - it.x - it.width * it.scaleX; it.clampIntoParent() }
         savePositions()
     }
 
@@ -3811,6 +3993,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun gridItems(): List<Pair<String, () -> Unit>> = listOf(
+        "Zebra: ${if (cfg.zebra == 0) "Off" else "${cfg.zebra}%"}" to {
+            val levels = listOf(0, 70, 75, 80, 85, 90, 95, 100)
+            choose("Zebra: mark highlights at or above", levels.map { if (it == 0) "Off" else "$it%" }) { cfg.zebra = levels[it]; applyLive(); refreshUi() }
+        },
         "Grid: ${GridOverlayView.GRID_NAMES[cfg.grid.coerceIn(0, GridOverlayView.GRID_NAMES.size - 1)]}" to {
             choose("Grid", GridOverlayView.GRID_NAMES) {
                 cfg.grid = it
@@ -3877,7 +4063,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 "Basic (phone ISP noise reduction; HDR: edge-preserving denoise of the fused image)",
                 "Heavy (HDR: chroma-only micro-denoise scaled by ISO · photo: DnCNN on luminance, ISO 350+)"
             )) {
-                if (it == 2 && !DenoiseNet.available()) toast("Photo model not found (models/dncnn_25.tflite): HDR still uses the micro-denoise, normal photos fall back to Basic")
+                if (it == 2 && !DenoiseNet.available()) toast("Heavy denoise uses the built-in GPU filters")
                 cfg.denoiseMode = it
                 if (it == 2) DenoiseNet.warmUp()
                 cfgDirty = true
@@ -4096,6 +4282,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // GPU preview: peaking and false colour are drawn by the shader. Otherwise the CPU overlays are used.
         cam.grade.peak = cfg.peak.coerceIn(0, 3)
         cam.grade.falseColor = showFalse
+        cam.grade.zebra = if (cfg.zebra > 0) minOf(cfg.zebra / 100f, 0.995f) else 0f
         cam.grade.portraitPeak = cam.portraitVideoActive()
         cam.grade.clean = monitor != null
         falseView.visibility = if (showFalse && !gpuPreview) View.VISIBLE else View.GONE
@@ -4113,6 +4300,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun refreshReadouts() {
+        updateModeTabs()
         val manual = manualExposureActive()
         val modeLabel = if (cfg.mode == 1) photoExposureModeLabel() else if (manual) "MANUAL" else "AUTO"
         setT(rMode.value, modeLabel)
@@ -4271,8 +4459,18 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
         }
         if (choices.isEmpty()) return
-        choose("Resolution", choices.map { it.label }) {
-            val c = choices[it]
+        val og = cam.openGateSize
+        val extra = if (og != null) listOf("Open gate ${og.width}x${og.height} (4:3, no looks)") else emptyList()
+        choose("Resolution", extra + choices.map { it.label }) { picked ->
+            if (og != null && picked == 0) {
+                cfg.openGate = true; cfg.filterId = 0; cfg.outH = 0
+                cfg.width = og.width; cfg.height = og.height
+                if (cfg.fps > 30) cfg.fps = 30
+                streamChanged()
+                return@choose
+            }
+            cfg.openGate = false
+            val c = choices[picked - extra.size]
             cfg.width = c.source.width
             cfg.height = c.source.height
             cfg.outH = c.outH
@@ -5533,17 +5731,27 @@ class MainActivity : Activity(), CameraController.Callbacks {
             .show()
     }
 
-    private fun shutterHaptic(view: View) {
-        if (cfg.haptics) view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+    private var lastDetent = HashMap<View, Int>()
+
+    private fun buzz(view: View, ms: Long, amplitude: Int, fallback: Int) {
+        if (!cfg.haptics) return
+        val vib = getSystemService(android.os.Vibrator::class.java)
+        if (android.os.Build.VERSION.SDK_INT >= 26 && vib != null && vib.hasVibrator())
+            vib.vibrate(android.os.VibrationEffect.createOneShot(ms, if (vib.hasAmplitudeControl()) amplitude else android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+        else view.performHapticFeedback(fallback)
     }
 
-    private fun subtleSliderHaptic(view: View) {
-        if (!cfg.haptics) return
+    private fun shutterHaptic(view: View) =
+        buzz(view, 14L, 200, HapticFeedbackConstants.CONTEXT_CLICK)
+
+    /** One tick per [step] crossed; stronger on a major mark (lens stop, whole EV, end of the focus range). */
+    private fun detentHaptic(view: View, step: Int, major: Boolean) {
+        val previous = lastDetent.put(view, step)
+        if (previous == null || previous == step) return
         val now = SystemClock.elapsedRealtime()
-        if (now - lastSliderHapticMs >= 65L) {
-            lastSliderHapticMs = now
-            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        }
+        if (!major && now - lastSliderHapticMs < 35L) return
+        lastSliderHapticMs = now
+        buzz(view, if (major) 8L else 4L, if (major) 160 else 70, HapticFeedbackConstants.CLOCK_TICK)
     }
 
     private fun toggleMonitor() {

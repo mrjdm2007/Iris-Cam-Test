@@ -48,7 +48,7 @@ object GlUtil {
     /** Blur pre-pass fragment shader (spiral disc, highp). The source is sampled in raw texture space. */
     const val BLUR_VS = "attribute vec2 aP;varying vec2 vUv;void main(){gl_Position=vec4(aP,0.0,1.0);vUv=aP*0.5+0.5;}"
     const val BLUR_FS = "#extension GL_OES_EGL_image_external : require\n" +
-        "precision highp float;varying vec2 vUv;uniform samplerExternalOES sTex;" +
+        "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nvarying vec2 vUv;uniform samplerExternalOES sTex;" +
         "uniform vec2 uTexel;uniform float uRad;uniform float uTaps;" +
         "void main(){vec3 acc=texture2D(sTex,vUv).rgb;" +
         "for(int i=0;i<12;i++){if(float(i)>=uTaps)break;" +

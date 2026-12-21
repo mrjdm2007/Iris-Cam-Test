@@ -1007,6 +1007,19 @@ object Mertens {
         }
         val fused = res
         for (c in 0 until 3) { val f = fused[c]; for (i in 0 until n) f[i] = f[i].coerceIn(0f, 1f) }
+        // Exposure fusion is a weighted average of the frames: a pixel can never be brighter than the brightest frame or
+        // darker than the darkest one there. Pyramid ringing at hard edges breaks that and gets clipped into white / black specks.
+        for (c in 0 until 3) {
+            val sh = 16 - 8 * c
+            val f = fused[c]
+            MPar.rows(n) { a0, b0 ->
+                for (i in a0 until b0) {
+                    var lo = 255; var hi = 0
+                    for (k in 0 until count) { val v = (al[k][i] shr sh) and 255; if (v < lo) lo = v; if (v > hi) hi = v }
+                    f[i] = f[i].coerceIn(maxOf(0f, lo / 255f - 0.03f), minOf(1f, hi / 255f + 0.03f))
+                }
+            }
+        }
 
         if (p.chromaRestore > 0f || p.skyMask != null) chromaRestore(fused, al, wb, n, p.chromaRestore, p.skyMask, p.skyHold)
 

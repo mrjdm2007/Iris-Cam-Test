@@ -32,7 +32,9 @@ object DenoiseNet {
     @Volatile var lastError: String? = null
 
     fun assetName(): String? = FILES.firstOrNull { AiModels.has(it) }
-    fun available(): Boolean = runCatching { assetName() != null }.getOrDefault(false)
+    /** The DnCNN-25 network is switched off: it is trained on synthetic Gaussian noise (plastic skin / smeared detail on real sensor noise), and it needs a lot of RAM and time. Heavy denoise now uses the GPU filters. */
+    const val ENABLED = false
+    fun available(): Boolean = ENABLED && runCatching { assetName() != null }.getOrDefault(false)
 
     private const val CACHE_TOKEN = "dncnn_25_v1" // bump it when the model file changes
 

@@ -111,7 +111,8 @@ object PhotoPortraitBlur {
             if (!refined) feather(mask, mw, mh) // refined mattes keep their strands: no extra blur
             // Prefer a full-resolution GPU blur; retain the original CPU resize fallback.
             val downsample = (100 - (amount * 0.36f)).roundToInt().coerceIn(6, 100)
-            val radius = (1f + amount * 0.036f).coerceIn(1f, 16f)
+            // radius in pixels of the FULL picture: ~0.6% of the long side at 40%, ~1.2% at 100%, ~2.2% at 200% (it used to be 1-4 px, invisible on a 12 MP photo)
+            val radius = (max(source.width, source.height) * (0.002f + 0.032f * amount / 100f)).coerceIn(2f, 320f)
             // native-resolution matte (no resolution cap) when HairMatte made one for this exact photo size
             val hiOk = hi != null && hiW == source.width && hiH == source.height
             val gpuBlur = runCatching {

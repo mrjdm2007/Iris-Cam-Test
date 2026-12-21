@@ -40,7 +40,7 @@ class PortraitVideoSegmenter(
 
     private val pool: List<Worker> = List(workers.coerceIn(1, 3)) {
         Worker(
-            if (subjectMode) null else Segmentation.getClient(
+            Segmentation.getClient(
                 SelfieSegmenterOptions.Builder()
                     .setDetectorMode(SelfieSegmenterOptions.STREAM_MODE)
                     .enableRawSizeMask()
@@ -64,6 +64,10 @@ class PortraitVideoSegmenter(
     @Volatile
     private var closed = false
 
+    /** The ML Kit subject model comes from Google Play Services; phones without it (or before the module is downloaded) fail here: fall back to the bundled selfie model. */
+    @Volatile
+    private var subjectBroken = false
+
     /** Heavy model: turn the confidence mask into a refined continuous alpha matte (guided by the frame's own edges). */
     @Volatile
     override var refine = false
@@ -85,8 +89,9 @@ class PortraitVideoSegmenter(
         val seq = synchronized(lock) { ++submitted }
         try {
             val image = InputImage.fromBitmap(bitmap, 0)
-            if (subjectMode) {
-                worker.subject!!.process(image)
+            if (subjectMode && !subjectBroken && worker.subject != null) {
+                worker.subject.process(image)
+                    .addOnFailureListener(worker.exec) { subjectBroken = true }
                     .addOnSuccessListener(worker.exec) { result ->
                         try {
                             val fb = result.foregroundConfidenceMask?.duplicate()

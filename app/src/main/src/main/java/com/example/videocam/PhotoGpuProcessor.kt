@@ -110,11 +110,11 @@ internal object PhotoGpuProcessor {
                 }
                 if (uDenoise > 0.5) {
                     float ty = dot(tc, vec3(0.2126, 0.7152, 0.0722));
-                    float tw = 1.0 - smoothstep(0.09, 0.15, ty);
+                    float tw = 1.0 - smoothstep(0.08, 0.28, ty);
                     if (tw > 0.001) {
-                        float trr = uDenoise < 1.5 ? 0.05 : (uDenoise < 2.5 ? 0.075 : 0.10);
-                        float tbb = uDenoise < 1.5 ? 0.03 : (uDenoise < 2.5 ? 0.045 : 0.06);
-                        float tss = uDenoise < 1.5 ? 0.08 : (uDenoise < 2.5 ? 0.12 : 0.16);
+                        float trr = uDenoise < 1.5 ? 0.09 : (uDenoise < 2.5 ? 0.14 : 0.20);
+                        float tbb = uDenoise < 1.5 ? 0.05 : (uDenoise < 2.5 ? 0.08 : 0.12);
+                        float tss = uDenoise < 1.5 ? 0.12 : (uDenoise < 2.5 ? 0.20 : 0.28);
                         tc.r *= 1.0 - trr * tw; tc.b *= 1.0 + tbb * tw; tc.g *= 1.0 + tbb * 0.4 * tw;
                         float ty2 = dot(tc, vec3(0.2126, 0.7152, 0.0722));
                         tc = mix(vec3(ty2), tc, 1.0 - tss * tw);
@@ -124,11 +124,11 @@ internal object PhotoGpuProcessor {
             } else if (uMode == 9) {
                 vec3 pc = original.rgb;
                 float py = dot(pc, vec3(0.2126, 0.7152, 0.0722));
-                float pw = 1.0 - smoothstep(0.09, 0.15, py);
+                float pw = 1.0 - smoothstep(0.08, 0.28, py);
                 if (pw > 0.001) {
-                    float prr = uRadius < 1.5 ? 0.05 : (uRadius < 2.5 ? 0.075 : 0.10);
-                    float pbb = uRadius < 1.5 ? 0.03 : (uRadius < 2.5 ? 0.045 : 0.06);
-                    float pss = uRadius < 1.5 ? 0.08 : (uRadius < 2.5 ? 0.12 : 0.16);
+                    float prr = uRadius < 1.5 ? 0.09 : (uRadius < 2.5 ? 0.14 : 0.20);
+                    float pbb = uRadius < 1.5 ? 0.05 : (uRadius < 2.5 ? 0.08 : 0.12);
+                    float pss = uRadius < 1.5 ? 0.12 : (uRadius < 2.5 ? 0.20 : 0.28);
                     pc.r *= 1.0 - prr * pw; pc.b *= 1.0 + pbb * pw; pc.g *= 1.0 + pbb * 0.4 * pw;
                     float py2 = dot(pc, vec3(0.2126, 0.7152, 0.0722));
                     pc = mix(vec3(py2), pc, 1.0 - pss * pw);
@@ -142,10 +142,11 @@ internal object PhotoGpuProcessor {
                 vec3 rc = original.rgb;
                 float rl = dot(rc, vec3(0.2126, 0.7152, 0.0722));
                 float rn = rl;
-                if (rl > 0.75) {
-                    float rx = (rl - 0.75) / 0.25;
-                    float ry = uRadius < 1.5 ? rx / (1.0 + 0.35 * rx) : 1.0 - exp(-rx);
-                    rn = 0.75 + 0.25 * ry;
+                float kn = uRadius < 1.5 ? 0.65 : 0.55;
+                if (rl > kn) {
+                    float rx = (rl - kn) / (1.0 - kn);
+                    float ry = uRadius < 1.5 ? rx / (1.0 + 0.5 * rx) : 1.0 - exp(-rx);
+                    rn = kn + (1.0 - kn) * ry;
                 }
                 if (uRadius > 1.5 && rl < 0.1) { rn = rl * (0.88 + 0.12 * smoothstep(0.0, 0.1, rl)); }
                 gl_FragColor = vec4(rc * (rn / max(rl, 0.0001)), original.a);
@@ -164,7 +165,7 @@ internal object PhotoGpuProcessor {
                         vec2 dq = vec2(q.b - yq, q.r - yq);
                         float dl = yq - yc;
                         vec2 dd = dq - dc;
-                        float wq = exp(dl * dl * -78.0) * exp(dot(dd, dd) * -312.0) * (j == 0 ? 1.0 : 0.6);
+                        float wq = exp(dl * dl * -78.0 + dot(dd, dd) * -312.0) * (j == 0 ? 1.0 : 0.6);
                         dsum += wq * dq;
                         dws += wq;
                     }
@@ -199,7 +200,7 @@ internal object PhotoGpuProcessor {
                         float wy = (y == 0) ? 6.0 : ((y == -1 || y == 1) ? 4.0 : 1.0);
                         vec4 sampleColor = texture2D(uSource, vTexCoord + vec2(float(x), float(y)) * uTexel);
                         float sampleLuma = dot(sampleColor.rgb, vec3(0.299, 0.587, 0.114));
-                        float edgeWeight = exp(-abs(sampleLuma - centerLuma) * 12.0);
+                        float edgeWeight = uDenoise > 0.0 ? exp(-abs(sampleLuma - centerLuma) * 12.0) : 1.0;
                         float weight = wx * wy * mix(1.0, edgeWeight, uDenoise);
                         sum += sampleColor * weight;
                         total += weight;
@@ -313,11 +314,11 @@ internal object PhotoGpuProcessor {
     /** Full-resolution GPU portrait defocus. */
     fun gaussianBlur(source: Bitmap, radiusPixels: Float, mask: FloatArray? = null, maskWidth: Int = 0, maskHeight: Int = 0, refined: Boolean = false, hiMask: ByteArray? = null): Bitmap? {
         if (source.isRecycled || radiusPixels <= 0f) return null
-        val radius = radiusPixels.coerceIn(0.5f, 18f)
+        val radius = radiusPixels.coerceIn(0.5f, 320f)
         // wide blurs run on a halved copy (2x2 averages), so the 48 taps stay dense and the pass is far cheaper;
         // the caller's blend samples the result bilinearly, so it need not be full size
         var k = 1
-        while (radius / k > 4f && k < 8) k *= 2
+        while (radius / k > 4f && k < 32) k *= 2
         var cur = source
         var f = k
         while (f > 1) {

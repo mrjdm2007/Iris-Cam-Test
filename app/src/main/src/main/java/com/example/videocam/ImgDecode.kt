@@ -15,5 +15,6 @@ object ImgDecode {
         if (Build.VERSION.SDK_INT >= 26) inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
     }
 
-    fun decode(b: ByteArray): Bitmap? = BitmapFactory.decodeByteArray(b, 0, b.size, opts())
+    fun decode(b: ByteArray): Bitmap =
+        BitmapFactory.decodeByteArray(b, 0, b.size, opts()) ?: throw IllegalStateException("JPEG could not be decoded")
 }

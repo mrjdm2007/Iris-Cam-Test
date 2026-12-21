@@ -7,6 +7,7 @@ import android.graphics.Rect
 import android.os.SystemClock
 import android.view.TextureView
 import java.nio.ByteBuffer
+import kotlin.math.abs
 
 /**
  * One small GPU readback shared by every analysis consumer (eye tracker, histogram, peaking, false colour, smart focus,
@@ -60,7 +61,8 @@ object PreviewGrab {
         wantStamp = now
         synchronized(lock) {
             val c = cache
-            if (c != null && now - gotMs < 300L && gw >= dst.width && dst.width <= MAX_W) {
+            if (c != null && now - gotMs < 300L && gw >= dst.width && dst.width <= MAX_W &&
+                abs(gw.toFloat() / gh - dst.width.toFloat() / dst.height) < 0.03f) {
                 var t = tmp
                 if (t == null || t.width != gw || t.height != gh) { t?.recycle(); t = Bitmap.createBitmap(gw, gh, Bitmap.Config.ARGB_8888); tmp = t }
                 t!!.copyPixelsFromBuffer(ByteBuffer.wrap(c))

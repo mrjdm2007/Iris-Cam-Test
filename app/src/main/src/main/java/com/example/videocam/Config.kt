@@ -124,6 +124,9 @@ data class Config(
     var portraitVideo: Boolean = false, // video: subtle background blur from selfie segmentation (1080p30 and below)
     var portraitVideoBlur: Int = 10,    // portrait video blur amount 0..100 (10 = very subtle)
     var portraitVideoHeavy: Boolean = false,   // portrait video model at 1080p/1440p 30 fps: false = Basic, true = Heavy (alpha matting + edge refinement)
+    var zebra: Int = 0, // highlight stripes threshold in percent, 0 = off
+    var openGate: Boolean = false, // video: full 4:3 sensor picture
+    var segFps: Int = 7, // portrait video: segmentation masks per second (5-30)
     var portraitVideoSubject: Boolean = false, // portrait video: also find objects (Subject Segmentation, heavier) instead of people only
     var sensorDisableStab: Boolean = false, // sensor output: also switch stabilization off (default: keep it)
     var sensorDisableNr: Boolean = false,   // sensor output: also switch noise reduction off (default: keep it)
@@ -230,6 +233,9 @@ data class Config(
         portraitVideo = o.portraitVideo
         portraitVideoBlur = o.portraitVideoBlur
         portraitVideoSubject = o.portraitVideoSubject
+        segFps = o.segFps
+        openGate = o.openGate
+        zebra = o.zebra
         portraitVideoHeavy = o.portraitVideoHeavy
         sensorDisableStab = o.sensorDisableStab
         sensorDisableNr = o.sensorDisableNr
@@ -337,6 +343,9 @@ data class Config(
         .put("portraitVideo", portraitVideo)
         .put("portraitVideoBlur", portraitVideoBlur)
         .put("portraitVideoSubject", portraitVideoSubject)
+        .put("segFps", segFps)
+        .put("openGate", openGate)
+        .put("zebra", zebra)
         .put("portraitVideoHeavy", portraitVideoHeavy)
         .put("sensorDisableStab", sensorDisableStab)
         .put("sensorDisableNr", sensorDisableNr)
@@ -506,6 +515,9 @@ data class Config(
                 portraitVideo = o.optBoolean("portraitVideo", d.portraitVideo),
                 portraitVideoBlur = o.optInt("portraitVideoBlur", d.portraitVideoBlur).coerceIn(0, 100)
                     .let { if (oldVersion < 18 && it == 15) 10 else it },
+                zebra = o.optInt("zebra", d.zebra).coerceIn(0, 100),
+                openGate = o.optBoolean("openGate", d.openGate),
+                segFps = o.optInt("segFps", d.segFps).coerceIn(5, 30),
                 portraitVideoSubject = o.optBoolean("portraitVideoSubject", d.portraitVideoSubject),
                 portraitVideoHeavy = o.optBoolean("portraitVideoHeavy", d.portraitVideoHeavy),
                 sensorDisableStab = o.optBoolean("sensorDisableStab", d.sensorDisableStab),

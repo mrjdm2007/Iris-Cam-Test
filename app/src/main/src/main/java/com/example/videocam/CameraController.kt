@@ -300,6 +300,7 @@ class CameraController(
     var isoRange: Range<Int> = Range(50, 3200)
         private set
     var sizes: List<Size> = emptyList()
+    var openGateSize: Size? = null // largest 4:3 recording size above 4K height
         private set
     var fpsList: List<Int> = listOf(30)
         private set
@@ -516,6 +517,7 @@ class CameraController(
         (map?.getOutputSizes(MediaRecorder::class.java) ?: map?.getOutputSizes(SurfaceTexture::class.java))
             ?.let { all.addAll(it) }
         map?.highSpeedVideoSizes?.let { all.addAll(it) }
+        openGateSize = all.filter { it.width * 3 == it.height * 4 && it.height in 2161..3120 }.maxByOrNull { it.width.toLong() * it.height }
         sizes = all.filter { it.width * 9 == it.height * 16 && it.height in 1080..2160 }
             .sortedByDescending { it.width * it.height }
 
@@ -564,7 +566,9 @@ class CameraController(
     }
 
     private fun validateConfig() {
-        val s = sizes.firstOrNull { it.width == cfg.width && it.height == cfg.height }
+        if (openGateSize == null) cfg.openGate = false
+        if (cfg.openGate) cfg.filterId = if (cfg.mode == 0) 0 else cfg.filterId
+        val s = (if (cfg.openGate) openGateSize else sizes.firstOrNull { it.width == cfg.width && it.height == cfg.height })
             ?: sizes.firstOrNull { it.height == 1080 }
             ?: sizes.firstOrNull { it.height <= 2160 }
             ?: sizes.firstOrNull()
@@ -585,7 +589,7 @@ class CameraController(
         if (highSpeed) return Size(cfg.width, cfg.height)
         // PREVIEW button: always 1080p. Otherwise 1080p60 portrait keeps a 240p preview to save work.
         val maxH = if (cfg.exactPreview) 1080 else if (portraitHeavy()) 240 else cfg.previewP.coerceIn(240, 1080)
-        val all = map?.getOutputSizes(SurfaceTexture::class.java)?.filter { it.width * 9 == it.height * 16 } ?: emptyList()
+        val all = map?.getOutputSizes(SurfaceTexture::class.java)?.filter { if (cfg.openGate && cfg.mode == 0) it.width * 3 == it.height * 4 else it.width * 9 == it.height * 16 } ?: emptyList()
         val opts = all.filter { it.height <= maxH }
         return opts.maxByOrNull { it.width } ?: all.minByOrNull { it.width } ?: Size(1280, 720)
     }
@@ -629,7 +633,7 @@ class CameraController(
 
     /** Cinematic shape actually being recorded (0 = the camera's own 16:9). Landscape, normal-speed video only. */
     fun effRatio(): Int {
-        if (cfg.mode != 0 || highSpeed) return 0
+        if (cfg.mode != 0 || highSpeed || cfg.openGate) return 0
         val r = tv.display?.rotation ?: Surface.ROTATION_90
         if (r == Surface.ROTATION_0 || r == Surface.ROTATION_180) return 0
         return cfg.ratio.coerceIn(0, Ratios.NAMES.size - 1)
@@ -1340,7 +1344,7 @@ class CameraController(
     private fun pickRange(): Range<Int>? {
         val ranges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
             ?: return null
-        return ranges.filter { it.upper == cfg.fps }.maxByOrNull { it.lower }
+        return ranges.filter { it.upper == (if (cfg.mode == 1) minOf(cfg.fps, 30) else cfg.fps) }.maxByOrNull { it.lower }
     }
 
     private fun hsRange(): Range<Int>? {
@@ -1903,16 +1907,16 @@ class CameraController(
         val f = oldSliderFraction() ?: return 0f
         val p = 1f - f
         if (p < 0.50f || p > 0.90f) return 0f
-        var pct = 16f * ((0.90f - p) / 0.40f).coerceIn(0f, 1f)
-        pct = min(pct, if (isTeleActive()) 10.7f else 16f)
+        var pct = 25f * ((0.90f - p) / 0.40f).coerceIn(0f, 1f)
+        pct = min(pct, if (isTeleActive()) 16.7f else 25f)
         // ID 5: 0% at 0.5x, easing into the normal behaviour by 1x
         if (cfg.cameraId == "5") pct *= ((zoom - 0.5f) / 0.5f).coerceIn(0f, 1f)
         return pct
     }
 
     /** Blur in percent for portrait video: Smart = the algorithm above (0..12%), Manual = the fixed amount from the dialog. */
-    /** Largest portrait-video blur: 16% on the rear cameras, 11% on the selfie camera. */
-    private fun portraitMaxPct(): Float = if (isFrontCamera(cfg.cameraId)) 11f else 16f
+    /** Largest portrait-video blur: 25% on the rear cameras, 17% on the selfie camera. */
+    private fun portraitMaxPct(): Float = if (isFrontCamera(cfg.cameraId)) 17f else 25f
 
     /** Better edge refinement (finer cut-out pass + hair-aware matte) switches on above 6% blur and off again below 5.5%. */
     private var edgeRefine = false
@@ -1937,8 +1941,8 @@ class CameraController(
         if (!cfg.portraitSmart) return cfg.portraitBlurPercent.coerceIn(0, 200).let { if (it == 40) 41 else it }
         val v = smartTargetPct()
         // photo blur keeps its own scale: the old 0..12% video scale (selfie was a fixed 7%)
-        val frac = if (isFrontCamera(cfg.cameraId)) 7f / 12f else v / 16f
-        return if (v <= 0f) 0 else (30f + 70f * frac.coerceIn(0f, 1f)).roundToInt()
+        val frac = if (isFrontCamera(cfg.cameraId)) 1f else v / 25f
+        return if (v <= 0f) 0 else (54f + 126f * frac.coerceIn(0f, 1f)).roundToInt()
     }
 
     // ---- portrait video: starts only when a face is present, rolls in and out over 2 seconds ----
@@ -1977,7 +1981,7 @@ class CameraController(
         // pvTarget is the wanted blur as a fraction of the 12% maximum.
         val wantPct = portraitTargetPct()
         // segmentation runs 5 times a second when the wanted blur is under 3%, otherwise 7 times a second
-        c.segIntervalNs = if (wantPct < 3f) 200_000_000L else 142_857_143L
+        c.segIntervalNs = if (wantPct < 3f) 200_000_000L else 1_000_000_000L / cfg.segFps.coerceIn(5, 30)
         // hair detail: at 1080p or below (30 fps or less) the finer cut-out pass + hair-aware matte starts at 2.5% blur
         // (it used to start at 6.5%, so most Smart-blur footage got the hard thresholded mask and blurred hair strands)
         val hairOutH = if (cfg.outH in 1 until cfg.height) cfg.outH else cfg.height
@@ -3025,8 +3029,11 @@ class CameraController(
             val d = DenoiseNet.denoise(bmp, effectiveIso(sh), 0f) { pct -> prog(sh, 66 + pct * 22 / 100) }
             if (d != null) { bmp0.recycle(); bmp = d }
             else handler.post { ui.onMessage("Heavy denoise could not run (${DenoiseNet.lastError ?: "no result"}); saved without it") }
-        } else if (sh.denoiseMode == 2 && !sh.hdr && effectiveIso(sh) >= DenoiseNet.MIN_ISO && !DenoiseNet.available()) {
-            handler.post { ui.onMessage("Heavy denoise model not found (models/dncnn_25.tflite): using Basic") }
+        } else if (heavyGpuDenoise(sh)) {
+            // Heavy: colour noise filter (scaled by ISO) here, plus the luminance edge-preserving pass in the detail step below
+            val strength = ((effectiveIso(sh) - 250) / 2500f).coerceIn(0.3f, 0.85f)
+            val d = runCatching { PhotoGpuProcessor.chromaDenoise(bmp, strength) }.getOrNull()
+            if (d != null) { bmp.recycle(); bmp = d }
         }
         // The person cut-out only depends on the picture's shape, not its colours, so it is made on another thread
         // WHILE the look / detail / contrast passes run below (a standby cut-out from the preview skips the model entirely).
@@ -3065,10 +3072,10 @@ class CameraController(
         // Subtle GPU denoise and detail recovery for photos already using an effect pipeline.
         if ((sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 ||
             sh.flat || sh.bw || sh.photoLook != 0 || sh.backgroundColorShift ||
-            sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh) || sh.eye != null || heavyPhotoDenoise(sh)) {
+            sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh) || sh.eye != null || heavyPhotoDenoise(sh) || heavyGpuDenoise(sh)) {
             // Portraits: no denoise (it smoothed skin and made the face look soft) and a firmer detail pass instead.
             val portraitShot = sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh)
-            val detailed = PhotoGpuProcessor.enhanceDetails(out, if (portraitShot || effectiveIso(sh) < 400) 0f else 0.08f, if (portraitShot) 0.24f else 0.12f)
+            val detailed = PhotoGpuProcessor.enhanceDetails(out, if (portraitShot || effectiveIso(sh) < 400) 0f else if (heavyGpuDenoise(sh)) 0.2f else 0.08f, if (portraitShot) 0.24f else 0.12f)
             if (detailed != null) {
                 out.recycle()
                 out = detailed
@@ -3272,6 +3279,8 @@ class CameraController(
             else -> 0.3f + 0.2f * ((iso - 500) / 2700f).coerceIn(0f, 1f)
         }
     }
+
+    private fun heavyGpuDenoise(sh: Shot): Boolean = sh.denoiseMode == 2 && !sh.hdr && effectiveIso(sh) >= DenoiseNet.MIN_ISO && !DenoiseNet.available()
 
     private fun heavyPhotoDenoise(sh: Shot): Boolean = sh.denoiseMode == 2 && !sh.hdr && effectiveIso(sh) >= DenoiseNet.MIN_ISO && DenoiseNet.available()
 

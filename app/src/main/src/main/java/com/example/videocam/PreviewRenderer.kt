@@ -32,6 +32,7 @@ class PreviewGrade {
     /** Focus peaking: 0 off, 1 low, 2 medium, 3 high sensitivity. */
     @Volatile var peak: Int = 0
     @Volatile var falseColor: Boolean = false
+    @Volatile var zebra: Float = 0f
 
     /** When true the preview shows the untouched camera picture (laptop monitoring grabs this view). */
     @Volatile var clean: Boolean = false
@@ -273,7 +274,7 @@ class PreviewRenderer(
             "uniform samplerExternalOES sTex;uniform sampler2D uLut;" +
             "uniform vec4 uR;uniform vec4 uG;uniform vec4 uB;uniform vec4 uA;uniform vec4 uOffset;" +
             "uniform float uLutOn;uniform float uLutN;uniform float uLutStrength;" +
-            "uniform float uPeak;uniform float uFalse;uniform vec2 uTexel;uniform float uRedChroma;" +
+            "uniform float uPeak;uniform float uFalse;uniform float uZebra;uniform vec2 uTexel;uniform float uRedChroma;" +
             "uniform sampler2D uMask;uniform float uPortraitPeak;uniform float uSat;uniform float uEvGain;uniform vec4 uFilm;" +
             "uniform float uPStrength;uniform float uPMatte;uniform float uPRad;uniform vec4 uBgT;" +
             FilmFx.GLSL +
@@ -312,6 +313,7 @@ class PreviewRenderer(
             "rgb=filmFx(rgb,gl_FragCoord.xy,vUp);" +
             "vec3 outc=rgb;" +
             "if(uFalse>0.5){outc=falseColor(luma(rgb));}" +
+            "if(uZebra>0.0&&luma(rgb)>=uZebra&&mod(gl_FragCoord.x+gl_FragCoord.y,14.0)<7.0){outc=vec3(0.0);}" +
             "else if(uPeak>0.0){" +
             "float l00=luma(texture2D(sTex,vTc+vec2(-uTexel.x,-uTexel.y)).rgb);" +
             "float l01=luma(texture2D(sTex,vTc+vec2(0.0,-uTexel.y)).rgb);" +
@@ -559,6 +561,7 @@ class PreviewRenderer(
             }
             GLES20.glUniform1f(uPeak, if (clean) 0f else th)
             GLES20.glUniform1f(uFalse, if (!clean && grade.falseColor) 1f else 0f)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uZebra"), if (!clean) grade.zebra else 0f)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTex)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
