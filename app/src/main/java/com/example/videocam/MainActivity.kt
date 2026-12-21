@@ -1731,7 +1731,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         tMore = chip("") { toolsOpen = !toolsOpen; getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("tools_open", toolsOpen).apply(); refreshUi() }
         tMore.maxLines = 1
         tMore.textSize = 11f
-        tMore.setPadding(dp(4), dp(6), dp(4), dp(6))
+        tMore.setPadding(dp(4), dp(8), dp(4), dp(8))
         updateMoreLabel()
         drag("toolMore", tMore, dp(70), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(8), dp(20), 0, 0)
         // the LUT button is now in both modes; this one (photo only) sits below the timer
@@ -2232,7 +2232,22 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private lateinit var tMore: TextView
     private var toolsOpen = false
-    private fun updateMoreLabel() { if (::tMore.isInitialized) tMore.text = if (toolsOpen) "LESS  ▴" else "MORE  ▾" }
+    /** Something in the drawer is switched on: the closed settings button shows a small amber dot. */
+    private fun toolsActive(): Boolean = cfg.fastMovingObjects || cfg.filterId > 0 || (if (cfg.mode == 0) cfg.portraitVideo else cfg.portraitPhotoModeEnabled)
+
+    private fun updateMoreLabel() {
+        if (!::tMore.isInitialized) return
+        val sb = android.text.SpannableStringBuilder(iconText(R.drawable.ic_settings, ""))
+        if (!toolsOpen && toolsActive()) {
+            val at = sb.length
+            sb.append(" ●")
+            sb.setSpan(android.text.style.ForegroundColorSpan(0xFFFFB300.toInt()), at, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.setSpan(android.text.style.RelativeSizeSpan(0.6f), at, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        tMore.text = sb
+        tMore.background = chipBg(toolsOpen)
+        tMore.contentDescription = if (toolsOpen) "Close settings tools" else "Open settings tools"
+    }
     private val toolOrder = listOf("toolMore", "toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer", "toolFast", "toolHdr", "toolPreview")
     private var chromeBottomPx = 0
     private var statusBlockPx = 0
@@ -2409,7 +2424,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val sliderW = dp(56)
         val visTools = toolOrder.filter { planSize(it)[0] > 0 }
         val rowH = visTools.maxOfOrNull { planSize(it)[1] } ?: dp(36)
-        val step = rowH + dp(4)
+        val step = rowH + dp(6)
 
         if (p) {
             val th = planSize("thumb")
