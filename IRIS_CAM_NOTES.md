@@ -476,3 +476,7 @@ Left:
 
 ## v1.4 tool drawer
 - New MORE / LESS pill (`toolMore`, first in `toolOrder`) opens or closes all tool buttons (LUT, portrait, 1.4x, flash, timer, fast, HDR, preview). Closed by default; state saved in iris_ui `tools_open`. Hidden through `applyHiddenUi()` (GONE), so the planner re-lays the remaining panels.
+
+## v1.5
+- `ImgDecode.decode` returns a non-null Bitmap (throws on a bad JPEG): fixes the nullable-type error at CameraController.kt:3201.
+- The tool-drawer pill is now a gear (`ic_settings.xml`); it is filled when open and shows a small amber dot when a tool (look, portrait, fast-moving) is on while closed. Tool column spacing 6 dp.
