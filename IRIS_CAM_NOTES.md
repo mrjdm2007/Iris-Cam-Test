@@ -462,3 +462,17 @@ Left:
   `resolveOverlaps()` runs after the saved layout is applied: of two overlapping panels the less important one (`PANEL_PRIORITY`) returns to its default slot. Layout schema 11 clears older saved layouts once.
 - The CPU/GPU/RAM readout is off by default (TOOLS > Load readout); it made release builds look like debug builds.
 - Release: R8 + resource shrinking on (`app/proguard-rules.pro` keeps ML Kit / LiteRT), version 1.1 (code 2). Without IRIS_KEYSTORE the release is still signed with the debug key; CI (`assembleRelease`) already builds release. Install `IrisCam-release.apk`, not the `.debug` package.
+
+## v1.2 photo fixes (not compiled here)
+- Portrait photo blur radius now scales with the picture (`PhotoPortraitBlur`: 0.2% + 1.0% x amount of the long side, 2..96 px; `PhotoGpuProcessor.gaussianBlur` cap 96 px, up to 32x downsample). It was 1-4 px on a 12 MP photo, i.e. invisible. Blur only runs when `autoPortraitConfirmed` and 1-2 faces are found (CameraController.portraitBlurSubject).
+- DnCNN denoise disabled (`DenoiseNet.ENABLED = false`, model removed from assets). Heavy now = ISO-scaled GPU chroma denoise + stronger luminance edge-preserving pass (`heavyGpuDenoise`).
+- HDR specks: (1) `MertensCore.prepare` clamps the fused pixel to [min, max] of the aligned frames (+-3%) before the tone/correction stages; (2) `MertensGpuPyr` final shader limits the pyramid luminance to +-0.16 around the plain weighted average (`uN1`).
+- `PreviewGrab.fill` only uses the shared readback when its aspect matches the destination (falls back to `getBitmap` otherwise).
+
+## v1.3 (not compiled here)
+- Photo portrait manual blur slider is 0-100% (stored x2 internally, 0-200); 100% = radius 1.9% of the long side (up to 160 px). Video smart blur max 25% (selfie 17%); photo smart scale follows (/25).
+- Panels re-plan whenever one changes size (`DragFrame.onSizeChanged`), so tools that appear later (HDR, PREVIEW, torch) no longer keep a stale, scattered position.
+- Portrait video: ML Kit subject model (Play Services) failure -> automatic fallback to the bundled selfie model; blur pre-pass shader falls back to mediump where highp fragments are unsupported.
+
+## v1.4 tool drawer
+- New MORE / LESS pill (`toolMore`, first in `toolOrder`) opens or closes all tool buttons (LUT, portrait, 1.4x, flash, timer, fast, HDR, preview). Closed by default; state saved in iris_ui `tools_open`. Hidden through `applyHiddenUi()` (GONE), so the planner re-lays the remaining panels.
