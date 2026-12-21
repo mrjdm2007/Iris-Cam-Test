@@ -3295,7 +3295,7 @@ class CameraController(
             null
         } ?: return null
         prog(sh, 60)
-        val lift = AiModels.ctx.getSharedPreferences("iris_ui", 0).getInt("zerodce2", 20)
+        val lift = AiModels.ctx.getSharedPreferences("iris_ui", 0).getInt("zerodce", 25)
         if (lift > 0 && ZeroDce.available() && !ZeroDce.apply(fused.bitmap, lift / 100f))
             handler.post { ui.onMessage("Shadow lift could not run; saved plain HDR") }
         var clean = fused.bitmap

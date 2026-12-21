@@ -66,10 +66,8 @@ object ZeroDce {
 
         val w = bmp.width
         val h = bmp.height
-        val bands = Perf.workers() * 4
-        Perf.parallelFor(bands) { band ->
         val row = IntArray(w)
-        for (y in h * band / bands until h * (band + 1) / bands) {
+        for (y in 0 until h) {
             bmp.getPixels(row, 0, w, 0, y, w, 1)
             val gy = ((y + 0.5f) * G / h - 0.5f).coerceIn(0f, G - 1f)
             for (x in 0 until w) {
@@ -77,7 +75,6 @@ object ZeroDce {
                 val cr = (p shr 16) and 255
                 val cg = (p shr 8) and 255
                 val cb = p and 255
-                if (luma(cr / 255f, cg / 255f, cb / 255f) >= 0.451f) continue // no lift there
                 val gx = ((x + 0.5f) * G / w - 0.5f).coerceIn(0f, G - 1f)
                 val gz = luma(cr / 255f, cg / 255f, cb / 255f) * (Z - 1)
                 var total = 0f
@@ -99,7 +96,6 @@ object ZeroDce {
                     ((cg * gain).toInt().coerceIn(0, 255) shl 8) or (cb * gain).toInt().coerceIn(0, 255)
             }
             bmp.setPixels(row, 0, w, 0, y, w, 1)
-        }
         }
         true
     }.onFailure { android.util.Log.w("IrisCam", "Zero-DCE failed", it) }.getOrDefault(false)
