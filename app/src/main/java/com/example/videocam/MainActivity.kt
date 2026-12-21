@@ -1726,6 +1726,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val key = listOf("toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer")[index]
             drag(key, item, dp(70), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(8), dp(20 + index * 58), 0, 0)
         }
+        // MORE / LESS: one pill that opens and closes the whole tool drawer (LUT, portrait, 1.4x, flash, timer, HDR ...)
+        toolsOpen = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("tools_open", false)
+        tMore = chip("") { toolsOpen = !toolsOpen; getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("tools_open", toolsOpen).apply(); refreshUi() }
+        tMore.maxLines = 1
+        tMore.textSize = 11f
+        tMore.setPadding(dp(4), dp(6), dp(4), dp(6))
+        updateMoreLabel()
+        drag("toolMore", tMore, dp(70), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(8), dp(20), 0, 0)
         // the LUT button is now in both modes; this one (photo only) sits below the timer
         tFast.setPadding(dp(4), dp(6), dp(4), dp(6))
         drag("toolFast", tFast, dp(70), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(82), dp(20 + 0 * 58), 0, 0)
@@ -2222,7 +2230,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
         f.layoutParams = lp(w, h, g, l, t, r, b)
     }
 
-    private val toolOrder = listOf("toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer", "toolFast", "toolHdr", "toolPreview")
+    private lateinit var tMore: TextView
+    private var toolsOpen = false
+    private fun updateMoreLabel() { if (::tMore.isInitialized) tMore.text = if (toolsOpen) "LESS  ▴" else "MORE  ▾" }
+    private val toolOrder = listOf("toolMore", "toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer", "toolFast", "toolHdr", "toolPreview")
     private var chromeBottomPx = 0
     private var statusBlockPx = 0
     private var defaultPlan: Map<String, IntArray>? = null
@@ -2764,7 +2775,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
     /** Hidden buttons stay GONE whatever the mode refresh decides. */
     private fun applyHiddenUi() {
         val hidden = hiddenUiKeys()
-        frames.forEach { if (it.key in hidden) it.visibility = View.GONE }
+        updateMoreLabel()
+        frames.forEach {
+            if (it.key in hidden) it.visibility = View.GONE
+            // tool drawer closed: only the MORE pill stays on screen
+            else if (!toolsOpen && it.key != "toolMore" && it.key in toolOrder) it.visibility = View.GONE
+        }
+        frames.firstOrNull { it.key == "toolMore" }?.let { if (it.key !in hidden) it.visibility = View.VISIBLE }
     }
 
     private fun showAppUiDialog() {
