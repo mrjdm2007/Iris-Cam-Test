@@ -1728,12 +1728,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         // MORE / LESS: one pill that opens and closes the whole tool drawer (LUT, portrait, 1.4x, flash, timer, HDR ...)
         toolsOpen = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("tools_open", false)
-        tMore = chip("") { toolsOpen = !toolsOpen; getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("tools_open", toolsOpen).apply(); refreshUi() }
+        tMore = chip("") { toggleToolsDrawer() }
         tMore.maxLines = 1
         tMore.textSize = 11f
         tMore.setPadding(dp(4), dp(8), dp(4), dp(8))
         updateMoreLabel()
-        drag("toolMore", tMore, dp(70), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(8), dp(20), 0, 0)
+        drag("toolMore", tMore, dp(52), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(8), dp(20), 0, 0)
         // the LUT button is now in both modes; this one (photo only) sits below the timer
         tFast.setPadding(dp(4), dp(6), dp(4), dp(6))
         drag("toolFast", tFast, dp(70), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(82), dp(20 + 0 * 58), 0, 0)
@@ -2232,6 +2232,45 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private lateinit var tMore: TextView
     private var toolsOpen = false
+    private val drawerHid = HashSet<String>()
+    private val ALWAYS_TOOLS = setOf("toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer")
+
+    /** Opens / closes the tool drawer: the buttons fade and scale in one after another (and back out), the gear pops. */
+    private fun toggleToolsDrawer() {
+        val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
+        tMore.animate().cancel()
+        tMore.animate().scaleX(0.9f).scaleY(0.9f).setDuration(70).withEndAction {
+            tMore.animate().scaleX(1f).scaleY(1f).setDuration(170).setInterpolator(android.view.animation.OvershootInterpolator(2.5f)).start()
+        }.start()
+        val drawer = frames.filter { it.key in toolOrder && it.key != "toolMore" }
+        if (toolsOpen) {
+            val vis = drawer.filter { it.visibility == View.VISIBLE }
+            val sc = vis.map { it.scaleX }
+            vis.forEachIndexed { i, f ->
+                f.animate().cancel()
+                f.animate().alpha(0f).scaleX(sc[i] * 0.85f).scaleY(sc[i] * 0.85f).setDuration(130).setStartDelay((vis.size - 1 - i) * 15L).start()
+            }
+            root.postDelayed({
+                vis.forEachIndexed { i, f -> f.animate().cancel(); f.alpha = 1f; f.scaleX = sc[i]; f.scaleY = sc[i] }
+                toolsOpen = false
+                ui.edit().putBoolean("tools_open", false).apply()
+                refreshUi()
+            }, 130L + vis.size * 15L + 20L)
+        } else {
+            toolsOpen = true
+            ui.edit().putBoolean("tools_open", true).apply()
+            refreshUi()
+            drawer.forEach { it.animate().cancel(); it.alpha = 0f }
+            root.postDelayed({ // after the panels have been laid out and re-planned
+                drawer.filter { it.visibility == View.VISIBLE }.forEachIndexed { i, f ->
+                    val k = f.scaleX
+                    f.scaleX = k * 0.85f; f.scaleY = k * 0.85f
+                    f.animate().alpha(1f).scaleX(k).scaleY(k).setDuration(190).setStartDelay(i * 25L)
+                        .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+                }
+            }, 170L)
+        }
+    }
     /** Something in the drawer is switched on: the closed settings button shows a small amber dot. */
     private fun toolsActive(): Boolean = cfg.fastMovingObjects || cfg.filterId > 0 || (if (cfg.mode == 0) cfg.portraitVideo else cfg.portraitPhotoModeEnabled)
 
@@ -2353,7 +2392,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     /** Size in pixels that a default-positioned panel will occupy (its natural size times its default scale). */
     private fun planSize(key: String): IntArray {
         val f = frames.firstOrNull { it.key == key } ?: return intArrayOf(0, 0)
-        if (f.visibility != View.VISIBLE || f.alpha < 0.05f || root.width <= 0) return intArrayOf(0, 0)
+        if (f.visibility != View.VISIBLE || root.width <= 0) return intArrayOf(0, 0)
         val lpf = f.layoutParams
         f.measure(
             if (lpf.width > 0) View.MeasureSpec.makeMeasureSpec(lpf.width, View.MeasureSpec.EXACTLY) else View.MeasureSpec.makeMeasureSpec(root.width, View.MeasureSpec.AT_MOST),
@@ -2492,7 +2531,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val colL = W - right - sliderW - dp(10) - ft[0]
             put("focusTools", colL, chromeBottomPx + g, false)
             put("focusLock", colL, botOf("focusTools", chromeBottomPx) + g, false)
-            put("histogram", colL, botOf("focusLock", botOf("focusTools", chromeBottomPx)) + g, false)
+            val hs = planSize("histogram")
+            put("histogram", W - right - sliderW - dp(10) - hs[0], botOf("focusLock", botOf("focusTools", chromeBottomPx)) + g, false)
         }
         return out
     }
@@ -2793,8 +2833,15 @@ class MainActivity : Activity(), CameraController.Callbacks {
         updateMoreLabel()
         frames.forEach {
             if (it.key in hidden) it.visibility = View.GONE
-            // tool drawer closed: only the MORE pill stays on screen
-            else if (!toolsOpen && it.key != "toolMore" && it.key in toolOrder) it.visibility = View.GONE
+            // drawer closed: only the gear stays on screen (remember which buttons were showing)
+            else if (!toolsOpen && it.key != "toolMore" && it.key in toolOrder) {
+                if (it.visibility != View.GONE) drawerHid.add(it.key)
+                it.visibility = View.GONE
+            } else if (toolsOpen && it.key in drawerHid) {
+                // drawer open again: buttons that are always available come back (mode-specific ones were just re-decided by refreshUi)
+                drawerHid.remove(it.key)
+                if (it.key in ALWAYS_TOOLS) it.visibility = View.VISIBLE
+            }
         }
         frames.firstOrNull { it.key == "toolMore" }?.let { if (it.key !in hidden) it.visibility = View.VISIBLE }
     }
@@ -3372,7 +3419,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     /** Safety net for saved / odd layouts: when two visible panels overlap, the less important one goes back to its default slot. */
     private fun resolveOverlaps() {
         if (editing || !::root.isInitialized || root.width <= 0) return
-        val vis = frames.filter { it.visibility == View.VISIBLE && it.width > 0 && it.alpha > 0.05f }
+        val vis = frames.filter { it.visibility == View.VISIBLE && it.width > 0 }
         fun rect(f: DragFrame): android.graphics.RectF {
             val sw = f.width * f.scaleX; val sh = f.height * f.scaleY
             val l = f.x + (f.width - sw) / 2f; val t = f.y + (f.height - sh) / 2f
