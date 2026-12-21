@@ -907,7 +907,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val sizeText = size?.let { "%.1f MP · %d × %d".format(it.width * it.height / 1e6, it.width, it.height) } ?: "Unavailable"
             add("PHOTO SIZE", sizeText) { pickPhotoRes() }
             val portraitDetail = if (cfg.portraitPhotoModeEnabled) {
-                if (cfg.portraitSmart) "ON · Smart blur (follows distance)" else "ON · Manual blur ${cfg.portraitBlurPercent}%"
+                if (cfg.portraitSmart) "ON · Smart blur (follows distance)" else "ON · Manual blur ${cfg.portraitBlurPercent / 2}%"
             } else "OFF · long-press PORTRAIT for Smart / Manual blur"
             add("Portrait photo mode", portraitDetail) { showPortraitPhotoModeDialog() }
             add("CAPTURE FORMAT", when {
@@ -2327,7 +2327,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     /** Size in pixels that a default-positioned panel will occupy (its natural size times its default scale). */
     private fun planSize(key: String): IntArray {
         val f = frames.firstOrNull { it.key == key } ?: return intArrayOf(0, 0)
-        if (f.visibility == View.GONE || root.width <= 0) return intArrayOf(0, 0)
+        if (f.visibility != View.VISIBLE || f.alpha < 0.05f || root.width <= 0) return intArrayOf(0, 0)
         val lpf = f.layoutParams
         f.measure(
             if (lpf.width > 0) View.MeasureSpec.makeMeasureSpec(lpf.width, View.MeasureSpec.EXACTLY) else View.MeasureSpec.makeMeasureSpec(root.width, View.MeasureSpec.AT_MOST),
@@ -2359,16 +2359,33 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val w = sz[0]
             val h = sz[1]
             if (w <= 0 || h <= 0) return null
-            val l = wantL.coerceIn(left, maxOf(left, W - right - w))
-            var t = wantTop
-            var n = 0
-            while (n++ < 60) {
-                val hit = placed.firstOrNull { l < it[2] + g && l + w > it[0] - g && t < it[3] + g && t + h > it[1] - g } ?: break
-                t = if (up) hit[1] - g - h else hit[3] + g
+            fun hits(l: Int, t: Int) = placed.firstOrNull { l < it[2] + g && l + w > it[0] - g && t < it[3] + g && t + h > it[1] - g }
+            val minT = topLimit
+            val maxT = maxOf(topLimit, H - insB - h)
+            val maxL = maxOf(left, W - right - w)
+            var l = wantL.coerceIn(left, maxL)
+            var bestL = l
+            var bestT = wantTop.coerceIn(minT, maxT)
+            var found = false
+            // try the wanted column first; when the column is full, move one panel width to the right and try again
+            var shift = 0
+            while (!found && l <= maxL && shift++ < 12) {
+                var t = wantTop
+                var n = 0
+                while (n++ < 60) {
+                    val hit = hits(l, t.coerceIn(minT, maxT)) ?: break
+                    t = if (up) hit[1] - g - h else hit[3] + g
+                    if (t < minT || t > maxT) break
+                }
+                val tc = t.coerceIn(minT, maxT)
+                if (t in minT..maxT && hits(l, tc) == null) { bestL = l; bestT = tc; found = true } else l += w + g
             }
-            t = t.coerceIn(topLimit, maxOf(topLimit, H - insB - h))
-            placed.add(intArrayOf(l, t, l + w, t + h))
-            val r = intArrayOf(l, t, w, h)
+            if (!found) { // nothing free: keep the closest position (the overlap safety pass will sort it out)
+                bestL = wantL.coerceIn(left, maxL)
+                bestT = wantTop.coerceIn(minT, maxT)
+            }
+            placed.add(intArrayOf(bestL, bestT, bestL + w, bestT + h))
+            val r = intArrayOf(bestL, bestT, w, h)
             out[key] = r
             return r
         }
@@ -2593,7 +2610,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val w = 256
         val h = (w.toFloat() * tv.height / tv.width).toInt().coerceIn(64, 512)
         val bmp = try {
-            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { tv.getBitmap(it) }
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { PreviewGrab.fill(tv, it) }
         } catch (_: Throwable) {
             return
         }
@@ -2671,7 +2688,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     // ---------- live stats, performance ----------
 
-    private fun statsOn(): Boolean = true // the load readout is always there
+    private fun statsOn(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("stats_on", false) // load readout: off unless switched on in TOOLS
     private fun locationOn(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("location_on", false)
 
     private fun loadColor(pct: Int): Int = when {
@@ -2899,7 +2916,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val group = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
         val smart = RadioButton(this).apply {
             id = View.generateViewId()
-            text = if (video) "Smart blur: follows the subject's distance (0-16%, selfie 0-11%)" else "Smart blur: follows the subject's distance"
+            text = if (video) "Smart blur: follows the subject's distance (0-25%, selfie 0-17%)" else "Smart blur: follows the subject's distance"
             setTextColor(light)
         }
         val manual = RadioButton(this).apply {
@@ -2912,8 +2929,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         group.check(if (cfg.portraitSmart) smart.id else manual.id)
         val label = TextView(this).apply { setTextColor(light); textSize = 12f; setPadding(0, dp(8), 0, 0) }
         val bar = SeekBar(this).apply {
-            max = if (video) 100 else 200
-            progress = if (video) cfg.portraitVideoBlur.coerceIn(0, 100) else cfg.portraitBlurPercent.coerceIn(0, 200)
+            max = 100 // photo: 0-100%, 100% = the strongest blur (stored internally as 0-200)
+            progress = if (video) cfg.portraitVideoBlur.coerceIn(0, 100) else (cfg.portraitBlurPercent / 2).coerceIn(0, 100)
         }
         fun refresh() {
             val v = bar.progress
@@ -2927,7 +2944,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
-                if (video) cfg.portraitVideoBlur = value else cfg.portraitBlurPercent = value
+                if (video) cfg.portraitVideoBlur = value else cfg.portraitBlurPercent = value * 2
                 cfgDirty = true
                 refresh()
             }
@@ -3295,9 +3312,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // The previous layout schema stored overlapping panel coordinates. Rebase those
         // coordinates once so the new Material control dock starts from a clean layout.
         val prefs = layoutPrefs()
-        if (prefs.getInt("layout_schema", 0) < 10) {
+        if (prefs.getInt("layout_schema", 0) < 11) {
             // schema 4: new default layout (the reference portrait / landscape screenshots)
-            prefs.edit().clear().putInt("layout_schema", 10).apply()
+            prefs.edit().clear().putInt("layout_schema", 11).apply()
         }
         frames.forEach { f ->
             f.setPanelSizePercent(prefs.getInt("size_${f.key}", 50))
@@ -3314,6 +3331,33 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 }
             }
             f.post { f.clampIntoParent() }
+        }
+        root.postDelayed({ resolveOverlaps() }, 250L)
+    }
+
+    private val PANEL_PRIORITY = listOf("rec", "thumb", "mode", "focusSlider", "focusLock", "focusTools", "zoomPanel", "exposurePanel", "rackPanel", "readouts", "histogram")
+
+    /** Safety net for saved / odd layouts: when two visible panels overlap, the less important one goes back to its default slot. */
+    private fun resolveOverlaps() {
+        if (editing || !::root.isInitialized || root.width <= 0) return
+        val vis = frames.filter { it.visibility == View.VISIBLE && it.width > 0 && it.alpha > 0.05f }
+        fun rect(f: DragFrame): android.graphics.RectF {
+            val sw = f.width * f.scaleX; val sh = f.height * f.scaleY
+            val l = f.x + (f.width - sw) / 2f; val t = f.y + (f.height - sh) / 2f
+            return android.graphics.RectF(l, t, l + sw, t + sh).also { it.inset(dp(3).toFloat(), dp(3).toFloat()) }
+        }
+        val prefs = layoutPrefs()
+        defaultPlan = null
+        for (i in vis.indices) for (j in i + 1 until vis.size) {
+            val a = vis[i]; val b = vis[j]
+            if (!android.graphics.RectF.intersects(rect(a), rect(b))) continue
+            val pa = PANEL_PRIORITY.indexOf(a.key).let { if (it < 0) 99 else it }
+            val pb = PANEL_PRIORITY.indexOf(b.key).let { if (it < 0) 99 else it }
+            val loser = if (pa >= pb) a else b
+            if (prefs.getString(loser.key, null) != null) {
+                prefs.edit().remove(loser.key).apply()
+                applyDefaultTarget(loser)
+            }
         }
     }
 
@@ -3937,6 +3981,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
             getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("btn14x", !quick14()).apply()
             refreshUi()
         },
+        "Load readout (CPU/GPU/RAM): ${if (statsOn()) "On" else "Off"}" to {
+            getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("stats_on", !statsOn()).apply()
+            updateStats()
+            refreshUi()
+        },
         "Edit layout" to { setEditing(true) },
         "Phone capabilities" to { showCapabilities() }
     )
@@ -4468,7 +4517,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (!idle()) return
         choose("Codec", listOf("H.264 (easy to edit)", "H.265 (smaller files)")) {
             cfg.hevc = it == 1
-            streamChanged()
+            choose("Bitrate mode", listOf("VBR (default, best quality per size)", "CBR (constant, for streaming/editing)", "CQ (constant quality, big files)")) { m ->
+                cfg.encMode = m
+                streamChanged()
+            }
         }
     }
 
@@ -5001,7 +5053,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun sampleFalseColor() {
         if (!tv.isAvailable || !fcBusy.compareAndSet(false, true)) return
         try {
-            tv.getBitmap(fcSrc)
+            PreviewGrab.fill(tv, fcSrc)
             fcSrc.getPixels(fcSrcPx, 0, fcSw, 0, 0, fcSw, fcSh)
             val ccw = isCcw()
             val por = isPortrait()
@@ -5033,7 +5085,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun samplePeaking() {
         if (!tv.isAvailable || !pkBusy.compareAndSet(false, true)) return
         try {
-            tv.getBitmap(pkSrc)
+            PreviewGrab.fill(tv, pkSrc)
             pkSrc.getPixels(pkSrcPx, 0, pkSw, 0, 0, pkSw, pkSh)
             val ccw = isCcw()
             val por = isPortrait()
@@ -5139,7 +5191,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val w = 320
         val h = (w.toFloat() * tv.height / tv.width).toInt().coerceAtLeast(2)
         val bmp = try {
-            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { tv.getBitmap(it) }
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { PreviewGrab.fill(tv, it) }
         } catch (_: Throwable) {
             return
         }
@@ -5149,7 +5201,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 val bw = 640
                 val bh = (bw.toFloat() * tv.height / tv.width).toInt().coerceAtLeast(2)
                 try {
-                    Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888).also { tv.getBitmap(it) }
+                    Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888).also { PreviewGrab.fill(tv, it) }
                 } catch (_: Throwable) {
                     null
                 }
@@ -5216,7 +5268,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         lastHistMs = now
         val b = histBmp ?: Bitmap.createBitmap(64, 36, Bitmap.Config.ARGB_8888).also { histBmp = it }
         try {
-            tv.getBitmap(b)
+            PreviewGrab.fill(tv, b)
             b.getPixels(histPx, 0, 64, 0, 0, 64, 36)
             histView.update(histPx, 64 * 36)
         } catch (_: Throwable) {

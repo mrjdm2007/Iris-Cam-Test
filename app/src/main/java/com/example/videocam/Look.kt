@@ -352,6 +352,8 @@ object Look {
         return out
     }
 
+    fun rgbMatrix(red: Int, green: Int, blue: Int): ColorMatrix = withRgb(ColorMatrix(), red, green, blue)
+
     /** Apply RGB channel gains to a still image; returns src unchanged at neutral settings. */
     fun applyRgb(src: Bitmap, red: Int, green: Int, blue: Int): Bitmap {
         if (red == 100 && green == 100 && blue == 100) return src

@@ -65,7 +65,8 @@ object PhotoBackgroundColorShift {
                 val gpu = runCatching {
                     PhotoGpuProcessor.shiftBackground(
                         source, mask, segW, segH,
-                        hueShiftDegrees, saturationPercent, temperature
+                        hueShiftDegrees, saturationPercent, temperature,
+                        pre?.refined == true
                     )
                 }.getOrNull()
                 if (gpu != null) return gpu

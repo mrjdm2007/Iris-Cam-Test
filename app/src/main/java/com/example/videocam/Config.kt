@@ -50,6 +50,7 @@ data class Config(
     var height: Int = 2160,
     var fps: Int = 30,
     var bitrateMbps: Int = 50,
+    var encMode: Int = 0,            // video encoder bitrate mode: 0 VBR, 1 CBR, 2 CQ
     var hevc: Boolean = false,       // false = H.264, true = H.265
     var nrOff: Boolean = true,
     var stab: Int = 2,               // 0 = off, 2 = OIS + EIS where supported
@@ -156,6 +157,7 @@ data class Config(
         fps = o.fps
         bitrateMbps = o.bitrateMbps
         hevc = o.hevc
+        encMode = o.encMode
         nrOff = o.nrOff
         stab = o.stab
         flat = o.flat
@@ -262,6 +264,7 @@ data class Config(
         .put("fps", fps)
         .put("bitrateMbps", bitrateMbps)
         .put("hevc", hevc)
+        .put("encMode", encMode)
         .put("nrOff", nrOff)
         .put("stab", stab)
         .put("flat", flat)
@@ -428,6 +431,7 @@ data class Config(
                 fps = o.optInt("fps", d.fps),
                 bitrateMbps = o.optInt("bitrateMbps", d.bitrateMbps),
                 hevc = o.optBoolean("hevc", d.hevc),
+                encMode = o.optInt("encMode", d.encMode).coerceIn(0, 2),
                 nrOff = o.optBoolean("nrOff", d.nrOff),
                 stab = o.optInt("stab", d.stab),
                 flat = o.optBoolean("flat", d.flat),

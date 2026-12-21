@@ -203,7 +203,7 @@ class CameraController(
     /** True while the preview is drawn by the GPU renderer (otherwise the old CPU preview paths are used). */
     val previewGlActive: Boolean get() = previewGl != null
     private var recSurface: Surface? = null
-    private var recorder: MediaRecorder? = null
+    private var recorder: GlVideoRecorder? = null
     private var out: Output? = null
     private var nextOut: Output? = null
     private var started = false
@@ -822,17 +822,11 @@ class CameraController(
 
     @Suppress("DEPRECATION") // Required for API 29–30; API 31+ uses the Context constructor.
     private fun prepareRecorder() {
-        val rec = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(ctx) else MediaRecorder()
+        var rec: GlVideoRecorder? = null
         try {
             val audio = !highSpeed
-            if (audio) rec.setAudioSource(audioSourceId())
-            rec.setVideoSource(MediaRecorder.VideoSource.SURFACE)
-            rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             val o = newOutput()
             out = o
-            rec.setOutputFile(o.pfd.fileDescriptor)
-            rec.setVideoEncodingBitRate(cfg.bitrateMbps * 1_000_000)
-            rec.setVideoFrameRate(cfg.fps)
             val os = outSize()
             val cropIt = effRatio() > 0
             // When GL is active in portrait mode, rotate the camera's landscape buffer
@@ -872,38 +866,40 @@ class CameraController(
             if (portraitOutput && recorderSize.width >= recorderSize.height) {
                 throw IllegalStateException("Portrait GL recording requires portrait encoder dimensions")
             }
-            rec.setVideoSize(recorderSize.width, recorderSize.height)
-            rec.setVideoEncoder(
-                if (cfg.hevc) MediaRecorder.VideoEncoder.HEVC else MediaRecorder.VideoEncoder.H264
-            )
-            // MediaRecorder otherwise leaves the profile to the vendor, which on many phones means H.264 Baseline
-            // (no CABAC, no 8x8 transform): visibly softer at the same bitrate. Ask for High (H.264) / Main (H.265).
-            if (!forceDefaultProfile) {
-                pickProfileLevel(cfg.hevc)?.let { (p, l) -> rec.setVideoEncodingProfileLevel(p, l) }
-            }
-            if (audio) {
-                rec.setAudioEncodingBitRate(256_000)
-                rec.setAudioSamplingRate(48_000)
-                rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                findMic()?.let { rec.setPreferredDevice(it) }
-            }
-            // GL portrait output is physically upright and already has portrait dimensions.
-            // Keep metadata at zero to prevent players applying a second rotation.
-            rec.setOrientationHint(if (cropIt || portraitOutput) 0 else orientationHint())
-            // GPS tag in the MP4 (only when Tools > Location tag is on and the permission was granted)
-            locationProvider?.invoke()?.let {
-                try { rec.setLocation(it.latitude.toFloat(), it.longitude.toFloat()) } catch (_: Exception) {}
-            }
-            rec.setMaxFileSize(SPLIT_BYTES)
-            rec.setOnInfoListener { mr, what, _ -> onRecorderInfo(mr, what) }
-            rec.setOnErrorListener { mr, what, extra ->
-                handler.post {
-                    ui.onMessage("Recorder error $what / $extra")
-                    if (recording && recorder === mr) stopRecording()
+            val gl = GlVideoRecorder(
+                recorderSize.width, recorderSize.height, cfg.fps, cfg.bitrateMbps * 1_000_000, cfg.hevc, cfg.encMode,
+                if (!forceDefaultProfile) pickProfileLevel(cfg.hevc) else null,
+                if (audio) audioSourceId() else -1, if (audio) findMic() else null,
+                // GL output is physically upright (portrait too): keep metadata at zero so players don't rotate twice
+                if (cropIt || portraitOutput) 0 else orientationHint(),
+                locationProvider?.invoke()?.let { Pair(it.latitude.toFloat(), it.longitude.toFloat()) },
+                SPLIT_BYTES, o.pfd.fileDescriptor,
+                nextOutput = {
+                    try {
+                        val n = newOutput(); nextOut = n; n.pfd.fileDescriptor
+                    } catch (e: Exception) {
+                        handler.post { ui.onMessage("Auto-split failed: ${e.message}") }
+                        null
+                    }
+                },
+                onSplit = {
+                    handler.post {
+                        out?.let { finalizeOutput(it) }
+                        out = nextOut
+                        nextOut = null
+                        ui.onMessage("Auto-split: new file started")
+                    }
+                },
+                onError = { msg ->
+                    handler.post {
+                        ui.onMessage(msg)
+                        if (recording && recorder === rec) stopRecording()
+                    }
                 }
-            }
-            rec.prepare()
-            recorder = rec
+            )
+            gl.prepare()
+            rec = gl
+            recorder = gl
             if (useGlRenderer) {
                 val rot = tv.display?.rotation ?: Surface.ROTATION_90
                 val stab = if (superSteadyGyro()) {
@@ -917,7 +913,7 @@ class CameraController(
                     fId, cfg.filterIntensity, gradeRed, gradeGreen, gradeBlue
                 ) else null
                 crop = CropRenderer(
-                    rec.surface, recorderSize.width, recorderSize.height, cfg.width, cfg.height, rot,
+                    gl.surface, recorderSize.width, recorderSize.height, cfg.width, cfg.height, rot,
                     fullFrame = !cropIt, filterMatrix = matrix,
                     effectId = if (fId > 0) fId else 0,
                     effectStrength = cfg.filterIntensity / 100f,
@@ -953,7 +949,7 @@ class CameraController(
         } catch (e: Exception) {
             recorder = null
             try {
-                rec.release()
+                rec?.release()
             } catch (_: Exception) {
             }
             out?.let { discardOutput(it) }
@@ -984,29 +980,6 @@ class CameraController(
         if (level > 0) Pair(want, level) else null
     } catch (_: Throwable) {
         null
-    }
-
-    private fun onRecorderInfo(mr: MediaRecorder, what: Int) {
-        when (what) {
-            MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_APPROACHING -> {
-                try {
-                    val n = newOutput()
-                    nextOut = n
-                    mr.setNextOutputFile(n.pfd.fileDescriptor)
-                } catch (e: Exception) {
-                    ui.onMessage("Auto-split failed: ${e.message}")
-                }
-            }
-            MediaRecorder.MEDIA_RECORDER_INFO_NEXT_OUTPUT_FILE_STARTED -> {
-                out?.let { finalizeOutput(it) }
-                out = nextOut
-                nextOut = null
-                ui.onMessage("Auto-split: new file started")
-            }
-            MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED -> {
-                if (recording) stopRecording()
-            }
-        }
     }
 
     /** Flat profile (optional). Cinema looks are applied over normal footage unless the flat profile is on. */
@@ -1930,16 +1903,16 @@ class CameraController(
         val f = oldSliderFraction() ?: return 0f
         val p = 1f - f
         if (p < 0.50f || p > 0.90f) return 0f
-        var pct = 16f * ((0.90f - p) / 0.40f).coerceIn(0f, 1f)
-        pct = min(pct, if (isTeleActive()) 10.7f else 16f)
+        var pct = 25f * ((0.90f - p) / 0.40f).coerceIn(0f, 1f)
+        pct = min(pct, if (isTeleActive()) 16.7f else 25f)
         // ID 5: 0% at 0.5x, easing into the normal behaviour by 1x
         if (cfg.cameraId == "5") pct *= ((zoom - 0.5f) / 0.5f).coerceIn(0f, 1f)
         return pct
     }
 
     /** Blur in percent for portrait video: Smart = the algorithm above (0..12%), Manual = the fixed amount from the dialog. */
-    /** Largest portrait-video blur: 16% on the rear cameras, 11% on the selfie camera. */
-    private fun portraitMaxPct(): Float = if (isFrontCamera(cfg.cameraId)) 11f else 16f
+    /** Largest portrait-video blur: 25% on the rear cameras, 17% on the selfie camera. */
+    private fun portraitMaxPct(): Float = if (isFrontCamera(cfg.cameraId)) 17f else 25f
 
     /** Better edge refinement (finer cut-out pass + hair-aware matte) switches on above 6% blur and off again below 5.5%. */
     private var edgeRefine = false
@@ -1964,7 +1937,7 @@ class CameraController(
         if (!cfg.portraitSmart) return cfg.portraitBlurPercent.coerceIn(0, 200).let { if (it == 40) 41 else it }
         val v = smartTargetPct()
         // photo blur keeps its own scale: the old 0..12% video scale (selfie was a fixed 7%)
-        val frac = if (isFrontCamera(cfg.cameraId)) 7f / 12f else v / 16f
+        val frac = if (isFrontCamera(cfg.cameraId)) 7f / 12f else v / 25f
         return if (v <= 0f) 0 else (30f + 70f * frac.coerceIn(0f, 1f)).roundToInt()
     }
 
@@ -2005,7 +1978,11 @@ class CameraController(
         val wantPct = portraitTargetPct()
         // segmentation runs 5 times a second when the wanted blur is under 3%, otherwise 7 times a second
         c.segIntervalNs = if (wantPct < 3f) 200_000_000L else 142_857_143L
-        edgeRefine = if (edgeRefine) wantPct > 5.5f else wantPct > 6.5f
+        // hair detail: at 1080p or below (30 fps or less) the finer cut-out pass + hair-aware matte starts at 2.5% blur
+        // (it used to start at 6.5%, so most Smart-blur footage got the hard thresholded mask and blurred hair strands)
+        val hairOutH = if (cfg.outH in 1 until cfg.height) cfg.outH else cfg.height
+        edgeRefine = if (hairOutH <= 1080 && cfg.fps <= 30) (if (edgeRefine) wantPct > 2f else wantPct > 2.5f)
+            else (if (edgeRefine) wantPct > 5.5f else wantPct > 6.5f)
         c.matting = edgeRefine
         val maxPct = portraitMaxPct()
         // Smart: blur radius fixed at the 12% maximum, strength 0..1 of it. Manual: the radius is the chosen amount
@@ -3048,8 +3025,11 @@ class CameraController(
             val d = DenoiseNet.denoise(bmp, effectiveIso(sh), 0f) { pct -> prog(sh, 66 + pct * 22 / 100) }
             if (d != null) { bmp0.recycle(); bmp = d }
             else handler.post { ui.onMessage("Heavy denoise could not run (${DenoiseNet.lastError ?: "no result"}); saved without it") }
-        } else if (sh.denoiseMode == 2 && !sh.hdr && effectiveIso(sh) >= DenoiseNet.MIN_ISO && !DenoiseNet.available()) {
-            handler.post { ui.onMessage("Heavy denoise model not found (models/dncnn_25.tflite): using Basic") }
+        } else if (heavyGpuDenoise(sh)) {
+            // Heavy: colour noise filter (scaled by ISO) here, plus the luminance edge-preserving pass in the detail step below
+            val strength = ((effectiveIso(sh) - 250) / 2500f).coerceIn(0.3f, 0.85f)
+            val d = runCatching { PhotoGpuProcessor.chromaDenoise(bmp, strength) }.getOrNull()
+            if (d != null) { bmp.recycle(); bmp = d }
         }
         // The person cut-out only depends on the picture's shape, not its colours, so it is made on another thread
         // WHILE the look / detail / contrast passes run below (a standby cut-out from the preview skips the model entirely).
@@ -3088,38 +3068,28 @@ class CameraController(
         // Subtle GPU denoise and detail recovery for photos already using an effect pipeline.
         if ((sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 ||
             sh.flat || sh.bw || sh.photoLook != 0 || sh.backgroundColorShift ||
-            sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh) || sh.eye != null || heavyPhotoDenoise(sh)) {
+            sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh) || sh.eye != null || heavyPhotoDenoise(sh) || heavyGpuDenoise(sh)) {
             // Portraits: no denoise (it smoothed skin and made the face look soft) and a firmer detail pass instead.
             val portraitShot = sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh)
-            val detailed = PhotoGpuProcessor.enhanceDetails(out, if (portraitShot) 0f else 0.08f, if (portraitShot) 0.24f else 0.12f)
+            val detailed = PhotoGpuProcessor.enhanceDetails(out, if (portraitShot || effectiveIso(sh) < 400) 0f else if (heavyGpuDenoise(sh)) 0.2f else 0.08f, if (portraitShot) 0.24f else 0.12f)
             if (detailed != null) {
                 out.recycle()
                 out = detailed
             }
         }
-        if (sh.contrast > 0) {
-            val factor = 1f + sh.contrast.coerceIn(0, 100) / 100f
-            val offset = 127.5f * (1f - factor)
-            val matrix = ColorMatrix(floatArrayOf(
-                factor, 0f, 0f, 0f, offset,
-                0f, factor, 0f, 0f, offset,
-                0f, 0f, factor, 0f, offset,
-                0f, 0f, 0f, 1f, 0f
-            ))
-            val contrasted = PhotoGpuProcessor.applyColorMatrix(out, matrix.array) ?: run {
-                Bitmap.createBitmap(out.width, out.height, Bitmap.Config.ARGB_8888).also { bitmap ->
-                    Canvas(bitmap).drawBitmap(out, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG).apply {
-                        colorFilter = ColorMatrixColorFilter(matrix)
-                    })
-                }
-            }
-            out.recycle()
-            out = contrasted
-        }
         // One cut-out serves portrait blur, colour shift and bokeh: the standby one from the live preview when it fits this
         // picture, otherwise a single segmentation of the finished photo (these effects used to run the model up to 3 times).
         if (needsCutout && cut == null) {
             cut = runCatching { cutFuture?.get(60, TimeUnit.SECONDS) }.getOrNull() ?: CutoutCache.segmentSubject(out)
+        }
+        // one hair-aware refinement (1080p-class) serves portrait blur, colour shift and bokeh
+        if (cut != null && !cut.refined && (sh.backgroundColorShift || (portraitBlurSubject(sh) && sh.portraitBlurPercent > 0))) {
+            // second model pass on a crop of the subject from the full-size photo (hair gets many more model pixels), then the matte
+            val c0 = cut!!
+            cut = runCatching {
+                CutoutCache.cropPass(out, c0.mask, c0.w, c0.h, 1024, false) { b -> CutoutCache.segmentSmall(b)?.mask }
+            }.getOrNull() ?: cut
+            cut = HairMatte.refineCutout(cut!!, out) ?: cut
         }
         // Portrait processing requires the user's five-minute confirmation and exactly one or two faces.
         // Blur follows Smart (distance based) or the Manual amount; 0 = no blur is applied.
@@ -3152,12 +3122,35 @@ class CameraController(
             if (enhanced != null) { out.recycle(); out = enhanced }
             else handler.post { ui.onMessage("Bokeh Enhancement found no suitable background highlights; saved the photo unchanged.") }
         }
-        val rgb = Look.applyRgb(out, sh.rgbRed, sh.rgbGreen, sh.rgbBlue)
-        if (rgb !== out) {
-            out.recycle()
-            out = rgb
+        // contrast, RGB trim and EV gain: ONE matrix pass (was up to three separate 8-bit passes), dithered on the GPU
+        val fm = ColorMatrix()
+        var fmUsed = false
+        if (sh.contrast > 0) {
+            val factor = 1f + sh.contrast.coerceIn(0, 100) / 100f
+            val offset = 127.5f * (1f - factor)
+            fm.set(floatArrayOf(
+                factor, 0f, 0f, 0f, offset,
+                0f, factor, 0f, 0f, offset,
+                0f, 0f, factor, 0f, offset,
+                0f, 0f, 0f, 1f, 0f
+            ))
+            fmUsed = true
         }
-        return if (Perf.evGain != 1f) Look.applyGain(out, Perf.evGain).also { if (it !== out) out.recycle() } else out
+        if (sh.rgbRed != 100 || sh.rgbGreen != 100 || sh.rgbBlue != 100) {
+            fm.postConcat(Look.rgbMatrix(sh.rgbRed, sh.rgbGreen, sh.rgbBlue)); fmUsed = true
+        }
+        if (Perf.evGain != 1f && kotlin.math.abs(Perf.evGain - 1f) >= 0.01f) {
+            val g = Perf.evGain
+            fm.postConcat(ColorMatrix(floatArrayOf(g, 0f, 0f, 0f, 0f, 0f, g, 0f, 0f, 0f, 0f, 0f, g, 0f, 0f, 0f, 0f, 0f, 1f, 0f))); fmUsed = true
+        }
+        if (fmUsed) {
+            val fin = PhotoGpuProcessor.applyColorMatrix(out, fm.array) ?: Bitmap.createBitmap(out.width, out.height, Bitmap.Config.ARGB_8888).also { bitmap ->
+                Canvas(bitmap).drawBitmap(out, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = ColorMatrixColorFilter(fm) })
+            }
+            out.recycle()
+            out = fin
+        }
+        return out
     }
 
     /** True when the shot has any look, profile, colour or portrait effect that has to be rendered into the pixels. */
@@ -3179,7 +3172,7 @@ class CameraController(
             } else if (Build.VERSION.SDK_INT >= 34 && sh.format == ImageFormat.JPEG_R) {
                 // Looks and portrait effects are rendered into the pixels, so this shot is saved as a normal JPEG.
                 val bytes = sh.jpegs.first()
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                val bmp = ImgDecode.decode(bytes)
                     ?: throw IllegalStateException("Couldn't decode the Ultra HDR photo for face effects")
                 val out = finishLook(rotateBy(bmp, sh.rotDeg), sh)
                 saved = saveBitmap(out, "$base.jpg", sh.quality, sh)
@@ -3204,7 +3197,7 @@ class CameraController(
             } else {
                 val bytes = sh.jpegs[0]
                 saved = if (needsPixelWork(sh)) {
-                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    val bmp = ImgDecode.decode(bytes)
                     val out = finishLook(rotateBy(bmp, sh.rotDeg), sh)
                     val u = saveBitmap(out, "$base.jpg", sh.quality, sh)
                     out.recycle()
@@ -3247,7 +3240,7 @@ class CameraController(
         val fused = fuseShot(sh)
         fused?.gainMap?.recycle()
         val bmp = fused?.bitmap ?: run {
-            val b = BitmapFactory.decodeByteArray(sh.jpegs[sh.hdrRef], 0, sh.jpegs[sh.hdrRef].size)
+            val b = ImgDecode.decode(sh.jpegs[sh.hdrRef])
                 ?: throw IllegalStateException("Couldn't decode the HDR base exposure")
             rotateBy(b, sh.rotDeg)
         }
@@ -3283,6 +3276,8 @@ class CameraController(
         }
     }
 
+    private fun heavyGpuDenoise(sh: Shot): Boolean = sh.denoiseMode == 2 && !sh.hdr && effectiveIso(sh) >= DenoiseNet.MIN_ISO && !DenoiseNet.available()
+
     private fun heavyPhotoDenoise(sh: Shot): Boolean = sh.denoiseMode == 2 && !sh.hdr && effectiveIso(sh) >= DenoiseNet.MIN_ISO && DenoiseNet.available()
 
     private fun fuseShot(sh: Shot): MertensHdr.Result? {
@@ -3313,7 +3308,7 @@ class CameraController(
         var uri: Uri? = null
         try {
             val stream = ByteArrayOutputStream()
-            if (!fused.bitmap.compress(Bitmap.CompressFormat.JPEG, sh.quality.coerceIn(90, 100), stream))
+            if (!fused.bitmap.compress(Bitmap.CompressFormat.JPEG, maxOf(sh.quality, 97).coerceIn(97, 100), stream))
                 throw IllegalStateException("Couldn't encode the fused HDR picture")
             val baseBytes = stream.toByteArray()
             fused.bitmap.recycle()
@@ -3348,12 +3343,13 @@ class CameraController(
 
     /** Decode, physically orient, and re-encode a JPEG frame for multi-frame HDR alignment. */
     private fun uprightJpeg(bytes: ByteArray, degrees: Int): ByteArray {
-        var bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        if (degrees % 360 == 0) return bytes // already upright: no decode / re-encode generation
+        var bitmap = ImgDecode.decode(bytes)
             ?: throw IllegalStateException("Couldn't decode an HDR frame")
         bitmap = rotateBy(bitmap, degrees)
         return try {
             val stream = ByteArrayOutputStream()
-            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 98, stream))
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 100, stream))
                 throw IllegalStateException("Couldn't encode an upright HDR frame")
             stream.toByteArray()
         } finally {

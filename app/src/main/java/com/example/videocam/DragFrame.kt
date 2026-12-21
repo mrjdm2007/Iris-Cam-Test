@@ -32,6 +32,11 @@ class DragFrame(ctx: Context, val key: String) : FrameLayout(ctx) {
             invalidate()
         }
 
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (changedView === this) onSized?.invoke()
+    }
+
     fun setPanelSizePercent(percent: Int) {
         panelSizePercent = percent.coerceIn(25, 100)
         val scale = panelSizePercent / 50f

@@ -54,6 +54,9 @@ object PhotoPortraitBlur {
             var mask: FloatArray = FloatArray(0)
             var fromModnet = false
             var mw = sw; var mh = sh
+            var hi: ByteArray? = pre?.hi
+            var hiW = pre?.hiW ?: 0
+            var hiH = pre?.hiH ?: 0
             if (pre != null) {
                 mask = pre.mask.copyOf()
             } else if (modnet && ((modnetMask != null).also { if (it) mask = modnetMask!! } || ModNetMatte.run(small)?.also { mask = it } != null)) {
@@ -77,23 +80,45 @@ object PhotoPortraitBlur {
             }
             if (amount == 0) return source.copy(Bitmap.Config.ARGB_8888, true)
 
-            // Snap the soft person mask to the real edges of the picture (hair, ears, glasses), then feather only a little.
-            if (fromModnet) {
-                // guided-filter upscale to 768 px using the photo as the guide: sharper hair / shoulder edges than the plain 512 matte
-                val g = if (Perf.workers() >= 4) 768 else 640 // fewer cores (Performance setting) -> a smaller guide
-                val gb = runCatching { Bitmap.createScaledBitmap(source, g, g, true) }.getOrNull()
-                if (gb != null) {
-                    runCatching { val r = GuidedMatte.refine(mask, sw, gb, g); mask = r; mw = g; mh = g }
-                    gb.recycle()
+            // Hair-aware refinement at a 1080p-class size (outline + single strands + colour model). A cut-out that was
+            // already refined by the caller (shared with the other effects) is used as it is.
+            var refined = pre?.refined == true
+            if (!refined) {
+                // second look at the subject: crop the head / body out of the full-size photo and segment that, so hair gets
+                // far more model pixels than the whole-picture pass gave it
+                val cp = runCatching {
+                    CutoutCache.cropPass(source, mask, mw, mh, if (fromModnet) 512 else 1024, fromModnet) { b ->
+                        if (fromModnet) ModNetMatte.run(b) else CutoutCache.segmentSmall(b)?.mask
+                    }
+                }.getOrNull()
+                if (cp != null) { mask = cp.mask; mw = cp.w; mh = cp.h }
+                val hm = runCatching { HairMatte.refineMask(mask, mw, mh, source) }.getOrNull()
+                if (hm != null) {
+                    mask = hm.mask; mw = hm.w; mh = hm.h; refined = true
+                    hi = hm.hi; hiW = hm.hiW; hiH = hm.hiH
+                } else if (fromModnet) {
+                    // fallback: guided-filter upscale using the photo as the guide
+                    val g = if (Perf.workers() >= 4) 1024 else 768
+                    val gb = runCatching { Bitmap.createScaledBitmap(source, g, g, true) }.getOrNull()
+                    if (gb != null) {
+                        runCatching { val r = GuidedMatte.refine(mask, sw, gb, g); mask = r; mw = g; mh = g }
+                        gb.recycle()
+                    }
+                } else if (small.width == sw && small.height == sh) {
+                    runCatching { MatteRefiner.refine(mask, sw, sh, small, maxOf(4, max(sw, sh) / 150), 0.0008f) }
                 }
-            } else if (small.width == sw && small.height == sh) {
-                runCatching { MatteRefiner.refine(mask, sw, sh, small, maxOf(4, max(sw, sh) / 150), 0.0008f) }
             }
-            feather(mask, mw, mh)
+            if (!refined) feather(mask, mw, mh) // refined mattes keep their strands: no extra blur
             // Prefer a full-resolution GPU blur; retain the original CPU resize fallback.
             val downsample = (100 - (amount * 0.36f)).roundToInt().coerceIn(6, 100)
-            val radius = (1f + amount * 0.036f).coerceIn(1f, 16f)
-            val gpuBlur = runCatching { PhotoGpuProcessor.gaussianBlur(source, radius) }.getOrNull()
+            // radius in pixels of the FULL picture: ~0.6% of the long side at 40%, ~1.2% at 100%, ~2.2% at 200% (it used to be 1-4 px, invisible on a 12 MP photo)
+            val radius = (max(source.width, source.height) * (0.002f + 0.017f * amount / 100f)).coerceIn(2f, 160f)
+            // native-resolution matte (no resolution cap) when HairMatte made one for this exact photo size
+            val hiOk = hi != null && hiW == source.width && hiH == source.height
+            val gpuBlur = runCatching {
+                if (hiOk) PhotoGpuProcessor.gaussianBlur(source, radius, null, hiW, hiH, true, hi)
+                else PhotoGpuProcessor.gaussianBlur(source, radius, mask, mw, mh, refined)
+            }.getOrNull()
             val blur = gpuBlur ?: run {
                 val bw = max(1, source.width * downsample / 100)
                 val bh = max(1, source.height * downsample / 100)
@@ -106,7 +131,8 @@ object PhotoPortraitBlur {
             // blend is delegated to GLES. Keep the established CPU blend as fallback.
             if (foregroundRatio >= 0.01f) {
                 val gpu = runCatching {
-                    PhotoGpuProcessor.blendPortrait(source, blurUse, mask, mw, mh)
+                    if (hiOk) PhotoGpuProcessor.blendPortrait(source, blurUse, mask, hiW, hiH, true, hi)
+                    else PhotoGpuProcessor.blendPortrait(source, blurUse, mask, mw, mh, refined)
                 }.getOrNull()
                 if (gpu != null) {
                     if (blurUse !== blur) blurUse.recycle()
@@ -115,12 +141,14 @@ object PhotoPortraitBlur {
                 }
             }
             val w = source.width; val h = source.height
+            // the GPU blur may be a reduced-size layer: the CPU blend below needs it at full size
+            val blurFull = if (blurUse.width == w && blurUse.height == h) blurUse else Bitmap.createScaledBitmap(blurUse, w, h, true)
             val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val srcRow = IntArray(w); val blurRow = IntArray(w); val outRow = IntArray(w)
             var foregroundCount = 0
             for (y in 0 until h) {
                 source.getPixels(srcRow, 0, w, 0, y, w, 1)
-                blurUse.getPixels(blurRow, 0, w, 0, y, w, 1)
+                blurFull.getPixels(blurRow, 0, w, 0, y, w, 1)
                 val fy = ((y + 0.5f) * mh / h - 0.5f).coerceIn(0f, (mh-1).toFloat())
                 val y0=fy.toInt(); val y1=min(mh-1,y0+1); val wy=fy-y0
                 for (x in 0 until w) {
@@ -140,6 +168,7 @@ object PhotoPortraitBlur {
                 }
                 output.setPixels(outRow,0,w,0,y,w,1)
             }
+            if (blurFull !== blurUse) blurFull.recycle()
             if (blurUse !== blur) blurUse.recycle()
             blur.recycle()
             if(foregroundCount < (w.toLong()*h/100L).toInt()) { output.recycle(); return null }

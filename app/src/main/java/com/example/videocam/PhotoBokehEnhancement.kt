@@ -99,8 +99,14 @@ object PhotoBokehEnhancement {
                 pointData[offset + 5] = Color.blue(color) / 255f
                 pointData[offset + 6] = pointAlpha
             }
+            // detection ran on the reduced copy; the bokeh itself is drawn straight onto the FULL-size photo
+            val up = source.width.toFloat() / w
+            val fullPoints = pointData.copyOf()
+            for (i in 0 until fullPoints.size / 7) {
+                fullPoints[i * 7] *= up; fullPoints[i * 7 + 1] *= up; fullPoints[i * 7 + 2] *= up
+            }
             val gpuOutput = runCatching {
-                PhotoGpuProcessor.renderBokeh(small, pointData, shape, glowAmount)
+                PhotoGpuProcessor.renderBokeh(source, fullPoints, shape, glowAmount)
             }.getOrNull()
             val output = gpuOutput ?: run {
                 val overlay = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -132,16 +138,16 @@ object PhotoBokehEnhancement {
                     }
                     fill.maskFilter = null
                 }
-                val composite = PhotoGpuProcessor.compositeOverlay(small, overlay)
-                    ?: small.copy(Bitmap.Config.ARGB_8888, true).also {
-                        Canvas(it).drawBitmap(overlay, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
+                val composite = PhotoGpuProcessor.compositeOverlay(source, overlay)
+                    ?: source.copy(Bitmap.Config.ARGB_8888, true).also {
+                        Canvas(it).drawBitmap(overlay, null, android.graphics.Rect(0, 0, source.width, source.height), Paint(Paint.FILTER_BITMAP_FLAG))
                     }
                 overlay.recycle()
                 composite
             }
 
 
-            return if (small === source) output else Bitmap.createScaledBitmap(output, source.width, source.height, true).also { output.recycle() }
+            return output
         } finally {
             if (small !== source) small.recycle()
         }

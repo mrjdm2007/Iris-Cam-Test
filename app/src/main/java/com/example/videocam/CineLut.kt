@@ -45,6 +45,24 @@ object CineLut {
     class Data(val n: Int, val floats: FloatArray) {
         /** RGBA8 strip for GL: width n*n, height n, texel (b*n + r, g). */
         val strip: ByteArray = buildStrip(n, floats)
+
+        /** Same strip as RGBA half floats (bit patterns): no 8-bit rounding of the 33^3 nodes. Built on first use. */
+        val half: ShortArray by lazy { buildHalfStrip(n, floats) }
+    }
+
+    @android.annotation.SuppressLint("NewApi")
+    private fun buildHalfStrip(n: Int, f: FloatArray): ShortArray {
+        val out = ShortArray(n * n * n * 4)
+        val one = android.util.Half.toHalf(1f)
+        for (b in 0 until n) for (g in 0 until n) for (r in 0 until n) {
+            val src = ((b * n + g) * n + r) * 3
+            val dst = (g * n * n + b * n + r) * 4
+            out[dst] = android.util.Half.toHalf(f[src].coerceIn(0f, 1f))
+            out[dst + 1] = android.util.Half.toHalf(f[src + 1].coerceIn(0f, 1f))
+            out[dst + 2] = android.util.Half.toHalf(f[src + 2].coerceIn(0f, 1f))
+            out[dst + 3] = one
+        }
+        return out
     }
 
     private fun q(v: Float): Int = (v.coerceIn(0f, 1f) * 255f + 0.5f).toInt()

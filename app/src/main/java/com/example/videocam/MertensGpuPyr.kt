@@ -145,7 +145,9 @@ void main(){
         sb.append("c+=vec3(dls*uSharp*1.2*smoothstep(0.08,0.35,l0));\n")
         sb.append(chromaDnGlsl())
         // colour fidelity: chromaticity of the plain weighted average, brightness of the pyramid result
-        sb.append("vec3 nv=texture(uN1,puv).rgb;float yn=max(dot(nv,YW),0.03);float yf=max(dot(c,YW),0.0);\n")
+        sb.append("vec3 nv=texture(uN1,puv).rgb;float yn=max(dot(nv,YW),0.03);float yf0=max(dot(c,YW),0.0);\n")
+        // the pyramid result may differ from the plain weighted average, but only by a bounded amount: beyond that it is ringing / a speck
+        sb.append("float yf=clamp(yf0,max(yn-0.16,0.0),yn+0.16);c*=yf/max(yf0,0.0001);\n")
         sb.append("c=mix(c,nv*clamp(yf/yn,0.0,3.0),uChroma);\n")
         // tone finish (same curve as MertensTone.argb)
         sb.append("float y0=dot(c,YW);float yc=clamp(y0,0.0,1.0);\n")

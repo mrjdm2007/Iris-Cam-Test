@@ -98,7 +98,7 @@ class SmartFocus(
         val w = 640
         val h = (w * tv.height / tv.width).coerceAtLeast(2)
         val bmp = frame?.takeIf { it.width == w && it.height == h } ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { frame = it }
-        try { tv.getBitmap(bmp) } catch (_: Throwable) { return }
+        try { PreviewGrab.fill(tv, bmp) } catch (_: Throwable) { return }
         busy = true
         faces.process(InputImage.fromBitmap(bmp, 0))
             .addOnSuccessListener { found ->

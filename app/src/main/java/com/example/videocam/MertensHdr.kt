@@ -22,7 +22,7 @@ object MertensHdr {
     class Result(val bitmap: Bitmap, val gainMap: Bitmap?, val ghostFraction: Float, val shifts: Array<FloatArray>)
 
     /** Long side of the working copies the pyramid runs on. */
-    private const val WORK_LONG = 1024
+    private const val WORK_LONG = 1536
 
     private class JpegSource(private val bytes: ByteArray, override val width: Int, override val height: Int) : MertensSource {
         private var dec: BitmapRegionDecoder? = null
@@ -120,8 +120,12 @@ object MertensHdr {
         val ww = max(64, (fw * scale).roundToInt())
         val wh = max(64, (fh * scale).roundToInt())
 
+        // frames are decoded to working size in parallel
+        val workArr = arrayOfNulls<IntArray>(jpegs.size)
+        Perf.parallelFor(jpegs.size) { i -> workArr[i] = decodeWork(jpegs[i], fw, fh, ww, wh) }
+        if (workArr.any { it == null }) return null
         val work = ArrayList<IntArray>(jpegs.size)
-        for (j in jpegs) work.add(decodeWork(j, fw, fh, ww, wh) ?: return null)
+        for (w in workArr) work.add(w!!)
 
         val t0 = android.os.SystemClock.elapsedRealtime()
         // face / person mask (ML Kit faces + the portrait cut-out when there is one) and a sky mask, both at working size

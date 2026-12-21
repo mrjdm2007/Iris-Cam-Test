@@ -32,7 +32,9 @@ object DenoiseNet {
     @Volatile var lastError: String? = null
 
     fun assetName(): String? = FILES.firstOrNull { AiModels.has(it) }
-    fun available(): Boolean = runCatching { assetName() != null }.getOrDefault(false)
+    /** The DnCNN-25 network is switched off: it is trained on synthetic Gaussian noise (plastic skin / smeared detail on real sensor noise), and it needs a lot of RAM and time. Heavy denoise now uses the GPU filters. */
+    const val ENABLED = false
+    fun available(): Boolean = ENABLED && runCatching { assetName() != null }.getOrDefault(false)
 
     private const val CACHE_TOKEN = "dncnn_25_v1" // bump it when the model file changes
 
@@ -223,10 +225,11 @@ object DenoiseNet {
                 ix0[x] = fx.toInt(); ix1[x] = min(ix0[x] + 1, lw - 1); wx[x] = fx - ix0[x]
             }
             val rowsPer = 64
-            val px = IntArray(w * rowsPer)
-            var y0 = 0
-            while (y0 < h) {
+            val bands = (h + rowsPer - 1) / rowsPer
+            Perf.parallelFor(bands) { bi ->
+                val y0 = bi * rowsPer
                 val n = min(rowsPer, h - y0)
+                val px = IntArray(w * n)
                 out.getPixels(px, 0, w, 0, y0, w, n)
                 for (ry in 0 until n) {
                     val y = y0 + ry
@@ -248,11 +251,16 @@ object DenoiseNet {
                     }
                 }
                 out.setPixels(px, 0, w, 0, y0, w, n)
-                y0 += n
             }
             onProgress?.invoke(95)
             // colour noise: one GLSL bilateral pass on Cb/Cr, strength follows the same ISO ladder
-            val c = PhotoGpuProcessor.chromaDenoise(out, (maxA * 1.15f).coerceIn(0.45f, 1f))
+            var c = PhotoGpuProcessor.chromaDenoise(out, (maxA * 1.15f).coerceIn(0.45f, 1f))
+            if (f >= 2) {
+                // the net ran on a reduced picture, so only low-frequency noise was removed: add a light full-resolution
+                // edge-aware luminance pass for the fine grain (stronger the more the picture was reduced)
+                val fine = PhotoGpuProcessor.enhanceDetails(c ?: out, (0.05f * f).coerceAtMost(0.3f), 0.08f)
+                if (fine != null) { if (c != null) c.recycle(); c = fine }
+            }
             onProgress?.invoke(100)
             touch()
             if (c != null) { out.recycle(); c } else out

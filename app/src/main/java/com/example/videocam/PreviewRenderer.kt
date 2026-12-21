@@ -36,6 +36,9 @@ class PreviewGrade {
     /** When true the preview shows the untouched camera picture (laptop monitoring grabs this view). */
     @Volatile var clean: Boolean = false
 
+    /** Preview frame cap (0 = every camera frame). 30 keeps a 60 fps camera feed from doubling preview GPU work and heat. */
+    @Volatile var maxFps: Int = 30
+
     /** Video keeps 80% of red chroma after the look (as the recorder shader does); photos use 1. */
     @Volatile var redChroma: Float = 1f
 
@@ -149,6 +152,24 @@ class PreviewRenderer(
     private var uPRadLoc = 0
     private var uBgTLoc = 0
     private var maskTex = 0
+    private var blurFbo = 0
+    private var blurTex = 0
+    private var blurW = 2
+    private var blurH = 2
+    private var blurProgram = 0
+    private var bP = 0
+    private var bTexel = 0
+    private var bRad = 0
+    private var bTaps = 0
+    private var uBlurLoc = 0
+    private lateinit var blurVerts: FloatBuffer
+    private var grabFbo = 0
+    private var grabTex = 0
+    private var grabW = 0
+    private var grabH = 0
+    private var lastGrabMs = 0L
+    private var lastDrawTs = 0L
+    private var grabBuf: ByteBuffer? = null
     private var uploadedMaskVersion = -1
     private var maskUploadBuf: ByteBuffer? = null
     private var statsFbo = 0
@@ -265,9 +286,7 @@ class PreviewRenderer(
             "vec3 b=texture2D(uLut,vec2((b1*n+rx)/(n*n),y)).rgb;" +
             "return mix(a,b,fb);}" +
             "vec3 bgTone(vec3 b){if(uBgT.x<0.999||uBgT.y<0.999){float l=dot(b,vec3(0.2126,0.7152,0.0722));b=mix(vec3(l),b,uBgT.x);b*=uBgT.y;b=(b-0.5)*uBgT.z+0.5;b=b*(1.0-uBgT.w)+uBgT.w;}return b;}" +
-            // background blur for the portrait cut-out: 12 taps on a spiral, radius in camera pixels
-            "vec3 blurBg(){vec3 acc=vec3(0.0);for(int i=0;i<12;i++){float fi=float(i)+0.5;float r=sqrt(fi/12.0);float a=fi*2.39996;" +
-            "acc+=texture2D(sTex,vTc+vec2(cos(a),sin(a))*r*uPRad*uTexel).rgb;}return acc/12.0;}" +
+            "uniform sampler2D uBlur;"+
             "vec3 falseColor(float y){float p=y*100.0;" +
             "if(p<2.0)return vec3(0.482,0.122,0.635);" +
             "if(p<8.0)return vec3(0.082,0.396,0.753);" +
@@ -280,13 +299,13 @@ class PreviewRenderer(
             "vec4 c=texture2D(sTex,vTc);" +
             "if(uPStrength>0.01){float mk0=texture2D(uMask,vec2(vUp.x,1.0-vUp.y)).r;" +
             "float fg0=uPMatte>0.5?clamp((mk0-0.05)/0.90,0.0,1.0):smoothstep(0.36,0.64,mk0);" +
-            "if(fg0<0.99){c.rgb=mix(c.rgb,mix(bgTone(blurBg()),c.rgb,fg0),uPStrength);}}" +
+            "if(fg0<0.99){c.rgb=mix(c.rgb,mix(bgTone(texture2D(uBlur,vTc).rgb),c.rgb,fg0),uPStrength);}}" +
             "vec4 g=vec4(dot(uR,c),dot(uG,c),dot(uB,c),dot(uA,c))+uOffset;" +
-            "vec3 rgb=clamp(g.rgb,0.0,1.0);" +
+            "vec3 rgb=max(g.rgb*uEvGain,vec3(0.0));" +
             "if(uRoll>0.5){rgb=rollOff(rgb);}" +
+            "rgb=clamp(rgb,0.0,1.0);" +
             "if(uLutOn>0.5){vec3 lc=rgb;rgb=mix(rgb,lutSample(rgb),uLutStrength);if(uSkin>0.001){rgb=skinLock(lc,rgb,1.0);}}" +
             "if(abs(uSat-1.0)>0.001){float sl=luma(rgb);rgb=mix(vec3(sl),rgb,uSat);}" +
-            "rgb*=uEvGain;" +
             "float rl=dot(rgb,vec3(0.2126,0.7152,0.0722));rgb.r=rl+(rgb.r-rl)*uRedChroma;" +
             "if(uPurk>0.5){rgb=purkinje(clamp(rgb,0.0,1.0));}" +
             "rgb=clamp(rgb,0.0,1.0);" +
@@ -339,6 +358,7 @@ class PreviewRenderer(
         uPStrengthLoc = GLES20.glGetUniformLocation(program, "uPStrength")
         uPMatteLoc = GLES20.glGetUniformLocation(program, "uPMatte")
         uPRadLoc = GLES20.glGetUniformLocation(program, "uPRad")
+        uBlurLoc = GLES20.glGetUniformLocation(program, "uBlur")
         uBgTLoc = GLES20.glGetUniformLocation(program, "uBgT")
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aTc = GLES20.glGetAttribLocation(program, "aTc")
@@ -382,6 +402,27 @@ class PreviewRenderer(
             statsOk = false
         }
 
+        // Half-resolution blurred copy for the portrait background (computed once per frame instead of 12 taps per pixel).
+        try {
+            val div = if (bufH >= 1600) 4 else 2
+            blurW = maxOf(2, (bufW / div) / 2 * 2)
+            blurH = maxOf(2, (bufH / div) / 2 * 2)
+            val tg = GlUtil.createTarget(blurW, blurH)
+            if (tg != null) {
+                blurFbo = tg[0]; blurTex = tg[1]
+                blurProgram = link(compile(GLES20.GL_VERTEX_SHADER, GlUtil.BLUR_VS), compile(GLES20.GL_FRAGMENT_SHADER, GlUtil.BLUR_FS))
+                bP = GLES20.glGetAttribLocation(blurProgram, "aP")
+                bTexel = GLES20.glGetUniformLocation(blurProgram, "uTexel")
+                bRad = GLES20.glGetUniformLocation(blurProgram, "uRad")
+                bTaps = GLES20.glGetUniformLocation(blurProgram, "uTaps")
+                val bq = floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
+                blurVerts = ByteBuffer.allocateDirect(bq.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+                blurVerts.put(bq).position(0)
+            }
+        } catch (_: Throwable) {
+            blurFbo = 0
+        }
+
         val t = SurfaceTexture(texId)
         t.setDefaultBufferSize(bufW, bufH)
         st = t
@@ -413,12 +454,9 @@ class PreviewRenderer(
     private fun uploadLut(d: CineLut.Data?) {
         if (d == null) return
         val w = d.n * d.n
-        val buf = ByteBuffer.allocateDirect(d.strip.size).order(ByteOrder.nativeOrder())
-        buf.put(d.strip).position(0)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTex)
-        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
-        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, d.n, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+        GlUtil.uploadLutTexture(d)
         lutN = d.n
     }
 
@@ -436,6 +474,11 @@ class PreviewRenderer(
         try {
             EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)
             t.updateTexImage()
+            // Preview is capped (default 30 fps): a 60 fps camera feed otherwise doubles the preview GPU work and heat.
+            val ts = t.timestamp
+            val cap = grade.maxFps
+            if (cap > 0 && lastDrawTs != 0L && ts - lastDrawTs in 0 until (800_000_000L / cap)) return
+            lastDrawTs = ts
             t.getTransformMatrix(tm)
             val version = grade.lutVersion
             val lut = grade.lut
@@ -465,6 +508,8 @@ class PreviewRenderer(
                     GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
                 }
             }
+            val pOn0 = !clean && grade.exact && maskBytes != null && grade.pStrength > 0.01f
+            if (pOn0 && blurFbo != 0) blurPass()
             // The TextureView resizes its surface when the preview is laid out, so draw into the surface's
             // current size (not the size it had at creation) or the picture ends up in one corner.
             val sw = IntArray(1)
@@ -532,6 +577,10 @@ class PreviewRenderer(
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTex)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glUniform1i(uLut, 1)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE3)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (blurFbo != 0) blurTex else 0)
+            GLES20.glUniform1i(uBlurLoc, 3)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glUniformMatrix4fv(uTex, 1, false, tm, 0)
             verts.position(0)
             GLES20.glEnableVertexAttribArray(aPos)
@@ -540,6 +589,7 @@ class PreviewRenderer(
             GLES20.glEnableVertexAttribArray(aTc)
             GLES20.glVertexAttribPointer(aTc, 2, GLES20.GL_FLOAT, false, 16, verts)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            grabPass(if (sw[0] > 0) sw[0] else outW, if (sh[0] > 0) sh[0] else outH)
             if (statsOk && grade.wantClipStats) {
                 if (++frameCount % 8 == 0) clipStats()
             } else if (grade.clipFraction >= 0f || grade.meanLuma >= 0f) {
@@ -548,6 +598,61 @@ class PreviewRenderer(
             }
             EGL14.eglSwapBuffers(display, eglSurface)
         } catch (_: Throwable) {
+        }
+    }
+
+    /** Half-resolution blurred camera frame for the portrait background (same pre-pass the recorder uses). */
+    private fun blurPass() {
+        try {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurFbo)
+            GLES20.glViewport(0, 0, blurW, blurH)
+            GLES20.glUseProgram(blurProgram)
+            GLES20.glUniform2f(bTexel, 1f / bufW.coerceAtLeast(1), 1f / bufH.coerceAtLeast(1))
+            val amt = grade.pBlur.coerceIn(0f, 1f)
+            GLES20.glUniform1f(bRad, (1f + 12f * amt) * (bufH / 1080f))
+            GLES20.glUniform1f(bTaps, if (amt <= 0.25f) 6f else if (amt <= 0.5f) 8f else 12f)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
+            blurVerts.position(0)
+            GLES20.glEnableVertexAttribArray(bP)
+            GLES20.glVertexAttribPointer(bP, 2, GLES20.GL_FLOAT, false, 8, blurVerts)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        } finally {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glUseProgram(program)
+        }
+    }
+
+    /** Shared small readback for eye tracker / histogram / peaking / false colour / smart focus (see [PreviewGrab]). */
+    private fun grabPass(vw: Int, vh: Int) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!PreviewGrab.wanted(now)) return
+        val w = PreviewGrab.wantW.coerceIn(32, PreviewGrab.MAX_W)
+        val h = (w.toLong() * outH / outW.coerceAtLeast(1)).toInt().coerceAtLeast(2)
+        if (now - lastGrabMs < (if (w * h > 300_000) 100L else 60L)) return
+        lastGrabMs = now
+        try {
+            if (grabFbo == 0 || w != grabW || h != grabH) {
+                if (grabFbo != 0) {
+                    GLES20.glDeleteFramebuffers(1, intArrayOf(grabFbo), 0)
+                    GLES20.glDeleteTextures(1, intArrayOf(grabTex), 0)
+                    grabFbo = 0
+                }
+                val tg = GlUtil.createTarget(w, h, false) ?: return
+                grabFbo = tg[0]; grabTex = tg[1]; grabW = w; grabH = h
+                grabBuf = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
+            }
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, grabFbo)
+            GLES20.glViewport(0, 0, w, h)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4) // same program + uniforms as the picture on screen
+            val buf = grabBuf ?: return
+            buf.clear()
+            GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+            PreviewGrab.publish(buf, w, h)
+        } catch (_: Throwable) {
+        } finally {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glViewport(0, 0, vw, vh)
         }
     }
 
