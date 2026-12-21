@@ -2441,7 +2441,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
         // The three primary exposure values have fixed, equal widths in both orientations.
         listOf(rMode, rIso, rShutter).forEach {
-            val params = it.box.layoutParams as LinearLayout.LayoutParams
+            // rMode.box is not attached: the visible mode control is created by modeToggle().
+            // Unattached views have null layoutParams, so only resize readouts that are in the layout.
+            val params = it.box.layoutParams as? LinearLayout.LayoutParams ?: return@forEach
             params.width = dp(52)
             params.height = dp(34)
             it.box.layoutParams = params
