@@ -861,8 +861,7 @@ class CameraController(
             } else if (portraitLean()) {
                 ui.onMessage("Portrait video at this size/frame rate: stabilization and noise reduction are switched off.")
             }
-            LiteIe.on = AiModels.ctx.getSharedPreferences("iris_ui", 0).getBoolean("liteie", false) && cfg.fps <= 30 && outSize().let { minOf(it.width, it.height) <= 1080 }
-            val useGlRenderer = LiteIe.on || cropIt || superSteadyActive() || (cfg.gentleExposure && !cfg.manualExposure) || fId > 0 || Perf.evGain != 1f || cfg.portrait || rgbActive || videoContrast > 0 ||
+            val useGlRenderer = ToneFx.hlc > 0f || cropIt || superSteadyActive() || (cfg.gentleExposure && !cfg.manualExposure) || fId > 0 || Perf.evGain != 1f || cfg.portrait || rgbActive || videoContrast > 0 ||
                 renderedOut || pvEligible || satOn
             // outSize() already returns swapped dimensions for gyro-selected portrait mode.
             // Keep the GL input in sensor landscape dimensions and the encoder target portrait.
@@ -1846,7 +1845,6 @@ class CameraController(
                 handler.post { updateRepeating() }
             }
             liveIso = res.get(CaptureResult.SENSOR_SENSITIVITY) ?: liveIso
-            LiteIe.iso = liveIso
             liveSkewNs = res.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW) ?: liveSkewNs
             sceneTick(res)
             res.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let {
@@ -3300,6 +3298,14 @@ class CameraController(
         val lift = AiModels.ctx.getSharedPreferences("iris_ui", 0).getInt("zerodce", 25)
         if (lift > 0 && ZeroDce.available() && !ZeroDce.apply(fused.bitmap, lift / 100f))
             handler.post { ui.onMessage("Shadow lift could not run; saved plain HDR") }
+        var clean = fused.bitmap
+        fun step(next: android.graphics.Bitmap?) { if (next != null) { if (clean !== fused.bitmap) clean.recycle(); clean = next } }
+        step(runCatching { PhotoGpuProcessor.chromaDenoise(clean, 0.6f) }.getOrNull())
+        step(runCatching { PhotoGpuProcessor.enhanceDetails(clean, if (effectiveIso(sh) >= 800) 0.28f else 0.18f, 0.08f) }.getOrNull())
+        if (clean !== fused.bitmap) {
+            fused.bitmap.recycle()
+            return MertensHdr.Result(clean, fused.gainMap, fused.ghostFraction, fused.shifts)
+        }
         if (sh.denoiseMode != 2 || !DenoiseNet.available()) return fused
         // Heavy: DnCNN on the luminance of the FUSED picture (the frames themselves stay untouched), always at least 55%
         val d = DenoiseNet.denoise(fused.bitmap, maxOf(effectiveIso(sh), DenoiseNet.MIN_ISO), 0.55f) { pct -> prog(sh, 60 + pct * 28 / 100) }
@@ -3321,13 +3327,13 @@ class CameraController(
                 throw IllegalStateException("Couldn't encode the fused HDR picture")
             val baseBytes = stream.toByteArray()
             fused.bitmap.recycle()
-            val gm = fused.gainMap
+            val gm: android.graphics.Bitmap? = null // gain map off: it left dots and halos
             val blob = if (gm != null) UltraHdr.assemble(baseBytes, gm, sh.hdrFactor) else null
-            gm?.recycle()
+            fused.gainMap?.recycle()
             uri = saveBytes(blob ?: baseBytes, "$base.jpg", sh)
             handler.post {
                 when {
-                    blob == null -> ui.onMessage("HDR fusion saved (no gain map could be added)")
+                    blob == null -> {} // saved as a normal JPEG
                     UltraHdr.recognised(blob) == false -> ui.onMessage("Saved, but this phone's decoder didn't report an HDR gain map")
                     else -> {} // saved: the progress pill just disappears
                 }

@@ -303,7 +303,7 @@ class PreviewRenderer(
             "if(fg0<0.99){c.rgb=mix(c.rgb,mix(bgTone(texture2D(uBlur,vTc).rgb),c.rgb,fg0),uPStrength);}}" +
             "vec4 g=vec4(dot(uR,c),dot(uG,c),dot(uB,c),dot(uA,c))+uOffset;" +
             "vec3 rgb=max(g.rgb*uEvGain,vec3(0.0));" +
-            "if(uRoll>0.5){rgb=rollOff(rgb);}" +
+            "if(uRoll>0.5){rgb=rollOff(rgb);}rgb=hlc(rgb);" +
             "rgb=clamp(rgb,0.0,1.0);" +
             "if(uLutOn>0.5){vec3 lc=rgb;rgb=mix(rgb,lutSample(rgb),uLutStrength);if(uSkin>0.001){rgb=skinLock(lc,rgb,1.0);}}" +
             "if(abs(uSat-1.0)>0.001){float sl=luma(rgb);rgb=mix(vec3(sl),rgb,uSat);}" +
@@ -561,6 +561,7 @@ class PreviewRenderer(
             }
             GLES20.glUniform1f(uPeak, if (clean) 0f else th)
             GLES20.glUniform1f(uFalse, if (!clean && grade.falseColor) 1f else 0f)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uHlc"), ToneFx.hlc)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uZebra"), if (!clean) grade.zebra else 0f)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTex)

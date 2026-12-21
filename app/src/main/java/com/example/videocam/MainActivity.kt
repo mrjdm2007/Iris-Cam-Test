@@ -352,11 +352,15 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
+    private val HLC_NAMES = listOf("Off", "Low", "Medium", "Strong")
+    private val HLC_VALUES = listOf(0f, 0.35f, 0.8f, 1.5f)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installCrashLog()
         ToneFx.roll = { cfg.highlightRollOff }
         ToneFx.skin = { cfg.skinLock }
         ToneFx.purk = { cfg.purkinje }
+        ToneFx.hlc = getSharedPreferences("iris_ui", MODE_PRIVATE).getFloat("hlc", 0f)
         FilmFx.intensity = { (if (cfg.mode == 1) cfg.photoFilterIntensity else cfg.filterIntensity).coerceIn(0, 100) / 100f }
         super.onCreate(savedInstanceState)
         AiModels.ctx = applicationContext
@@ -3629,10 +3633,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun videoImageItems(): List<Pair<String, () -> Unit>> = listOf(
         masterItem(),
-        "LiteIE low-light video (1080p 30): ${if (getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("liteie", false)) "On" else "Off"}" to {
-            val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
-            ui.edit().putBoolean("liteie", !ui.getBoolean("liteie", false)).apply()
-            streamChanged()
+        "Video highlight reduction: ${HLC_NAMES[HLC_VALUES.indexOf(ToneFx.hlc).coerceAtLeast(0)]}" to {
+            choose("Video highlight reduction", HLC_NAMES) {
+                ToneFx.hlc = HLC_VALUES[it]
+                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putFloat("hlc", ToneFx.hlc).apply()
+                streamChanged()
+            }
         },
         videoSaturationItem(),
         highlightItem(),
