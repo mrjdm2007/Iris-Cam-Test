@@ -11,8 +11,8 @@ android {
         applicationId = "com.iris.cam"
         minSdk = 29
         targetSdk = 34
-        versionCode = 25
-        versionName = "2.5-v25"
+        versionCode = 26
+        versionName = "2.6-v26"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") } // phones only: smaller APK
     }
 
