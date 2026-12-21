@@ -332,7 +332,28 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     // ---------- lifecycle ----------
 
+    /** Writes any crash to Download/iris_crash_<time>.txt so it can be read without a computer. */
+    private fun installCrashLog() {
+        val next = Thread.getDefaultUncaughtExceptionHandler()
+        val app = applicationContext
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching {
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    val values = android.content.ContentValues().apply {
+                        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, "iris_crash_${System.currentTimeMillis()}.txt")
+                        put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                    }
+                    app.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)?.let { uri ->
+                        app.contentResolver.openOutputStream(uri)?.use { it.write(android.util.Log.getStackTraceString(error).toByteArray()) }
+                    }
+                }
+            }
+            next?.uncaughtException(thread, error)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        installCrashLog()
         ToneFx.roll = { cfg.highlightRollOff }
         ToneFx.skin = { cfg.skinLock }
         ToneFx.purk = { cfg.purkinje }
