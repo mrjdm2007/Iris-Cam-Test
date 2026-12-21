@@ -353,14 +353,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private val HLC_NAMES = listOf("Off", "Low", "Medium", "Strong")
-    private val HLC_VALUES = listOf(0f, 0.35f, 0.8f, 1.5f)
+    private val HLC_VALUES = listOf(0f, 0.08f, 0.16f, 0.28f)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installCrashLog()
         ToneFx.roll = { cfg.highlightRollOff }
         ToneFx.skin = { cfg.skinLock }
         ToneFx.purk = { cfg.purkinje }
-        ToneFx.hlc = getSharedPreferences("iris_ui", MODE_PRIVATE).getFloat("hlc", 0f)
+        ToneFx.hlc = getSharedPreferences("iris_ui", MODE_PRIVATE).getFloat("hlc2", 0f)
         FilmFx.intensity = { (if (cfg.mode == 1) cfg.photoFilterIntensity else cfg.filterIntensity).coerceIn(0, 100) / 100f }
         super.onCreate(savedInstanceState)
         AiModels.ctx = applicationContext
@@ -1444,6 +1444,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (cfg.photoFormat == 2) {
             val back = prefs.getInt("format_backup", 0)
             cfg.photoFormat = if (back == 2) 0 else back
+            prefs.edit().putInt("zerodce2", 0).apply() // shadow lift is off unless HDR is on
             toast("HDR off")
         } else {
             if (!cam.manualSensor) {
@@ -1453,6 +1454,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             prefs.edit().putInt("format_backup", cfg.photoFormat).apply()
             cfg.photoFormat = 2
             cfg.scene = 0
+            prefs.edit().putInt("zerodce2", 25).apply() // shadow lift comes on by itself at 25% with HDR
+            ZeroDce.warmUp()
             toast("HDR on · ${cfg.hdrFrames} frames")
         }
         cfg.photoW = 0
@@ -1560,7 +1563,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         exposureControlsExpanded = !exposureControlsExpanded
         exposureControlsChip.text = if (exposureControlsExpanded) "••• ◂" else "•••"
         setActive(exposureControlsChip, exposureControlsExpanded)
-        val controls = listOf(rEv.box, rWb.box, rAe.box)
+        val controls = listOf(rEv.box, rAe.box)
         if (exposureControlsExpanded) {
             controls.forEach { view ->
                 view.animate().cancel()
@@ -1809,7 +1812,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             drag(key, item, dp(70), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(8), dp(20 + index * 58), 0, 0)
         }
         // MORE / LESS: one pill that opens and closes the whole tool drawer (LUT, portrait, 1.4x, flash, timer, HDR ...)
-        toolsOpen = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("tools_open", false)
+        toolsOpen = false // always starts closed
         tMore = chip("") { toggleToolsDrawer() }
         tMore.maxLines = 1
         tMore.textSize = 11f
@@ -1900,11 +1903,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        listOf(rEv.box, rWb.box, rAe.box).forEach { view ->
+        listOf(rEv.box, rAe.box).forEach { view -> // the WB box lives on the readout strip
             readBoxes.add(view)
             readRow.addView(view, LinearLayout.LayoutParams(WRAP, WRAP).apply { setMargins(dp(3), 0, dp(3), dp(3)) })
         }
-        listOf(rEv.box, rWb.box, rAe.box).forEach { it.visibility = View.GONE }
+        listOf(rEv.box, rAe.box).forEach { it.visibility = View.GONE }
         val readScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(readRow, ViewGroup.LayoutParams(WRAP, WRAP))
@@ -1970,7 +1973,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             gravity = Gravity.CENTER_VERTICAL
             background = materialSurface(0xE61C1A22.toInt(), 18, 0x663A3642)
             setPadding(dp(4), dp(2), dp(4), dp(2))
-            listOf(modeToggle(), rIso.box, rShutter.box).forEach { item ->
+            listOf(modeToggle(), rIso.box, rShutter.box, rWb.box).forEach { item ->
                 addView(item, LinearLayout.LayoutParams(WRAP, WRAP).apply { setMargins(dp(3), dp(2), dp(3), dp(2)) })
             }
         }
@@ -2375,18 +2378,30 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val w = dp(70)
         val h = (kids + gear).maxOf { planSize(it.key)[1] }.coerceAtLeast(dp(36))
         val gap = dp(6)
-        val x0 = insL + dp(8)
-        val y0 = chromeBottomPx + dp(if (isPortrait()) 54 else 8)
+        var x0 = insL + dp(8)
+        val expF = frames.firstOrNull { it.key == "exposurePanel" && it.visibility == View.VISIBLE && it.y > root.height / 3 }
+        val bottom = expF?.y?.toInt() ?: (root.height - insB - dp(10))
+        var y0 = bottom - h - dp(8)
+        if (expF != null) {
+            // lower position: on the exposure wheel's row, right after it, if that spot is free of every other panel
+            val gw = planSize(gear.key)[0].coerceAtLeast(dp(44))
+            val cx = (expF.x + expF.width + dp(8)).toInt()
+            val cy = expF.y.toInt() + ((expF.height - h) / 2).coerceAtLeast(0)
+            val free = cx + gw < root.width - insR - dp(8) && frames.none { o ->
+                o !== gear && o !== expF && o.key !in toolOrder && o.visibility == View.VISIBLE &&
+                    cx < o.x + o.width + dp(6) && cx + gw > o.x - dp(6) && cy < o.y + o.height + dp(6) && cy + h > o.y - dp(6)
+            }
+            if (free) { x0 = cx; y0 = cy }
+        }
+        val top = chromeBottomPx + dp(if (isPortrait()) 54 else 8)
         fun place(f: DragFrame, x: Int, y: Int) {
             f.setPanelSizePercent(50)
             f.translationZ = dp(10).toFloat()
             f.x = x.toFloat(); f.y = y.toFloat()
         }
         place(gear, x0, y0)
-        val floor = frames.firstOrNull { it.key == "exposurePanel" && it.visibility == View.VISIBLE && it.y > y0 }?.y?.toInt()
-            ?: (root.height - insB - dp(10))
-        val rows = ((floor - gap - y0 - h) / (h + gap)).coerceAtLeast(1)
-        kids.forEachIndexed { i, f -> place(f, x0 + (i / rows) * (w + gap), y0 + (i % rows + 1) * (h + gap)) }
+        val rows = ((y0 - top) / (h + gap)).coerceAtLeast(1)
+        kids.forEachIndexed { i, f -> place(f, x0 + (i / rows) * (w + gap), y0 - (i % rows + 1) * (h + gap)) }
         val bg = drawerBg ?: View(this).also {
             it.background = android.graphics.drawable.GradientDrawable().apply { setColor(0xE6121214.toInt()); cornerRadius = dp(22).toFloat() }
             it.isClickable = true // touches between the buttons do not reach the preview
@@ -2400,8 +2415,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val bh = (minOf(rows, kids.size) + 1) * (h + gap) + gap
         val lp = bg.layoutParams
         if (lp.width != bw || lp.height != bh) { lp.width = bw; lp.height = bh; bg.layoutParams = lp }
-        bg.x = (x0 - gap).toFloat(); bg.y = (y0 - gap).toFloat()
-        bg.pivotX = 0f; bg.pivotY = 0f
+        bg.x = (x0 - gap).toFloat(); bg.y = (y0 - minOf(rows, kids.size) * (h + gap) - gap).toFloat()
+        bg.pivotX = 0f; bg.pivotY = bh.toFloat()
     }
     /** Something in the drawer is switched on: the closed settings button shows a small amber dot. */
     private fun toolsActive(): Boolean = cfg.fastMovingObjects || cfg.filterId > 0 || (if (cfg.mode == 0) cfg.portraitVideo else cfg.portraitPhotoModeEnabled)
@@ -2448,7 +2463,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // The three primary exposure values have fixed, equal widths in both orientations.
         listOf(rIso, rShutter).forEach {
             val params = it.box.layoutParams as? LinearLayout.LayoutParams ?: return@forEach
-            params.width = dp(60)
+            params.width = dp(52)
             params.height = WRAP
             it.box.layoutParams = params
             it.value.textSize = 12f
@@ -2456,12 +2471,25 @@ class MainActivity : Activity(), CameraController.Callbacks {
             (it.box.getChildAt(0) as? TextView)?.let { label -> label.maxLines = 1; label.textSize = 8f }
             it.box.setPadding(dp(2), dp(2), dp(2), dp(2))
         }
+        (rWb.box.layoutParams as? LinearLayout.LayoutParams)?.let {
+            // small AWB lock: wide enough for "AWB" / "LOCK" at these sizes, so nothing is clipped and it never touches its neighbours
+            it.width = dp(46); it.height = WRAP
+            it.setMargins(dp(4), dp(2), dp(3), dp(2))
+            rWb.box.layoutParams = it
+            rWb.value.textSize = 9.5f; rWb.value.maxLines = 1; rWb.value.setSingleLine(true); rWb.value.ellipsize = null
+            rWb.value.includeFontPadding = false
+            (rWb.box.getChildAt(0) as? TextView)?.let { l ->
+                l.maxLines = 1; l.setSingleLine(true); l.ellipsize = null; l.textSize = 8f; l.text = "AWB"; l.includeFontPadding = false
+            }
+            rWb.box.setMinimumHeight(dp(40))
+            rWb.box.setPadding(dp(2), dp(3), dp(2), dp(3))
+        }
         readBoxes.forEach {
             val params = it.layoutParams as LinearLayout.LayoutParams
             params.width = dp(if (p) 58 else 80)
             it.layoutParams = params
         }
-        listOf(rEv, rAe, rWb).forEach {
+        listOf(rEv, rAe).forEach {
             it.value.textSize = if (p) 12f else 14f
             it.box.setPadding(dp(if (p) 2 else 10), dp(3), dp(if (p) 2 else 10), dp(3))
         }
@@ -2601,7 +2629,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
         val sliderW = dp(56)
         val gearTop = (if (p) statusBlockPx else chromeBottomPx) + g
-        placed.add(intArrayOf(left, gearTop, left + dp(70), gearTop + planSize("toolMore")[1]))
 
         if (p) {
             val th = planSize("thumb")
@@ -3636,7 +3663,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         "Video highlight reduction: ${HLC_NAMES[HLC_VALUES.indexOf(ToneFx.hlc).coerceAtLeast(0)]}" to {
             choose("Video highlight reduction", HLC_NAMES) {
                 ToneFx.hlc = HLC_VALUES[it]
-                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putFloat("hlc", ToneFx.hlc).apply()
+                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putFloat("hlc2", ToneFx.hlc).apply()
                 streamChanged()
             }
         },
@@ -4068,7 +4095,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     )
 
-    private fun toolsItems(): List<Pair<String, () -> Unit>> = forMode(toolsItemsAll())
+    private fun toolsItems(): List<Pair<String, () -> Unit>> = forMode(toolsItemsAll()).filter { cfg.mode == 1 || !it.first.startsWith("Shadow lift") }
 
     private fun toolsItemsAll() = toolsItemsRaw().filterNot { it.first.startsWith("Super steady") || (cfg.mode == 1 && it.first.startsWith("Gentle exposure")) } +
         shotGuides.menu { title, labels, pick -> choose(title, labels, pick) } +
@@ -4111,11 +4138,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 store.save("last", cfg)
             }
         },
-        "Shadow lift (Zero-DCE): ${getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("zerodce", 25).let { if (it == 0) "Off" else "$it%" }}" to {
-            val levels = listOf(0, 20, 25, 30, 35)
+        "Shadow lift (Zero-DCE): ${getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("zerodce2", 0).let { v -> if (cfg.photoFormat == 2) v else 0 }.let { if (it == 0) "Off" else "$it%" }}" to {
+            val levels = listOf(0, 15, 20, 25, 30, 35)
             if (!ZeroDce.available()) toast("Add models/zerodce_512_fp16.tflite to use shadow lift")
             else choose("Shadow lift after HDR", levels.map { if (it == 0) "Off" else "$it%" }) {
-                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce", levels[it]).apply()
+                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce2", levels[it]).apply()
             }
         },
         "HDR frames: ${cfg.hdrFrames}" to {
@@ -6080,7 +6107,26 @@ class MainActivity : Activity(), CameraController.Callbacks {
         cam.refreshTransform()
     }
 
+    /** Closes the settings drawer (tap elsewhere, recording starts). */
+    private fun closeToolsDrawer() {
+        if (!toolsOpen) return
+        if (drawerBusy) { root.postDelayed({ closeToolsDrawer() }, 120L); return }
+        toggleToolsDrawer()
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN && toolsOpen && !drawerBusy && ::root.isInitialized) {
+            val loc = IntArray(2); root.getLocationOnScreen(loc)
+            val x = ev.rawX - loc[0]; val y = ev.rawY - loc[1]
+            fun inside(v: View?) = v != null && v.visibility == View.VISIBLE && x >= v.x && x <= v.x + v.width && y >= v.y && y <= v.y + v.height
+            val onDrawer = inside(drawerBg) || frames.any { it.key in toolOrder && inside(it) }
+            if (!onDrawer) closeToolsDrawer()
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun onRecording(on: Boolean) {
+        if (on) closeToolsDrawer()
         if (on) recStart = SystemClock.elapsedRealtime()
         setRecLook(on)
         if (!on) loadLatestClip()

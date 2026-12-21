@@ -33,7 +33,7 @@ object ToneFx {
 
     const val GLSL = "uniform float uRoll;uniform float uSkin;uniform float uPurk;" +
         "uniform float uHlc;vec3 hlc(vec3 c){if(uHlc<=0.0)return c;float L=dot(c,vec3(0.2126,0.7152,0.0722));" +
-        "if(L<=0.6)return c;float x=(L-0.6)/0.4;return c*((0.6+0.4*x/(1.0+uHlc*x))/L);}" +
+        "if(L<=0.7)return c;float x=(L-0.7)/0.3;return c*((0.7+0.3*x/(1.0+uHlc*x))/L);}" +
         "vec3 rollOff(vec3 c){float L=dot(c,vec3(0.2126,0.7152,0.0722));float n=L;" +
         "float k=uRoll<1.5?0.65:0.55;if(L>k){float x=(L-k)/(1.0-k);float y=uRoll<1.5?x/(1.0+0.5*x):1.0-exp(-x);n=k+(1.0-k)*y;}" +
         "if(uRoll>1.5&&L<0.1){n=L*(0.88+0.12*smoothstep(0.0,0.1,L));}" +

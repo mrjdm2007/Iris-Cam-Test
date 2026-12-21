@@ -120,6 +120,10 @@ object MertensHdr {
         val ww = max(64, (fw * scale).roundToInt())
         val wh = max(64, (fh * scale).roundToInt())
 
+        // face detection only needs the reference JPEG: start it now so it overlaps the frame decode instead of following it
+        val rotN = ((rotDeg % 360) + 360) % 360
+        val facesTask = java.util.concurrent.FutureTask { HdrMasks.faces(jpegs[ref], rotN) }
+        Thread(facesTask).apply { priority = Thread.NORM_PRIORITY - 1; isDaemon = true; start() }
         // frames are decoded to working size in parallel
         val workArr = arrayOfNulls<IntArray>(jpegs.size)
         Perf.parallelFor(jpegs.size) { i -> workArr[i] = decodeWork(jpegs[i], fw, fh, ww, wh) }
@@ -129,8 +133,8 @@ object MertensHdr {
 
         val t0 = android.os.SystemClock.elapsedRealtime()
         // face / person mask (ML Kit faces + the portrait cut-out when there is one) and a sky mask, both at working size
-        val rotN = ((rotDeg % 360) + 360) % 360
-        val faceUp = HdrMasks.combine(HdrMasks.faces(jpegs[ref], rotN), person, 0.7f)
+        val facesRes = try { facesTask.get() } catch (_: Throwable) { null }
+        val faceUp = HdrMasks.combine(facesRes, person, 0.7f)
         val faceMask = faceUp?.let { HdrMasks.toSensor(it, rotN, ww, wh) }
         val skyMask = HdrMasks.sky(work[ref], ww, wh, rotN, faceMask)
         val params = MertensParams(hdrFactor = hdrFactor, ghostMargin = 8, denoise = denoise, chromaDenoise = chromaDenoise, chromaKeep = (0.30f + 0.04f * (jpegs.size - 3)).coerceIn(0.3f, 0.5f), weightBlur = 3, faceMask = faceMask, skyMask = skyMask)
