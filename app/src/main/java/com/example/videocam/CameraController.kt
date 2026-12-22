@@ -2438,22 +2438,7 @@ class CameraController(
                 }
             )
         )
-        // Denoise: Off = camera NR off; Heavy (with its model present) = minimal camera NR, the network cleans the picture afterwards
-        val nrLevel = if (cfg.denoiseMode == 0 || (cfg.denoiseMode == 2 && DenoiseNet.available()) || (cfg.sensorOutput && cfg.sensorDisableNr)) 0
-            else if (cfg.scene in 1..2) 2 else cfg.photoNr
-        if (nrLevel == 0) {
-            pick(
-                b, CaptureRequest.NOISE_REDUCTION_MODE,
-                CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
-                listOf(CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL, CameraMetadata.NOISE_REDUCTION_MODE_OFF)
-            )
-        } else if (nrLevel >= 2) {
-            pick(
-                b, CaptureRequest.NOISE_REDUCTION_MODE,
-                CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
-                listOf(CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY, CameraMetadata.NOISE_REDUCTION_MODE_FAST)
-            )
-        }
+        applyPhotoNr(b)
         applyEdgeMode(b, if (cfg.sensorOutput) 0 else cfg.photoEdgeLevel)
         applySensorOutputRequest(b)
         if (!capture && cfg.flat && !cfg.sensorOutput) {
@@ -2734,12 +2719,8 @@ class CameraController(
         b.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
         b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF)
         if (awbLockAvail) b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
-        // the fusion does its own (edge-preserving) denoising: the camera's heavy NR would only smear fine detail before it
-        pick(
-            b, CaptureRequest.NOISE_REDUCTION_MODE,
-            CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
-            listOf(CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL, CameraMetadata.NOISE_REDUCTION_MODE_FAST)
-        )
+        // every bracket frame goes through the phone ISP's own noise reduction, set by Image > Noise reduction
+        applyPhotoNr(b)
     }
 
     /** Smart ISO is available only when this active camera can enforce ISO <= 500 manually. */
@@ -3022,19 +3003,20 @@ class CameraController(
     /** Apply the optional flat profile and/or selected filter; Natural otherwise stays untouched. */
     private val segExec = Executors.newSingleThreadExecutor()
 
+    /** Stock ISP noise reduction for stills and HDR frames, from Image > Noise reduction: Off / Standard / Heavy. */
+    private fun applyPhotoNr(b: CaptureRequest.Builder) {
+        val level = if (cfg.sensorOutput && cfg.sensorDisableNr) 0 else if (cfg.scene in 1..2) 2 else cfg.photoNr.coerceIn(0, 2)
+        val modes = when (level) {
+            0 -> listOf(CameraMetadata.NOISE_REDUCTION_MODE_OFF, CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL)
+            1 -> listOf(CameraMetadata.NOISE_REDUCTION_MODE_FAST, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+            else -> listOf(CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY, CameraMetadata.NOISE_REDUCTION_MODE_FAST)
+        }
+        pick(b, CaptureRequest.NOISE_REDUCTION_MODE, CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES, modes)
+    }
+
     private fun finishLook(bmp0: Bitmap, sh: Shot): Bitmap {
         var bmp = bmp0
         prog(sh, 66)
-        if (heavyPhotoDenoise(sh)) { // normal photo, Heavy: DnCNN on luminance (256 px tiles) + chroma filter, before any look is applied
-            val d = DenoiseNet.denoise(bmp, effectiveIso(sh), 0f) { pct -> prog(sh, 66 + pct * 22 / 100) }
-            if (d != null) { bmp0.recycle(); bmp = d }
-            else handler.post { ui.onMessage("Heavy denoise could not run (${DenoiseNet.lastError ?: "no result"}); saved without it") }
-        } else if (heavyGpuDenoise(sh)) {
-            // Heavy: colour noise filter (scaled by ISO) here, plus the luminance edge-preserving pass in the detail step below
-            val strength = ((effectiveIso(sh) - 250) / 2500f).coerceIn(0.3f, 0.85f)
-            val d = runCatching { PhotoGpuProcessor.chromaDenoise(bmp, strength) }.getOrNull()
-            if (d != null) { bmp.recycle(); bmp = d }
-        }
         // The person cut-out only depends on the picture's shape, not its colours, so it is made on another thread
         // WHILE the look / detail / contrast passes run below (a standby cut-out from the preview skips the model entirely).
         val needsCutout = sh.backgroundColorShift || sh.bokehEnhancement || (autoPortraitSubject(sh) && !modnetPhoto())
@@ -3072,10 +3054,10 @@ class CameraController(
         // Subtle GPU denoise and detail recovery for photos already using an effect pipeline.
         if ((sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 ||
             sh.flat || sh.bw || sh.photoLook != 0 || sh.backgroundColorShift ||
-            sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh) || sh.eye != null || heavyPhotoDenoise(sh) || heavyGpuDenoise(sh)) {
+            sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh) || sh.eye != null) {
             // Portraits: no denoise (it smoothed skin and made the face look soft) and a firmer detail pass instead.
             val portraitShot = sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh)
-            val detailed = PhotoGpuProcessor.enhanceDetails(out, if (portraitShot || effectiveIso(sh) < 400) 0f else if (heavyGpuDenoise(sh)) 0.2f else 0.08f, if (portraitShot) 0.24f else 0.12f)
+            val detailed = PhotoGpuProcessor.enhanceDetails(out, 0f, if (portraitShot) 0.24f else 0.12f)
             if (detailed != null) {
                 out.recycle()
                 out = detailed
@@ -3258,36 +3240,10 @@ class CameraController(
      * Mertens exposure fusion of the 3-frame bracket (order -1, 0, +1 EV; the 0 EV frame is the reference).
      * Returns the fused upright picture and its gain map, or null (after telling the user) if anything goes wrong.
      */
-    /**
-     * Noise reduction for HDR is applied once, to the fused result (edge-preserving, in the GPU finish), never to the single
-     * frames (those are captured with the camera's minimal NR). Strength follows the Noise reduction settings.
-     */
-    private fun hdrDenoise(sh: Shot): Float = when {
-        sh.denoiseMode == 0 -> 0f
-        sh.denoiseMode == 2 -> 1.0f // Heavy: the edge-preserving denoise runs too; DnCNN and the colour filter follow on the fused picture
-        cfg.nrOff || (cfg.sensorOutput && cfg.sensorDisableNr) -> 0.2f
-        else -> when (cfg.photoNr.coerceIn(0, 2)) { 0 -> 0.5f; 1 -> 1.0f; else -> 1.8f }
-    }
-
-    /** Heavy HDR denoise: chroma-only bilateral, scaled by ISO: nothing below ISO 400, 0.3 around ISO 500, up to 0.5 at high ISO. */
-    private fun hdrChromaDenoise(sh: Shot): Float {
-        if (sh.denoiseMode != 2) return 0f
-        val iso = sh.iso
-        return when {
-            iso < 400 -> 0f
-            iso < 500 -> 0.3f * (iso - 400) / 100f
-            else -> 0.3f + 0.2f * ((iso - 500) / 2700f).coerceIn(0f, 1f)
-        }
-    }
-
-    private fun heavyGpuDenoise(sh: Shot): Boolean = sh.denoiseMode == 2 && !sh.hdr && effectiveIso(sh) >= DenoiseNet.MIN_ISO && !DenoiseNet.available()
-
-    private fun heavyPhotoDenoise(sh: Shot): Boolean = sh.denoiseMode == 2 && !sh.hdr && effectiveIso(sh) >= DenoiseNet.MIN_ISO && DenoiseNet.available()
-
     private fun fuseShot(sh: Shot): MertensHdr.Result? {
         prog(sh, 12)
         val fused = try {
-            MertensHdr.fuse(sh.jpegs, sh.hdrRef, sh.rotDeg, sh.hdrExposure, sh.hdrFactor, hdrDenoise(sh), hdrChromaDenoise(sh),
+            MertensHdr.fuse(sh.jpegs, sh.hdrRef, sh.rotDeg, sh.hdrExposure, sh.hdrFactor, 0f, 0f,
                 (sh.cutout ?: CutoutCache.fresh(4_000L))?.let { HdrMasks.Upright(it.mask, it.w, it.h) })
         } catch (t: Throwable) {
             Log.w("IrisCam", "Mertens fusion failed", t)
@@ -3295,26 +3251,26 @@ class CameraController(
             null
         } ?: return null
         prog(sh, 60)
-        val lift = AiModels.ctx.getSharedPreferences("iris_ui", 0).getInt("zerodce2", 0)
+        val lift = AiModels.ctx.getSharedPreferences("iris_ui", 0).getInt("zerodce3", ZeroDce.DEFAULT_PCT)
         if (lift > 0 && ZeroDce.available() && !ZeroDce.apply(fused.bitmap, lift / 100f))
             handler.post { ui.onMessage("Shadow lift could not run; saved plain HDR") }
         var clean = fused.bitmap
         fun step(next: android.graphics.Bitmap?) { if (next != null) { if (clean !== fused.bitmap) clean.recycle(); clean = next } }
-        step(runCatching { PhotoGpuProcessor.chromaDenoise(clean, 0.6f) }.getOrNull())
-        step(runCatching { PhotoGpuProcessor.enhanceDetails(clean, if (effectiveIso(sh) >= 800) 0.28f else 0.18f, 0.08f) }.getOrNull())
+        // Lifting shadows also lifts their noise, so after the ISP's own NR a light edge-preserving clean-up follows.
+        // It scales with the lift, the ISO and Image > Noise reduction (Off = none), and only runs when shadow lift ran.
+        val nr = cfg.photoNr.coerceIn(0, 2)
+        var denoise = 0f
+        if (lift > 0 && nr > 0) {
+            val k = (lift / ZeroDce.DEFAULT_PCT.toFloat()) * (if (nr == 2) 1.6f else 1f)
+            step(runCatching { PhotoGpuProcessor.chromaDenoise(clean, (0.4f * k).coerceAtMost(0.9f)) }.getOrNull())
+            denoise = (if (effectiveIso(sh) >= 800) 0.20f else 0.12f) * k
+        }
+        step(runCatching { PhotoGpuProcessor.enhanceDetails(clean, denoise.coerceAtMost(0.4f), 0.08f) }.getOrNull())
         if (clean !== fused.bitmap) {
             fused.bitmap.recycle()
             return MertensHdr.Result(clean, fused.gainMap, fused.ghostFraction, fused.shifts)
         }
-        if (sh.denoiseMode != 2 || !DenoiseNet.available()) return fused
-        // Heavy: DnCNN on the luminance of the FUSED picture (the frames themselves stay untouched), always at least 55%
-        val d = DenoiseNet.denoise(fused.bitmap, maxOf(effectiveIso(sh), DenoiseNet.MIN_ISO), 0.55f) { pct -> prog(sh, 60 + pct * 28 / 100) }
-        if (d == null) {
-            handler.post { ui.onMessage("Heavy denoise could not run (${DenoiseNet.lastError ?: "no result"}); saved without it") }
-            return fused
-        }
-        fused.bitmap.recycle()
-        return MertensHdr.Result(d, fused.gainMap, fused.ghostFraction, fused.shifts)
+        return fused
     }
 
     /** Fuses, encodes and saves the bracket. Returns the saved Uri, or null if fusion was not possible. */

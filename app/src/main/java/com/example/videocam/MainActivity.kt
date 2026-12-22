@@ -357,7 +357,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installCrashLog()
-        ToneFx.roll = { if (cfg.mode == 1) cfg.highlightRollOff else 0 } // photo only
+        ToneFx.roll = { cfg.highlightRollOff }
         ToneFx.skin = { cfg.skinLock }
         ToneFx.purk = { cfg.purkinje }
         ToneFx.hlc = 0f // video highlight reduction removed
@@ -1444,7 +1444,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (cfg.photoFormat == 2) {
             val back = prefs.getInt("format_backup", 0)
             cfg.photoFormat = if (back == 2) 0 else back
-            prefs.edit().putInt("zerodce2", 0).apply() // shadow lift is off unless HDR is on
+            prefs.edit().putInt("zerodce3", 0).apply() // shadow lift is off unless HDR is on
             toast("HDR off")
         } else {
             if (!cam.manualSensor) {
@@ -1454,7 +1454,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             prefs.edit().putInt("format_backup", cfg.photoFormat).apply()
             cfg.photoFormat = 2
             cfg.scene = 0
-            prefs.edit().putInt("zerodce2", 25).apply() // shadow lift comes on by itself at 25% with HDR
+            prefs.edit().putInt("zerodce3", ZeroDce.DEFAULT_PCT).apply() // shadow lift comes on by itself with HDR
             ZeroDce.warmUp()
             toast("HDR on · ${cfg.hdrFrames} frames")
         }
@@ -3699,7 +3699,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     )
 
-    private val photoOnly = listOf("Fast moving objects", "Double exposure", "Portrait photo model", "Eye radial blur (photo)", "HDR frames", "Denoise")
+    private val photoOnly = listOf("Fast moving objects", "Double exposure", "Portrait photo model", "Eye radial blur (photo)", "HDR frames")
     private val videoOnly = listOf(
         "Video saturation", "Portrait video", "Stabilization", "Super steady", "Sensor output settings", "Match Cut Guide",
         "Dolly zoom", "Gentle exposure", "Focus pull time", "Auto LUT strength", "Preview quality", "2x method", "Autofocus:"
@@ -3997,8 +3997,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             cfgDirty = true
             applyLive()
         },
-        "Noise reduction: ${arrayOf("Minimal", "Standard", "High")[cfg.photoNr.coerceIn(0, 2)]}" to {
-            choose("Noise reduction", listOf("Minimal (sharpest, more noise)", "Standard (phone default)", "High (smoother, a bit softer)")) {
+        "Noise reduction: ${arrayOf("Off", "Standard", "Heavy")[cfg.photoNr.coerceIn(0, 2)]}" to {
+            choose("Noise reduction", listOf("Off (sharpest, most noise)", "Standard (phone default)", "Heavy (smoother, a bit softer)")) {
                 cfg.photoNr = it
                 applyLive()
             }
@@ -4095,7 +4095,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     )
 
-    private fun toolsItems(): List<Pair<String, () -> Unit>> = forMode(toolsItemsAll()).filter { cfg.mode == 1 || !(it.first.startsWith("Shadow lift") || it.first.startsWith("Highlight roll-off")) }
+    private fun toolsItems(): List<Pair<String, () -> Unit>> = forMode(toolsItemsAll()).filter { cfg.mode == 1 || !it.first.startsWith("Shadow lift") }
 
     private fun toolsItemsAll() = toolsItemsRaw().filterNot { it.first.startsWith("Super steady") || (cfg.mode == 1 && it.first.startsWith("Gentle exposure")) } +
         shotGuides.menu { title, labels, pick -> choose(title, labels, pick) } +
@@ -4125,24 +4125,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 store.save("last", cfg)
             }
         },
-        "Denoise: ${arrayOf("Off", "Basic", "Heavy")[cfg.denoiseMode.coerceIn(0, 2)]}" to {
-            choose("Denoise model", listOf(
-                "Off (no camera or fused-image noise removal)",
-                "Basic (phone ISP noise reduction; HDR: edge-preserving denoise of the fused image)",
-                "Heavy (HDR: chroma-only micro-denoise scaled by ISO · photo: DnCNN on luminance, ISO 350+)"
-            )) {
-                if (it == 2 && !DenoiseNet.available()) toast("Heavy denoise uses the built-in GPU filters")
-                cfg.denoiseMode = it
-                if (it == 2) DenoiseNet.warmUp()
-                cfgDirty = true
-                store.save("last", cfg)
-            }
-        },
-        "Shadow lift (Zero-DCE): ${getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("zerodce2", 0).let { v -> if (cfg.photoFormat == 2) v else 0 }.let { if (it == 0) "Off" else "$it%" }}" to {
-            val levels = listOf(0, 15, 20, 25, 30, 35)
+        "Shadow lift (Zero-DCE): ${getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("zerodce3", ZeroDce.DEFAULT_PCT).let { v -> if (cfg.photoFormat == 2) v else 0 }.let { if (it == 0) "Off" else "$it%" }}" to {
+            val levels = listOf(0, 15, 20, 25, 30, 35, 45)
             if (!ZeroDce.available()) toast("Add models/zerodce_512_fp16.tflite to use shadow lift")
-            else choose("Shadow lift after HDR", levels.map { if (it == 0) "Off" else "$it%" }) {
-                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce2", levels[it]).apply()
+            else choose("Shadow lift after HDR: how much of the AI-suggested brightening of dark areas is applied", levels.map {
+                when (it) { 0 -> "Off"; 15 -> "15% · very subtle"; 25 -> "25% · natural"; ZeroDce.DEFAULT_PCT -> "$it% · recommended"; 35 -> "35% · strong"; 45 -> "45% · very strong (can look flat)"; else -> "$it%" }
+            }) {
+                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce3", levels[it]).apply()
             }
         },
         "HDR frames: ${cfg.hdrFrames}" to {
@@ -4681,7 +4670,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             cfg.photoFormat = modes[it].second
             val isHdr = cfg.photoFormat == 2
             if (isHdr != wasHdr) {
-                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce2", if (isHdr) 25 else 0).apply()
+                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce3", if (isHdr) ZeroDce.DEFAULT_PCT else 0).apply()
                 if (isHdr) ZeroDce.warmUp()
             }
             if (cfg.photoFormat == 2 || cfg.photoFormat == 3) cfg.scene = 0
