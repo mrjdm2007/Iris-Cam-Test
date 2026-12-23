@@ -545,8 +545,8 @@ class PreviewRenderer(
             GLES20.glUniform1f(uRedChroma, if (clean) 1f else grade.redChroma)
             GLES20.glUniform4f(uFilm, if (clean) 0f else grade.filmGrain, (System.nanoTime() / 1_000_000L % 3_600_000L) / 1000f,
                 if (clean) 0f else grade.filmArt, maxOf(1f, 1.7f * outH / 1080f))
-            GLES20.glUniform1f(uRollLoc, if (clean) 0f else ToneFx.roll().toFloat())
-            GLES20.glUniform1f(uSkinLoc, if (clean) 0f else ToneFx.skinAmount())
+            GLES20.glUniform1f(uRollLoc, if (clean || grade.lut?.pure == true) 0f else ToneFx.roll().toFloat())
+            GLES20.glUniform1f(uSkinLoc, if (clean || grade.lut?.pure == true) 0f else ToneFx.skinAmount())
             GLES20.glUniform1f(uPurkLoc, if (clean) 0f else ToneFx.purk().toFloat())
             GLES20.glUniform1f(uSat, if (clean) 1f else grade.saturation)
             GLES20.glUniform1f(uEvGain, if (clean) 1f else Perf.evGain * Perf.gentleGain)

@@ -1,5 +1,6 @@
 package com.example.videocam
 
+import android.media.MediaFormat
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.ContentValues
@@ -114,7 +115,6 @@ class CameraController(
         val quality: Int,
         val expected: Int,
         val bw: Boolean,
-        val flat: Boolean,
         val photoLook: Int,
         val hdr: Boolean,
         val upscale: Boolean,
@@ -870,9 +870,15 @@ class CameraController(
             if (portraitOutput && recorderSize.width >= recorderSize.height) {
                 throw IllegalStateException("Portrait GL recording requires portrait encoder dimensions")
             }
+            // HLG / PQ profiles record real 10-bit HDR where the phone can; otherwise the SDR rendering of the same look
+            val hdrTransfer = if (useGlRenderer && ColourProfiles.isHdr(fId) && hdrEncodeSupported()) {
+                if (fId == ColourProfiles.PQ) MediaFormat.COLOR_TRANSFER_ST2084 else MediaFormat.COLOR_TRANSFER_HLG
+            } else 0
+            if (ColourProfiles.isHdr(fId) && hdrTransfer == 0) ui.onMessage("This phone's encoder can't take 10-bit HDR: recording an SDR version")
             val gl = GlVideoRecorder(
                 recorderSize.width, recorderSize.height, cfg.fps, cfg.bitrateMbps * 1_000_000, cfg.hevc, cfg.encMode,
-                if (!forceDefaultProfile) pickProfileLevel(cfg.hevc) else null,
+                if (hdrTransfer != 0) pickProfileLevel(true)?.let { Pair(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10, it.second) }
+                else if (!forceDefaultProfile) pickProfileLevel(cfg.hevc) else null,
                 if (audio) audioSourceId() else -1, if (audio) findMic() else null,
                 // GL output is physically upright (portrait too): keep metadata at zero so players don't rotate twice
                 if (cropIt || portraitOutput) 0 else orientationHint(),
@@ -899,7 +905,8 @@ class CameraController(
                         ui.onMessage(msg)
                         if (recording && recorder === rec) stopRecording()
                     }
-                }
+                },
+                hdrTransfer = hdrTransfer
             )
             gl.prepare()
             rec = gl
@@ -914,13 +921,13 @@ class CameraController(
                     ).takeIf { it.available }?.also { it.start(); gyroStab = it }
                 } else null
                 val matrix = if (fId > 0 || rgbActive) Look.videoFilterMatrix(
-                    fId, cfg.filterIntensity, gradeRed, gradeGreen, gradeBlue
+                    fId, CineLut.strength(fId, cfg.filterIntensity), gradeRed, gradeGreen, gradeBlue
                 ) else null
                 crop = CropRenderer(
                     gl.surface, recorderSize.width, recorderSize.height, cfg.width, cfg.height, rot,
                     fullFrame = !cropIt, filterMatrix = matrix,
                     effectId = if (fId > 0) fId else 0,
-                    effectStrength = cfg.filterIntensity / 100f,
+                    effectStrength = CineLut.strength(fId, cfg.filterIntensity) / 100f,
                     contrastStrength = videoContrast / 100f,
                     // Match workflow #497: rely on SurfaceTexture's upright transform.
                     portraitOutput = portraitOutput,
@@ -932,10 +939,11 @@ class CameraController(
                             ui.onMessage("Video rendering failed; recording stopped to avoid a corrupted clip. $reason")
                         }
                     },
-                    lut = if (fId > 0) CineLut.get(fId, lutFlat()) else null,
+                    lut = if (hdrTransfer != 0) CineLut.getHdr(fId) else if (fId > 0) CineLut.get(fId, lutFlat()) else null,
+                    hdrTransfer = hdrTransfer,
                     filmGrain = FilmFx.grain(fId),
                     filmArt = FilmFx.artifacts(fId),
-                    lutStrength = if (adaptiveLutOn()) lutStrengthNow else cfg.filterIntensity / 100f,
+                    lutStrength = if (adaptiveLutOn()) lutStrengthNow else CineLut.strength(fId, cfg.filterIntensity) / 100f,
                     // Blur radius is fixed at the 12% maximum; the live strength (0..1 of that) follows the focus
                     // slider, lens and face count (see tickPortraitRamp).
                     portraitBlur = if (pvEligible) portraitMaxPct() / 100f else 0f,
@@ -965,6 +973,17 @@ class CameraController(
     private var recFId = 0
     private var forceDefaultProfile = false
 
+    /** A hardware HEVC Main10 encoder that accepts 10-bit HDR surfaces (Android 13+). */
+    private fun hdrEncodeSupported(): Boolean = Build.VERSION.SDK_INT >= 33 && runCatching {
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+            info.isEncoder && !info.isSoftwareOnly && info.supportedTypes.any { it.equals("video/hevc", true) } &&
+                info.getCapabilitiesForType("video/hevc").let { caps ->
+                    caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_HdrEditing) &&
+                        caps.profileLevels.any { it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 }
+                }
+        }
+    }.getOrDefault(false)
+
     /** Best profile/level pair the phone's hardware encoder offers: H.264 High or H.265 Main, highest level. */
     private fun pickProfileLevel(hevc: Boolean): Pair<Int, Int>? = try {
         val mime = if (hevc) "video/hevc" else "video/avc"
@@ -986,16 +1005,6 @@ class CameraController(
         null
     }
 
-    /** Flat profile (optional). Cinema looks are applied over normal footage unless the flat profile is on. */
-    private fun useFlat(): Boolean = cfg.flat && !cfg.sensorOutput
-
-    private fun flatCurveSupported(): Boolean =
-        ::chars.isInitialized &&
-            chars.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
-                ?.contains(CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE) == true
-
-    /** True when video frames really arrive flat, so a cinema LUT must start by undoing the flat curve. */
-    // A LUT is always applied over the Flat output as it is (never "undoing" the flat curve first).
     fun lutFlat(): Boolean = false
 
     /** Edge enhancement: 0 = Off, 1 = camera default (left alone), 2 = High quality. */
@@ -1025,6 +1034,16 @@ class CameraController(
             CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES,
             listOf(CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_OFF)
         )
+        val modes = chars.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
+        if (modes?.contains(CameraMetadata.TONEMAP_MODE_PRESET_CURVE) == true) {
+            b.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_PRESET_CURVE)
+            b.set(CaptureRequest.TONEMAP_PRESET_CURVE, CameraMetadata.TONEMAP_PRESET_CURVE_SRGB)
+        }
+    }
+
+    /** A colour profile expects plain sRGB from the camera, not the phone's own tone curve. */
+    private fun applyColourCurve(b: CaptureRequest.Builder) {
+        if (cfg.sensorOutput || !ColourProfiles.isColour(cfg.filterId)) return
         val modes = chars.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
         if (modes?.contains(CameraMetadata.TONEMAP_MODE_PRESET_CURVE) == true) {
             b.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_PRESET_CURVE)
@@ -1497,15 +1516,7 @@ class CameraController(
                 else CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
         )
 
-        // Flat profile: only when switched on (the cinema LUT then undoes this curve first).
-        if (useFlat()) {
-            val modes = chars.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
-            if (modes?.contains(CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE) == true) {
-                val pts = Look.FLAT_POINTS
-                b.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE)
-                b.set(CaptureRequest.TONEMAP_CURVE, TonemapCurve(pts, pts, pts))
-            }
-        }
+        applyColourCurve(b)
 
         // ----- face detection for face-priority AF -----
         if ((cfg.faceAf || cfg.mode == 1 || cfg.portraitVideo) && faceAfSupported) {
@@ -1526,7 +1537,7 @@ class CameraController(
 
     /** True when the current look is a LUT whose strength follows the scene. */
     fun adaptiveLutOn(): Boolean {
-        if (cfg.filterId <= 0 || CineLut.get(cfg.filterId, lutFlat()) == null) return false
+        if (cfg.filterId <= 0 || ColourProfiles.isColour(cfg.filterId) || CineLut.get(cfg.filterId, lutFlat()) == null) return false
         return masterOn || (cfg.mode == 0 && cfg.autoLut)
     }
 
@@ -2252,7 +2263,7 @@ class CameraController(
         // JPEG_R must be saved byte-for-byte to preserve its gain map. If a pixel filter
         // is selected, use ordinary JPEG so the requested look is actually rendered.
         cfg.photoFormat == 3 && ultraHdrAvailable &&
-            (cfg.sensorOutput || (cfg.filterId == 0 && !cfg.flat && !cfg.backgroundColorShiftEnabled &&
+            (cfg.sensorOutput || (cfg.filterId == 0 && !cfg.backgroundColorShiftEnabled &&
                 (cfg.photoContrastByLens[cfg.cameraId] ?: cfg.photoContrast).coerceIn(0, 100) == 0 &&
                 cfg.rgbRed == 100 && cfg.rgbGreen == 100 && cfg.rgbBlue == 100)) &&
             !cfg.portraitPhotoModeEnabled && !cfg.bokehEnhancementEnabled -> ImageFormat.JPEG_R
@@ -2441,14 +2452,7 @@ class CameraController(
         applyPhotoNr(b)
         applyEdgeMode(b, if (cfg.sensorOutput) 0 else cfg.photoEdgeLevel)
         applySensorOutputRequest(b)
-        if (!capture && cfg.flat && !cfg.sensorOutput) {
-            val modes = chars.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
-            if (modes?.contains(CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE) == true) {
-                val pts = Look.FLAT_POINTS
-                b.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE)
-                b.set(CaptureRequest.TONEMAP_CURVE, TonemapCurve(pts, pts, pts))
-            }
-        }
+        applyColourCurve(b)
         if ((cfg.faceAf || cfg.mode == 1 || cfg.portraitVideo) && faceAfSupported) {
             b.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE)
         }
@@ -2852,10 +2856,10 @@ class CameraController(
             val shotBlue = shotRgb?.getOrNull(2)?.coerceIn(0, 200) ?: cfg.rgbBlue
             val sh = Shot(
                 cfg.cameraId, fmt, chars, needRotation(), cfg.photoQuality, reqs.size,
-                cfg.bw && !cfg.sensorOutput, cfg.flat && !cfg.bw && !cfg.sensorOutput,
+                cfg.bw && !cfg.sensorOutput,
                 if (cfg.sensorOutput) 0 else cfg.photoLook, bracket != null, false,
                 cfg.glow && !cfg.sensorOutput, cfg.blue && !cfg.sensorOutput,
-                if (cfg.sensorOutput) 0 else cfg.filterId, if (adaptiveLutOn() && cfg.mode == 1) (lutStrengthNow * 100f).roundToInt() else cfg.photoFilterIntensity,
+                if (cfg.sensorOutput) 0 else cfg.filterId, if (adaptiveLutOn() && cfg.mode == 1) (lutStrengthNow * 100f).roundToInt() else CineLut.strength(cfg.filterId, cfg.photoFilterIntensity),
                 if (cfg.sensorOutput) 0 else (cfg.photoContrastByLens[shotCalibrationLens] ?: cfg.photoContrast).coerceIn(0, 100),
                 if (cfg.sensorOutput) 100 else shotRed, if (cfg.sensorOutput) 100 else shotGreen, if (cfg.sensorOutput) 100 else shotBlue,
                 cfg.backgroundColorShiftEnabled && !cfg.sensorOutput, cfg.backgroundHueShift, cfg.backgroundSaturation, cfg.backgroundTemperature,
@@ -3000,7 +3004,7 @@ class CameraController(
     private fun portraitBlurSubject(sh: Shot): Boolean =
         sh.autoPortraitConfirmed && (sh.detectedFaceCount in 1..2 || (modnetPhoto() && sh.detectedFaceCount == 0))
 
-    /** Apply the optional flat profile and/or selected filter; Natural otherwise stays untouched. */
+    /** Apply the selected filter; Natural otherwise stays untouched. */
     private val segExec = Executors.newSingleThreadExecutor()
 
     /** Stock ISP noise reduction for stills and HDR frames, from Image > Noise reduction: Off / Standard / Heavy. */
@@ -3037,14 +3041,14 @@ class CameraController(
         // highlight roll-off before the look: LUT looks do it inside the LUT pass, every other look gets it here
         val rollLevel = ToneFx.roll().coerceIn(0, 2)
         val rolled = if (rollLevel > 0 && !(sh.filterId > 0 && CineLut.has(sh.filterId))) runCatching { PhotoGpuProcessor.highlightRollOff(bmp, rollLevel) }.getOrNull() else null
-        var out = Look.apply(rolled ?: bmp, sh.bw, sh.flat)
+        var out = Look.apply(rolled ?: bmp, sh.bw)
         if (rolled != null && out !== rolled) rolled.recycle()
         // Purkinje shift (below 0.15 luma): one GPU pass
         val purkLvl = ToneFx.purk().coerceIn(0, 3)
         if (purkLvl > 0) PhotoGpuProcessor.toneFinish(out, 0f, purkLvl)?.let { fr -> if (out !== bmp) out.recycle(); out = fr }
         if (out !== bmp) bmp.recycle()
         val rawMonoDone = sh.filterId == CineLut.RAW_MONO && sh.format == ImageFormat.RAW_SENSOR
-        if (((sh.filterId > 0 && sh.filterIntensity > 0) || sh.flat || sh.bw) && !rawMonoDone) {
+        if (((sh.filterId > 0 && sh.filterIntensity > 0) || sh.bw) && !rawMonoDone) {
             val filtered = Look.applyPreset(out, sh.filterId, sh.filterIntensity)
             if (filtered !== out) {
                 out.recycle()
@@ -3053,7 +3057,7 @@ class CameraController(
         }
         // Subtle GPU denoise and detail recovery for photos already using an effect pipeline.
         if ((sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 ||
-            sh.flat || sh.bw || sh.photoLook != 0 || sh.backgroundColorShift ||
+            sh.bw || sh.photoLook != 0 || sh.backgroundColorShift ||
             sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh) || sh.eye != null) {
             // Portraits: no denoise (it smoothed skin and made the face look soft) and a firmer detail pass instead.
             val portraitShot = sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh)
@@ -3143,7 +3147,7 @@ class CameraController(
     private fun needsPixelWork(sh: Shot): Boolean =
         (sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 ||
             sh.rgbRed != 100 || sh.rgbGreen != 100 || sh.rgbBlue != 100 ||
-            sh.flat || sh.bw || sh.photoLook != 0 || sh.backgroundColorShift || ToneFx.purk() > 0 || ToneFx.roll() > 0 ||
+            sh.bw || sh.photoLook != 0 || sh.backgroundColorShift || ToneFx.purk() > 0 || ToneFx.roll() > 0 ||
             sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh)
 
     private fun processShot(sh: Shot) {

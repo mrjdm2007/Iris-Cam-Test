@@ -8,9 +8,9 @@ import android.graphics.Paint
 import android.graphics.LinearGradient
 import android.graphics.Shader
 
-/** Photo looks applied to the saved picture: the flat profile (same curve as video) and high-contrast black and white. */
+/** Photo looks applied to the saved picture: high-contrast black and white. */
 object Look {
-    /** Tone curve points (input, output) used by the flat profile in video and photo. */
+    /** Tone curve points (input, output) of the old flat look (only the unused flat LUT variants read these). */
     val FLAT_POINTS = floatArrayOf(0f, 0.10f, 0.25f, 0.32f, 0.5f, 0.54f, 0.75f, 0.74f, 1f, 0.92f)
 
     private const val BW_CONTRAST = 1.45f
@@ -32,32 +32,9 @@ object Look {
         return ColorMatrixColorFilter(cm)
     }
 
-    private fun flatLut(): IntArray {
-        val lut = IntArray(256)
-        val p = FLAT_POINTS
-        for (i in 0..255) {
-            val x = i / 255f
-            var y = p[p.size - 1]
-            var k = 0
-            while (k + 2 < p.size) {
-                val x0 = p[k]
-                val y0 = p[k + 1]
-                val x1 = p[k + 2]
-                val y1 = p[k + 3]
-                if (x <= x1) {
-                    val f = if (x1 > x0) (x - x0) / (x1 - x0) else 0f
-                    y = y0 + (y1 - y0) * f
-                    break
-                }
-                k += 2
-            }
-            lut[i] = (y * 255f + 0.5f).toInt().coerceIn(0, 255)
-        }
-        return lut
-    }
 
     /** Returns [src] untouched when no look is wanted, otherwise a new bitmap with the look applied. */
-    fun apply(src: Bitmap, bw: Boolean, flat: Boolean, photoLook: Int = 0, blue: Boolean = false): Bitmap {
+    fun apply(src: Bitmap, bw: Boolean, photoLook: Int = 0, blue: Boolean = false): Bitmap {
         if (bw) {
             val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
             val p = Paint(Paint.FILTER_BITMAP_FLAG)
@@ -110,26 +87,7 @@ object Look {
             low.recycle()
             return out
         }
-        if (!flat) return src
-        val w = src.width
-        val h = src.height
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val lut = flatLut()
-        val band = 64
-        val row = IntArray(w * band)
-        var y = 0
-        while (y < h) {
-            val n = minOf(band, h - y)
-            src.getPixels(row, 0, w, 0, y, w, n)
-            for (i in 0 until w * n) {
-                val px = row[i]
-                row[i] = (px and 0xFF000000.toInt()) or (lut[(px shr 16) and 0xFF] shl 16) or
-                    (lut[(px shr 8) and 0xFF] shl 8) or lut[px and 0xFF]
-            }
-            out.setPixels(row, 0, w, 0, y, w, n)
-            y += n
-        }
-        return out
+        return src
     }
 
 
@@ -177,7 +135,9 @@ object Look {
         "Panasonic Lumix Cinelike D (inspired)", "Nikon Natural Colour (inspired)", "RED Komodo Cinema (inspired)", "Alexa 35 (inspired)", "Custom LUT",
         "Cinema Natural", "Cinema Rich", "Cinema Soft",
         "Vintage Film · Faded Rose", "Vintage Film · Teal Cross-Process", "Vintage Film · Sea Mist", "Vintage Film · Lavender Haze",
-        "Infrared · False Colour", "Infrared · Black and White", "RAW Monochrome (photo, from the raw sensor data)"
+        "Infrared · False Colour", "Infrared · Black and White", "RAW Monochrome (photo, from the raw sensor data)",
+        "ARRI LogC3", "ARRI LogC4", "AgX",
+        "ARRI Rec.709", "ARRI Classic 709", "ARRI HDR · HLG", "ARRI HDR · PQ"
     )
 
     private fun filterMatrix(id: Int): ColorMatrix {

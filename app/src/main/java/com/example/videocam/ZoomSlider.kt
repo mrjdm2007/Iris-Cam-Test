@@ -207,14 +207,14 @@ class ZoomSlider(ctx: Context) : View(ctx) {
         if (wheel) { drawWheel(c); return }
         val w = width.toFloat()
         val h = height.toFloat()
-        val cy = h * 0.58f
+        val cy = h * 0.66f
         c.drawRoundRect(0f, 0f, w, h, 14 * d, 14 * d, bg)
         c.drawLine(pad, cy, w - pad, cy, track)
         for (z in ticks) {
             if (z < minZ - 0.01f || z > maxZ + 0.01f) continue
             val x = xFor(frac(z))
             c.drawLine(x, cy - 5 * d, x, cy + 5 * d, tick)
-            c.drawText(fmt(z), x, cy - 8 * d, text)
+            c.drawText(fmt(z), x, cy - 15 * d, text) // above the thumb, never under it
         }
         markA?.let {
             val x = xFor(frac(it))

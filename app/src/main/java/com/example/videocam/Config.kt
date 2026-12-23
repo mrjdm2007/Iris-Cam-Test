@@ -54,7 +54,6 @@ data class Config(
     var hevc: Boolean = false,       // false = H.264, true = H.265
     var nrOff: Boolean = true,
     var stab: Int = 2,               // 0 = off, 2 = OIS + EIS where supported
-    var flat: Boolean = false,
     var manualExposure: Boolean = false, // video exposure only
     var photoExposureMode: Int = 0, // 0 = Auto (default), 1 = Smart, 2 = Manual
     var shutterDenom: Int = 50,      // shutter = 1/shutterDenom seconds
@@ -163,7 +162,6 @@ data class Config(
         encMode = o.encMode
         nrOff = o.nrOff
         stab = o.stab
-        flat = o.flat
         manualExposure = o.manualExposure
         photoExposureMode = o.photoExposureMode
         shutterDenom = o.shutterDenom
@@ -273,7 +271,6 @@ data class Config(
         .put("encMode", encMode)
         .put("nrOff", nrOff)
         .put("stab", stab)
-        .put("flat", flat)
         .put("manualExposure", manualExposure)
         .put("photoExposureMode", photoExposureMode.coerceIn(0, 2))
         .put("shutterDenom", shutterDenom)
@@ -443,7 +440,6 @@ data class Config(
                 encMode = o.optInt("encMode", d.encMode).coerceIn(0, 2),
                 nrOff = o.optBoolean("nrOff", d.nrOff),
                 stab = o.optInt("stab", d.stab),
-                flat = o.optBoolean("flat", d.flat),
                 manualExposure = o.optBoolean("manualExposure", d.manualExposure),
                 photoExposureMode = o.optInt("photoExposureMode", if (o.optInt("mode", d.mode) == 1 && o.optBoolean("manualExposure", false)) 2 else 0).coerceIn(0, 2).let { if (oldVersion < 17 && it == 1) 0 else it },
                 shutterDenom = o.optInt("shutterDenom", d.shutterDenom),

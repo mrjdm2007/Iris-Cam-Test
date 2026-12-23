@@ -42,7 +42,8 @@ object CineLut {
     private const val CUSTOM_FILE = "custom_look.cube"
 
     /** [floats] is n*n*n RGB triples, red fastest (the .cube ordering). */
-    class Data(val n: Int, val floats: FloatArray) {
+    /** [pure] = a colour profile: applied at full strength with no roll-off or skin lock mixed in. */
+    class Data(val n: Int, val floats: FloatArray, val pure: Boolean = false) {
         /** RGBA8 strip for GL: width n*n, height n, texel (b*n + r, g). */
         val strip: ByteArray = buildStrip(n, floats)
 
@@ -287,6 +288,7 @@ object CineLut {
             }
             return custom
         }
+        if (ColourProfiles.isColour(id)) return colour(id, true)
         val fp = film[id]
         if (fp != null) return cache.getOrPut(if (flat) id + 100 else id) { generateFilm(fp, flat) }
         if (id == IR_COLOUR || id == IR_MONO) return cache.getOrPut(if (flat) id + 100 else id) { generateIr(id == IR_COLOUR, flat) }
@@ -387,6 +389,26 @@ object CineLut {
         out[2] = oB
     }
 
+    var assets: android.content.res.AssetManager? = null
+
+    private fun colour(id: Int, screen: Boolean): Data? {
+        val hdr = ColourProfiles.isHdr(id)
+        val key = if (hdr && !screen) id + 200 else id
+        cache[key]?.let { return it }
+        val path = ColourProfiles.assetFor(id)
+        val cube = path?.let { p ->
+            runCatching { assets?.open(p)?.use { parseCube(it.readBytes().toString(Charsets.UTF_8)) } }.getOrNull() ?: return null
+        }
+        return Data(N, ColourProfiles.build(id, N, cube?.floats, cube?.n ?: 0, hdr && screen), true).also { cache[key] = it }
+    }
+
+    /** The LUT as written into an HDR file. [get] gives the SDR rendering of the same profile for screen and photos. */
+    @Synchronized
+    fun getHdr(id: Int): Data? = colour(id, false)
+
+    /** Colour profiles ignore the look strength slider. */
+    fun strength(id: Int, percent: Int) = if (ColourProfiles.isColour(id)) 100 else percent
+
     /** Apply a LUT to a saved still. [strength] is 0..100. */
     fun applyBitmap(src: Bitmap, d: Data, strength: Int): Bitmap {
         val amount = strength.coerceIn(0, 100) / 100f
@@ -394,8 +416,8 @@ object CineLut {
         val w = src.width
         val h = src.height
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val roll = ToneFx.roll().coerceIn(0, 2)
-        val skinA = ToneFx.skinAmount()
+        val roll = if (d.pure) 0 else ToneFx.roll().coerceIn(0, 2)
+        val skinA = if (d.pure) 0f else ToneFx.skinAmount()
         // 32-row bands spread over the cores the Performance setting allows
         val band = 32
         Perf.parallelFor((h + band - 1) / band) { bi ->

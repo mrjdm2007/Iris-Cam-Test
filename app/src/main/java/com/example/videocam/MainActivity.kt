@@ -365,6 +365,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         super.onCreate(savedInstanceState)
         AiModels.ctx = applicationContext
         CineLut.customDir = filesDir
+        CineLut.assets = applicationContext.assets
         pendingQ14Exit = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("q14_active", false)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         store = Store(this)
@@ -379,8 +380,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         cfg.portrait = true
         cfg.ratio = 0
         cfg.faceAf = false // starts 3 s after opening, to keep launch light
-        if (cfg.filterId != 0) getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("look_backup", cfg.filterId).apply()
-        cfg.filterId = 0
+        // colour profiles are remembered like the old flat profile was; looks still start off
+        if (cfg.filterId != 0 && !ColourProfiles.isColour(cfg.filterId)) getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("look_backup", cfg.filterId).apply()
+        if (!ColourProfiles.isColour(cfg.filterId)) cfg.filterId = 0
         cfg.portraitVideo = false
         cfg.portraitPhotoModeEnabled = false
         cfg.superSteady = false
@@ -396,7 +398,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         if (getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("master_active", false)) restoreMasterCfg() // zoom is not kept across launches
         // Retire looks that are no longer part of the deliberately limited Inspired/Cinematic menus.
-        if (cfg.filterId !in setOf(0, 2, 3, 4, 5, 6, 7, 8, 9, 27, 28, 29, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42)) {
+        if (cfg.filterId !in setOf(0, 2, 3, 4, 5, 6, 7, 8, 9, 27, 28, 29, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49)) {
             cfg.filterId = 0
             cfgDirty = true
             store.save("last", cfg)
@@ -1402,7 +1404,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
         cfg.blue = false
         cfg.glow = false
         cfg.photoLook = 0
-        cfg.flat = false
         cfgDirty = true
         store.save("last", cfg) // the last look is remembered
         // The recording EGL pipeline is created when Camera2 is configured.
@@ -1411,6 +1412,33 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (cfg.mode == 0) streamChanged() else applyLive()
         if (announce) toast(if (id == 0) "Looks off" else "${Look.FILTER_NAMES[id]} selected")
         refreshUi()
+    }
+
+    private fun coloursText() = if (ColourProfiles.isColour(cfg.filterId)) Look.FILTER_NAMES[cfg.filterId] else "Off"
+
+    /** Colours: Off, the log profiles, AgX and ARRI's display LUTs. A profile takes the place of any look. */
+    private fun pickColour() {
+        if (!idle() || lookLocked()) return
+        val all = listOf(
+            0 to "Off",
+            ColourProfiles.LOGC3 to "ARRI LogC3 (EI 800) · flat",
+            ColourProfiles.LOGC4 to "ARRI LogC4 · flat",
+            ColourProfiles.AGX to "AgX",
+            ColourProfiles.REC709 to "ARRI Rec.709 (LogC3)",
+            ColourProfiles.CLASSIC709 to "ARRI Classic 709 (LogC3)",
+            ColourProfiles.HLG to "ARRI HDR · HLG (LogC4, video)",
+            ColourProfiles.PQ to "ARRI HDR · PQ HDR10 (LogC3, video)"
+        ).filter { cfg.mode == 0 || !ColourProfiles.isHdr(it.first) }
+        val ids = all.map { it.first }
+        val labels = all.map { it.second }
+        val current = if (ColourProfiles.isColour(cfg.filterId)) cfg.filterId else 0
+        choose("Colours", ids.indices.map { (if (ids[it] == current) "✓ " else "") + labels[it] }) { i ->
+            // "Off" only removes a colour profile; it leaves an ordinary look alone
+            if (ids[i] != 0 || current != 0) {
+                selectLook(ids[i], true)
+                applyLive()
+            }
+        }
     }
 
     /** Universal looks switch: off remembers the current look, on brings it back. */
@@ -1518,7 +1546,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
         cfg.blue = false
         cfg.glow = false
         cfg.photoLook = 0
-        cfg.flat = false
         cfgDirty = true
         store.save("last", cfg) // the last look is remembered
         if (cfg.mode == 0) streamChanged() else applyLive()
@@ -1536,7 +1563,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             tab.minWidth = 0; tab.minimumWidth = 0
             tab.setPadding(dp(6), dp(7), dp(6), dp(7))
             modeTabs.add(tab)
-            addView(tab, LinearLayout.LayoutParams(WRAP, WRAP))
+            addView(tab, LinearLayout.LayoutParams(WRAP, WRAP).apply { setMargins(dp(2), 0, dp(2), 0) })
         }
     }
 
@@ -1660,7 +1687,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             textSize = 8.5f
             typeface = android.graphics.Typeface.MONOSPACE
             includeFontPadding = false
-            setPadding(0, 0, 0, 0)
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            background = materialSurface(0xCC121214.toInt(), 10, 0x00000000)
             setShadowLayer(3f, 0f, 0f, Color.BLACK)
             isClickable = false
             isFocusable = false
@@ -1872,7 +1900,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         lockChip.letterSpacing = 0f
         lockChip.maxLines = 1
         lockChip.setPadding(dp(2), dp(4), dp(2), dp(4))
-        drag("focusLock", lockChip, dp(60), dp(40), Gravity.END or Gravity.BOTTOM, 0, 0, dp(8), dp(8))
+        drag("focusLock", lockChip, dp(78), dp(40), Gravity.END or Gravity.BOTTOM, 0, 0, dp(8), dp(8))
 
         // ----- bottom stack: readouts + zoom pull + exposure pull -----
         rMode = readout("AUTO") {
@@ -2679,7 +2707,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
             put("zoomPanel", left, bottomEdge - planSize("zoomPanel")[1], true)
             put("exposurePanel", left, topOf("zoomPanel", bottomEdge) - g - planSize("exposurePanel")[1], true)
             val rd = planSize("readouts")
-            put("readouts", rightOf("zoomPanel", left) + g, bottomEdge - rd[1], true)
+            // centred above the shutter row when it fits there, clear of the left-hand panels
+            val rdLeft = maxOf((W - rd[0]) / 2, rightOf("exposurePanel", left) + g)
+            put("readouts", rdLeft, topOf("rec", bottomEdge) - g - rd[1], true)
 
             val ft = planSize("focusTools")
             val colL = W - right - sliderW - dp(10) - ft[0]
@@ -3100,7 +3130,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
         cam.masterOn = true
         cfg.filterId = CineLut.CUSTOM_ID
         cfg.bw = false
-        cfg.flat = false
         cfg.filterIntensity = 35
         cfg.photoFilterIntensity = 35
         cfg.portraitPhotoModeEnabled = true
@@ -3394,7 +3423,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setPadding(dp(20), dp(8), dp(20), dp(4))
         }
         val info = TextView(this).apply {
-            text = "Sensor output always turns off looks, contrast, RGB trim, the flat profile, sharpening and " +
+            text = "Sensor output always turns off looks, contrast, RGB trim, colour profiles, sharpening and " +
                 "colour-fringe correction. Stabilization and noise reduction are kept unless you tick them here."
             setTextColor(Ui.BODY)
             textSize = 12f
@@ -3681,11 +3710,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 applyLive()
             }
         },
-        "Flat profile: ${if (cfg.flat) "On" else "Off"}" to {
-            cfg.flat = !cfg.flat
-            cfgDirty = true
-            applyLive()
-        },
+        "Colours: ${coloursText()}" to { pickColour() },
         "Noise reduction: ${if (cfg.nrOff) "Off" else "On"}" to {
             cfg.nrOff = !cfg.nrOff
             applyLive()
@@ -3992,11 +4017,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 toast("Fast Moving Objects ${if (cfg.fastMovingObjects) "enabled" else "disabled"}")
             }
         },
-        "Flat profile: ${if (cfg.flat) "On" else "Off"}" to {
-            cfg.flat = !cfg.flat
-            cfgDirty = true
-            applyLive()
-        },
+        "Colours: ${coloursText()}" to { pickColour() },
         "Noise reduction: ${arrayOf("Off", "Standard", "Heavy")[cfg.photoNr.coerceIn(0, 2)]}" to {
             choose("Noise reduction", listOf("Off (sharpest, most noise)", "Standard (phone default)", "Heavy (smoother, a bit softer)")) {
                 cfg.photoNr = it
@@ -4023,7 +4044,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val mp = if (sz != null) "%.1fMP".format(sz.width * sz.height / 1e6) else "--"
         val m = when {
             cam.effMode() == 2 -> "ULTRA HDR"
-            cfg.photoFormat == 3 && cam.ultraHdrAvailable && cfg.filterId == 0 && !cfg.flat && !cfg.upscale -> "ULTRA HDR"
+            cfg.photoFormat == 3 && cam.ultraHdrAvailable && cfg.filterId == 0 && !cfg.upscale -> "ULTRA HDR"
             cfg.scene == 1 -> "NIGHT"
             cfg.scene == 2 -> "ASTRO"
             cfg.scene == 3 -> "HDR"
@@ -4044,7 +4065,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val mode = when (cam.effMode()) {
             2 -> "HDR (3-frame Mertens fusion + Ultra HDR)"
             1 -> "RAW develop"
-            else -> if (cfg.photoFormat == 3 && cam.ultraHdrAvailable && cfg.filterId == 0 && !cfg.flat) {
+            else -> if (cfg.photoFormat == 3 && cam.ultraHdrAvailable && cfg.filterId == 0) {
                 "Ultra HDR (native JPEG_R)"
             } else {
                 "Phone JPEG"
@@ -5625,7 +5646,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         var lookId = if (::cam.isInitialized && cam.portraitVideoActive() && !cam.portraitLooksAllowed()) 0 else cfg.filterId
         // Video: the look is only drawn in the preview while the LUT button is on (the recording always has it).
         if ((cfg.mode == 0 && ((!lutPreviewOn && !cfg.exactPreview) || (::cam.isInitialized && cam.superSteadyActive()))) || !hasWindowFocus()) lookId = 0
-        val intensity = if (cfg.mode == 1) cfg.photoFilterIntensity else cfg.filterIntensity
+        val intensity = CineLut.strength(lookId, if (cfg.mode == 1) cfg.photoFilterIntensity else cfg.filterIntensity)
         val calibrationLens = if (cfg.cameraId == "5") activeCalibrationLensId ?: "5" else cfg.cameraId
         val contrast = if (cfg.mode == 1) {
             (cfg.photoContrastByLens[calibrationLens] ?: cfg.photoContrast).coerceIn(0, 100)
