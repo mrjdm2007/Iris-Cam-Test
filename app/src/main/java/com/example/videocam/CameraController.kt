@@ -867,9 +867,10 @@ class CameraController(
         // Portrait video records without a look.
         val pvEligible = portraitVideoActive()
         // Looks work together with Portrait video only at 1080p 30 fps (the heaviest load that still keeps up).
-        val fId = if (sensorOut || superSteadyActive() || (pvEligible && !portraitLooksAllowed())) 0 else cfg.filterId
+        val look = if (sensorOut || superSteadyActive() || (pvEligible && !portraitLooksAllowed())) 0 else cfg.filterId
+        val fId = cfg.lookInFile(look)
         recFId = fId
-        val logV = if (sensorOut || superSteadyActive() || cfg.openGate || (pvEligible && !portraitLooksAllowed())) 0 else cfg.logId
+        val logV = if (sensorOut || superSteadyActive() || cfg.openGate || (pvEligible && !portraitLooksAllowed())) 0 else cfg.logInFile(look)
         val rgbActive = !sensorOut && (gradeRed != 100 || gradeGreen != 100 || gradeBlue != 100)
             val videoContrast = if (sensorOut) 0 else (cfg.videoContrastByLens[gradeLensId] ?: cfg.videoContrast).coerceIn(0, 100)
             val renderedOut = cfg.outH in 1 until cfg.height
@@ -892,15 +893,9 @@ class CameraController(
             if (portraitOutput && recorderSize.width >= recorderSize.height) {
                 throw IllegalStateException("Portrait GL recording requires portrait encoder dimensions")
             }
-            // HLG / PQ profiles record real 10-bit HDR where the phone can; otherwise the SDR rendering of the same look
-            val hdrTransfer = if (useGlRenderer && ColourProfiles.isHdr(fId) && hdrEncodeSupported()) {
-                if (fId == ColourProfiles.PQ) MediaFormat.COLOR_TRANSFER_ST2084 else MediaFormat.COLOR_TRANSFER_HLG
-            } else 0
-            if (ColourProfiles.isHdr(fId) && hdrTransfer == 0) ui.onMessage("This phone's encoder can't take 10-bit HDR: recording an SDR version")
             val gl = GlVideoRecorder(
                 recorderSize.width, recorderSize.height, cfg.fps, cfg.bitrateMbps * 1_000_000, cfg.hevc, cfg.encMode,
-                if (hdrTransfer != 0) pickProfileLevel(true)?.let { Pair(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10, it.second) }
-                else if (!forceDefaultProfile) pickProfileLevel(cfg.hevc) else null,
+                if (!forceDefaultProfile) pickProfileLevel(cfg.hevc) else null,
                 if (audio) audioSourceId() else -1, if (audio) findMic() else null,
                 // GL output is physically upright (portrait too): keep metadata at zero so players don't rotate twice
                 if (cropIt || portraitOutput) 0 else orientationHint(),
@@ -927,8 +922,7 @@ class CameraController(
                         ui.onMessage(msg)
                         if (recording && recorder === rec) stopRecording()
                     }
-                },
-                hdrTransfer = hdrTransfer
+                }
             )
             gl.prepare()
             rec = gl
@@ -962,9 +956,8 @@ class CameraController(
                         }
                     },
                     lut = if (logV > 0) CineLut.stack(logV, fId, CineLut.strength(fId, cfg.filterIntensity) / 100f,
-                        if (fId > 0) Look.videoFilterMatrix(fId, cfg.filterIntensity, 100, 100, 100) else null, hdrTransfer != 0)
-                    else if (hdrTransfer != 0) CineLut.getHdr(fId) else if (fId > 0) CineLut.get(fId, lutFlat()) else null,
-                    hdrTransfer = hdrTransfer,
+                        if (fId > 0) Look.videoFilterMatrix(fId, cfg.filterIntensity, 100, 100, 100) else null)
+                    else if (fId > 0) CineLut.get(fId, lutFlat()) else null,
                     filmGrain = FilmFx.grain(fId),
                     filmArt = FilmFx.artifacts(fId),
                     lutStrength = if (logV > 0) 1f else if (adaptiveLutOn()) lutStrengthNow else CineLut.strength(fId, cfg.filterIntensity) / 100f,
@@ -996,17 +989,6 @@ class CameraController(
 
     private var recFId = 0
     private var forceDefaultProfile = false
-
-    /** A hardware HEVC Main10 encoder that accepts 10-bit HDR surfaces (Android 13+). */
-    private fun hdrEncodeSupported(): Boolean = Build.VERSION.SDK_INT >= 33 && runCatching {
-        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
-            info.isEncoder && !info.isSoftwareOnly && info.supportedTypes.any { it.equals("video/hevc", true) } &&
-                info.getCapabilitiesForType("video/hevc").let { caps ->
-                    caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_HdrEditing) &&
-                        caps.profileLevels.any { it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 }
-                }
-        }
-    }.getOrDefault(false)
 
     /** Best profile/level pair the phone's hardware encoder offers: H.264 High or H.265 Main, highest level. */
     private fun pickProfileLevel(hevc: Boolean): Pair<Int, Int>? = try {
@@ -1067,7 +1049,7 @@ class CameraController(
 
     /** A colour profile expects plain sRGB from the camera, not the phone's own tone curve. */
     private fun applyColourCurve(b: CaptureRequest.Builder) {
-        if (cfg.sensorOutput || (cfg.logId == 0 && !ColourProfiles.isColour(cfg.filterId))) return
+        if (cfg.sensorOutput || (cfg.logInFile(cfg.filterId) == 0 && !ColourProfiles.isColour(cfg.filterId))) return
         val modes = chars.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
         if (modes?.contains(CameraMetadata.TONEMAP_MODE_PRESET_CURVE) == true) {
             b.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_PRESET_CURVE)
@@ -1562,7 +1544,7 @@ class CameraController(
 
     /** True when the current look is a LUT whose strength follows the scene. */
     fun adaptiveLutOn(): Boolean {
-        if (cfg.logId > 0 || cfg.filterId <= 0 || ColourProfiles.isColour(cfg.filterId) || CineLut.get(cfg.filterId, lutFlat()) == null) return false
+        if (cfg.logInFile(cfg.filterId) > 0 || cfg.filterId <= 0 || ColourProfiles.isColour(cfg.filterId) || CineLut.get(cfg.filterId, lutFlat()) == null) return false
         return masterOn || (cfg.mode == 0 && cfg.autoLut)
     }
 
@@ -2884,7 +2866,7 @@ class CameraController(
                 cfg.bw && !cfg.sensorOutput,
                 if (cfg.sensorOutput) 0 else cfg.photoLook, bracket != null, false,
                 cfg.glow && !cfg.sensorOutput, cfg.blue && !cfg.sensorOutput,
-                if (cfg.sensorOutput) 0 else cfg.filterId, if (adaptiveLutOn() && cfg.mode == 1) (lutStrengthNow * 100f).roundToInt() else CineLut.strength(cfg.filterId, cfg.photoFilterIntensity),
+                if (cfg.sensorOutput) 0 else cfg.lookInFile(cfg.filterId), if (adaptiveLutOn() && cfg.mode == 1) (lutStrengthNow * 100f).roundToInt() else CineLut.strength(cfg.filterId, cfg.photoFilterIntensity),
                 if (cfg.sensorOutput) 0 else (cfg.photoContrastByLens[shotCalibrationLens] ?: cfg.photoContrast).coerceIn(0, 100),
                 if (cfg.sensorOutput) 100 else shotRed, if (cfg.sensorOutput) 100 else shotGreen, if (cfg.sensorOutput) 100 else shotBlue,
                 cfg.backgroundColorShiftEnabled && !cfg.sensorOutput, cfg.backgroundHueShift, cfg.backgroundSaturation, cfg.backgroundTemperature,
@@ -2895,7 +2877,7 @@ class CameraController(
             )
             if (modnetPhoto() && sh.autoPortraitConfirmed && sh.portraitBlurPercent > 0) ModNetMatte.preload() // compile while the shot is taken
             sh.denoiseMode = cfg.denoiseMode
-            sh.logId = if (cfg.sensorOutput) 0 else cfg.logId
+            sh.logId = if (cfg.sensorOutput) 0 else cfg.logInFile(cfg.filterId)
             sh.iso = if (bracket != null) bracket.iso[hdrRefIndex(bracket.exp.size)] else if (photoManualExposure()) cfg.iso else liveIso
             if (cfg.eyeRadialBlur && cfg.mode == 1 && eyeNx >= 0f && SystemClock.elapsedRealtime() - eyeAtMs < 4_000L) sh.eye = floatArrayOf(eyeNx, eyeNy)
             if (bracket != null && bracket.exp.size >= 2) {
@@ -3074,8 +3056,8 @@ class CameraController(
         if (purkLvl > 0) PhotoGpuProcessor.toneFinish(out, 0f, purkLvl)?.let { fr -> if (out !== bmp) out.recycle(); out = fr }
         if (out !== bmp) bmp.recycle()
         val rawMonoDone = sh.filterId == CineLut.RAW_MONO && sh.format == ImageFormat.RAW_SENSOR
-        // LOG first, so the look sits on top of it (ARRI's display LUTs bring their own log)
-        if (sh.logId > 0 && sh.filterId !in ColourProfiles.REC709..ColourProfiles.PQ) {
+        // LOG first, so the look sits on top of it
+        if (sh.logId > 0) {
             val logged = Look.applyPreset(out, sh.logId, 100)
             if (logged !== out) { out.recycle(); out = logged }
         }

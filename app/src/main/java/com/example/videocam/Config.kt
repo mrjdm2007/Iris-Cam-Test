@@ -63,6 +63,7 @@ data class Config(
     var afFast: Boolean = false,
     var faceAf: Boolean = true,
     var shutterAngle: Float = 0f,    // video: 0 = use shutterDenom, else degrees (follows the frame rate)
+    var lutPreviewOnly: Boolean = false, // LOG + look: false = the file is graded, true = the file stays flat
     var logId: Int = 0,             // 0 = off, else ColourProfiles.LOGC3 / LOGC4 / AGX; the look goes on top
     var micId: Int = -1,
     var audioSource: Int = 0,        // 0 = camcorder, 1 = mic, 2 = unprocessed
@@ -159,6 +160,14 @@ data class Config(
     /** The "1/x" shown on screen for the manual shutter. */
     fun shownShutterDenom(): Int = if (angleOn()) Math.round(360f * fps / shutterAngle) else shutterDenom
 
+    // A creative LUT is made for a normal picture: on flat log it looks washed out. The log here is made from the
+    // phone's finished picture, so converting it back gives that picture again, and the look then goes on it.
+    /** The LOG profile that goes into the saved file when [look] is selected. */
+    fun logInFile(look: Int): Int = if (ColourProfiles.isFlatLog(logId) && look > 0 && !lutPreviewOnly) 0 else logId
+
+    /** The look that goes into the saved file. */
+    fun lookInFile(look: Int): Int = if (ColourProfiles.isFlatLog(logId) && look > 0 && lutPreviewOnly) 0 else look
+
     fun resetVideo() {
         val d = Config()
         width = d.width; height = d.height; outH = d.outH; openGate = d.openGate; ratio = d.ratio
@@ -213,6 +222,7 @@ data class Config(
         faceAf = o.faceAf
         shutterAngle = o.shutterAngle
         logId = o.logId
+        lutPreviewOnly = o.lutPreviewOnly
         micId = o.micId
         audioSource = o.audioSource
         grid = o.grid
@@ -325,6 +335,7 @@ data class Config(
         .put("faceAf", faceAf)
         .put("shutterAngle", shutterAngle.toDouble())
         .put("logId", logId)
+        .put("lutPreviewOnly", lutPreviewOnly)
         .put("micId", micId)
         .put("audioSource", audioSource)
         .put("grid", grid)
@@ -496,6 +507,7 @@ data class Config(
                 afFast = o.optBoolean("afFast", d.afFast),
                 faceAf = if (oldVersion < 7) true else o.optBoolean("faceAf", d.faceAf),
                 shutterAngle = o.optDouble("shutterAngle", 0.0).toFloat(),
+                lutPreviewOnly = o.optBoolean("lutPreviewOnly", false),
                 logId = o.optInt("logId", 0).let { if (it in 43..45) it else 0 },
                 micId = o.optInt("micId", d.micId),
                 audioSource = o.optInt("audioSource", d.audioSource),

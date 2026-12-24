@@ -136,8 +136,7 @@ object Look {
         "Cinema Natural", "Cinema Rich", "Cinema Soft",
         "Vintage Film · Faded Rose", "Vintage Film · Teal Cross-Process", "Vintage Film · Sea Mist", "Vintage Film · Lavender Haze",
         "Infrared · False Colour", "Infrared · Black and White", "RAW Monochrome (photo, from the raw sensor data)",
-        "ARRI LogC3", "ARRI LogC4", "AgX",
-        "ARRI Rec.709", "ARRI Classic 709", "ARRI HDR · HLG", "ARRI HDR · PQ"
+        "ARRI LogC3", "ARRI LogC4", "AgX"
     )
 
     private fun filterMatrix(id: Int): ColorMatrix {

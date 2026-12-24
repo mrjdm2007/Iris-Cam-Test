@@ -288,7 +288,7 @@ object CineLut {
             }
             return custom
         }
-        if (ColourProfiles.isColour(id)) return colour(id, true)
+        if (ColourProfiles.isColour(id)) return cache.getOrPut(id) { Data(N, ColourProfiles.build(id, N), true) }
         val fp = film[id]
         if (fp != null) return cache.getOrPut(if (flat) id + 100 else id) { generateFilm(fp, flat) }
         if (id == IR_COLOUR || id == IR_MONO) return cache.getOrPut(if (flat) id + 100 else id) { generateIr(id == IR_COLOUR, flat) }
@@ -389,30 +389,12 @@ object CineLut {
         out[2] = oB
     }
 
-    var assets: android.content.res.AssetManager? = null
-
-    private fun colour(id: Int, screen: Boolean): Data? {
-        val hdr = ColourProfiles.isHdr(id)
-        val key = if (hdr && !screen) id + 200 else id
-        cache[key]?.let { return it }
-        val path = ColourProfiles.assetFor(id)
-        val cube = path?.let { p ->
-            runCatching { assets?.open(p)?.use { parseCube(it.readBytes().toString(Charsets.UTF_8)) } }.getOrNull() ?: return null
-        }
-        return Data(N, ColourProfiles.build(id, N, cube?.floats, cube?.n ?: 0, hdr && screen), true).also { cache[key] = it }
-    }
-
-    /** The LUT as written into an HDR file. [get] gives the SDR rendering of the same profile for screen and photos. */
-    @Synchronized
-    fun getHdr(id: Int): Data? = colour(id, false)
-
     /**
      * The LOG layer with a look on top of it, as one LUT: [look] sees the log picture. [matrix] is used for looks
-     * that are colour matrices rather than LUTs. ARRI's display LUTs encode the log they expect themselves.
+     * that are colour matrices rather than LUTs.
      */
     @Synchronized
-    fun stack(logId: Int, look: Int, strength: Float, matrix: FloatArray?, hdr: Boolean = false): Data? {
-        if (look in ColourProfiles.REC709..ColourProfiles.PQ) return if (hdr) getHdr(look) else get(look)
+    fun stack(logId: Int, look: Int, strength: Float, matrix: FloatArray?): Data? {
         val base = get(logId) ?: return null
         if (look <= 0 || strength <= 0f) return base
         val key = java.util.Objects.hash(logId, look, (strength * 100).toInt(), matrix?.contentHashCode() ?: 0).and(0x3FFFFFFF) or 0x40000000

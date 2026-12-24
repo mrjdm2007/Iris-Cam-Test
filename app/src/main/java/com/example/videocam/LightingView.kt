@@ -174,6 +174,6 @@ object LightingPicker {
             .setTitle("Lighting conditions")
             .setView(scroll)
             .setNegativeButton("Cancel", null)
-            .show()
+            .show().also { Ui.sheet(it) }
     }
 }

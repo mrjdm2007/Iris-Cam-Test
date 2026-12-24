@@ -22,7 +22,7 @@ import kotlin.math.abs
  *
  * Timestamps: video frames carry the monotonic clock (CropRenderer converts to it); audio is anchored to the same
  * monotonic clock through AudioRecord.getTimestamp. Both tracks are written relative to the first video frame.
- * 10-bit HEVC is used only for the HLG / PQ colour profiles.
+ * Records 8-bit.
  */
 class GlVideoRecorder(
     private val width: Int,
@@ -43,9 +43,7 @@ class GlVideoRecorder(
     private val nextOutput: () -> FileDescriptor?,
     /** Called after the previous file's muxer was stopped (finalize it) and the new one started. */
     private val onSplit: () -> Unit,
-    private val onError: (String) -> Unit,
-    /** 0 = SDR Rec.709; otherwise a MediaFormat HLG / ST2084 transfer: 10-bit HEVC, Rec.2020. */
-    private val hdrTransfer: Int = 0
+    private val onError: (String) -> Unit
 ) {
     private val lock = Object()
     private lateinit var vEnc: MediaCodec
@@ -93,7 +91,7 @@ class GlVideoRecorder(
     }
 
     fun prepare() {
-        val mime = if (hevc || hdrTransfer != 0) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+        val mime = if (hevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
         val name = pickEncoder(mime) ?: throw IllegalStateException("No $mime encoder")
         vEnc = MediaCodec.createByCodecName(name)
         val caps = vEnc.codecInfo.getCapabilitiesForType(mime).encoderCapabilities
@@ -116,7 +114,6 @@ class GlVideoRecorder(
         f.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
         f.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
         f.setInteger(MediaFormat.KEY_PRIORITY, 0) // realtime
-        if (hdrTransfer != 0) tagHdr(f)
         profileLevel?.let { (p, l) ->
             f.setInteger(MediaFormat.KEY_PROFILE, p)
             f.setInteger(MediaFormat.KEY_LEVEL, l)
@@ -133,10 +130,6 @@ class GlVideoRecorder(
             g.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             g.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
             g.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
-            if (hdrTransfer != 0) {
-                tagHdr(g)
-                profileLevel?.let { (p, l) -> g.setInteger(MediaFormat.KEY_PROFILE, p); g.setInteger(MediaFormat.KEY_LEVEL, l) }
-            }
             vEnc.configure(g, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         }
         surface = vEnc.createInputSurface()
@@ -171,11 +164,6 @@ class GlVideoRecorder(
         m.setOrientationHint(orientationHint)
         location?.let { try { m.setLocation(it.first, it.second) } catch (_: Exception) {} }
         muxer = m
-    }
-
-    private fun tagHdr(f: MediaFormat) {
-        f.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT2020)
-        f.setInteger(MediaFormat.KEY_COLOR_TRANSFER, hdrTransfer)
     }
 
     fun start() {

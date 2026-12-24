@@ -56,7 +56,11 @@ object Menu {
                 action()
                 if (dlg.isShowing) list.post { render() }
             }
-            if (value == "On" || value == "Off") {
+            // these open a list of choices, so "Off" is shown as a value rather than a switch
+            val isList = listOf("Shutter angle", "Zebra", "Focus peaking", "Noise reduction", "Highlight roll-off", "Purkinje",
+                "Skin-tone", "Super steady", "Shadow lift", "Smart focus", "Portrait photo mode", "Colours").any { name.startsWith(it) } &&
+                !name.startsWith("Super steady direction")
+            if (!isList && (value == "On" || value == "Off")) {
                 line.addView(Switch(a).apply {
                     isChecked = value == "On"
                     isClickable = false // the whole row is the switch
@@ -137,6 +141,7 @@ object Menu {
                 addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             }
         }
+        dlg.setCanceledOnTouchOutside(true)
         dlg.show()
         render()
         // a choice list opened from a row changes a value: redraw when this menu is in front again

@@ -204,6 +204,21 @@ object Ui {
 
     // ---------- dialogs ----------
 
+    /** Places a shown dialog as a side sheet (landscape) or bottom sheet (portrait); a tap outside closes it. */
+    fun sheet(dialog: android.app.Dialog) {
+        val w = dialog.window ?: return
+        val c = dialog.context
+        val m = c.resources.displayMetrics
+        val landscape = m.widthPixels > m.heightPixels
+        w.setBackgroundDrawable(rounded(c, BG, 24f, STROKE))
+        w.decorView.setPadding(0, 0, 0, 0)
+        w.setGravity(if (landscape) Gravity.END else Gravity.BOTTOM)
+        w.setLayout(if (landscape) minOf(dp(c, 380), m.widthPixels / 2) else MATCH, if (landscape) MATCH else (m.heightPixels * 0.7f).toInt())
+        w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        w.setDimAmount(0.35f)
+        dialog.setCanceledOnTouchOutside(true)
+    }
+
     /** A pick-one list in the app's style: one rounded row per choice. Replaces the plain system list dialog. */
     fun listSheet(activity: Activity, title: String, labels: List<String>, onPick: (Int) -> Unit) {
         val c: Context = activity
@@ -234,5 +249,6 @@ object Ui {
             .setTitle(title)
             .setView(ScrollView(c).apply { addView(col) })
             .show()
+        sheet(dlg!!)
     }
 }

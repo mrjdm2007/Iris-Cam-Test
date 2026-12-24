@@ -1,6 +1,5 @@
 package com.example.videocam
 
-import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.log2
 import kotlin.math.log10
@@ -20,26 +19,11 @@ object ColourProfiles {
     const val LOGC4 = 44
     const val AGX = 45
 
-    // ARRI's own display LUTs (assets/luts). They expect LogC input, so it is encoded first.
-    const val REC709 = 46
-    const val CLASSIC709 = 47
-    const val HLG = 48
-    const val PQ = 49
-
-    fun isColour(id: Int) = id in LOGC3..PQ
+    fun isColour(id: Int) = id in LOGC3..AGX
     fun isLog(id: Int) = id in LOGC3..AGX
-    fun isHdr(id: Int) = id == HLG || id == PQ
 
-    fun assetFor(id: Int): String? = when (id) {
-        REC709 -> "luts/ARRI_LogC3-to-Gamma24_Rec709_D65-v1_33.cube"
-        CLASSIC709 -> "luts/ARRI_LogC3-to-Gamma24_Rec709_D65-Classic_33.cube"
-        HLG -> "luts/ARRI_LogC4-to-HLG_1K_Rec2020-D65_DW203_v1_33.cube"
-        PQ -> "luts/ARRI_LogC3-to-St2084_1K_Rec2020-D65_DW203_v2_33.cube"
-        else -> null
-    }
-
-    /** The log encoding a display LUT expects. */
-    fun logFor(id: Int) = if (id == HLG) LOGC4 else LOGC3
+    /** The two flat log profiles (AgX is a finished tone curve, not log). */
+    fun isFlatLog(id: Int) = id == LOGC3 || id == LOGC4
 
     /** Trilinear lookup in an n-point cube stored red fastest; replaces [v]. */
     fun lookup(f: FloatArray, n: Int, v: FloatArray) {
@@ -65,30 +49,6 @@ object ColourProfiles {
                 sum += w * f[index * 3 + c]
             }
             v[c] = sum
-        }
-    }
-
-    /** Turns an HLG or PQ (Rec.2020) pixel back into sRGB, so the SDR screen shows what is being recorded. */
-    private fun toScreen(id: Int, v: FloatArray) {
-        if (id == PQ) {
-            for (k in 0..2) {
-                val p = v[k].coerceIn(0f, 1f).pow(32f / 2523f)
-                val nits = 10000f * ((p - 0.8359375f).coerceAtLeast(0f) / (18.8515625f - 18.6875f * p)).pow(16384f / 2610f)
-                v[k] = nits / 203f
-            }
-        } else {
-            for (k in 0..2) {
-                val e = v[k].coerceIn(0f, 1f)
-                v[k] = if (e <= 0.5f) e * e / 3f else (exp((e - 0.55991073f) / 0.17883277f) + 0.28466892f) / 12f
-            }
-            val y = 0.2627f * v[0] + 0.6780f * v[1] + 0.0593f * v[2]
-            val gain = 1000f / 203f * y.pow(0.2f)
-            for (k in 0..2) v[k] *= gain
-        }
-        mul(FROM_2020, v)
-        for (k in 0..2) {
-            val x = v[k].coerceAtLeast(0f)
-            v[k] = srgb((if (x > 0.8f) 0.8f + 0.2f * (1f - exp(-(x - 0.8f) / 0.2f)) else x).coerceIn(0f, 1f))
         }
     }
 
@@ -177,7 +137,7 @@ object ColourProfiles {
     }
 
     /** n*n*n RGB triples, red fastest (the .cube ordering). */
-    fun build(id: Int, n: Int, cube: FloatArray? = null, cubeN: Int = 0, screen: Boolean = false): FloatArray {
+    fun build(id: Int, n: Int): FloatArray {
         val out = FloatArray(n * n * n * 3)
         val v = FloatArray(3)
         var i = 0
@@ -185,13 +145,7 @@ object ColourProfiles {
             v[0] = r / (n - 1f)
             v[1] = g / (n - 1f)
             v[2] = b / (n - 1f)
-            if (cube == null) {
-                apply(id, v)
-            } else {
-                apply(logFor(id), v)
-                lookup(cube, cubeN, v)
-                if (screen) toScreen(id, v)
-            }
+            apply(id, v)
             out[i++] = v[0]
             out[i++] = v[1]
             out[i++] = v[2]

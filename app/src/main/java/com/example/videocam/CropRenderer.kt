@@ -68,8 +68,6 @@ class CropRenderer(
     private val centerCrop: Float = 1f,
     /** Time from a frame's timestamp to the middle of its exposure (for the gyro lookup). */
     private val midExposureNs: () -> Long = { 0L },
-    /** Non-zero = draw 10-bit HDR into the encoder (a MediaFormat HLG / ST2084 transfer). */
-    private val hdrTransfer: Int = 0
 ) {
     private var baseQuad = FloatArray(16)
     private val identity = FloatArray(16).also { it[0] = 1f; it[5] = 1f; it[10] = 1f; it[15] = 1f }
@@ -270,8 +268,7 @@ class CropRenderer(
         val ver = IntArray(2)
         if (!EGL14.eglInitialize(display, ver, 0, ver, 1)) throw IllegalStateException("EGL init failed")
         val attrs = intArrayOf(
-            EGL14.EGL_RED_SIZE, if (hdrTransfer != 0) 10 else 8, EGL14.EGL_GREEN_SIZE, if (hdrTransfer != 0) 10 else 8,
-            EGL14.EGL_BLUE_SIZE, if (hdrTransfer != 0) 10 else 8, EGL14.EGL_ALPHA_SIZE, if (hdrTransfer != 0) 2 else 8,
+            EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
             EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
             0x3142, 1, // EGL_RECORDABLE_ANDROID
             EGL14.EGL_NONE
@@ -283,12 +280,7 @@ class CropRenderer(
         context = EGL14.eglCreateContext(
             display, cfg, EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
         )
-        // tell the encoder which HDR space the pixels are in, where the driver supports saying so
-        val ext = EGL14.eglQueryString(display, EGL14.EGL_EXTENSIONS) ?: ""
-        val pq = hdrTransfer == android.media.MediaFormat.COLOR_TRANSFER_ST2084
-        val space = if (hdrTransfer != 0 && ext.contains(if (pq) "EGL_EXT_gl_colorspace_bt2020_pq" else "EGL_EXT_gl_colorspace_bt2020_hlg"))
-            intArrayOf(0x309D, if (pq) 0x3340 else 0x3540, EGL14.EGL_NONE) else intArrayOf(EGL14.EGL_NONE)
-        eglSurface = EGL14.eglCreateWindowSurface(display, cfg, target, space, 0)
+        eglSurface = EGL14.eglCreateWindowSurface(display, cfg, target, intArrayOf(EGL14.EGL_NONE), 0)
         if (eglSurface == EGL14.EGL_NO_SURFACE) throw IllegalStateException("Couldn't use the recorder surface")
         EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)
         EGL14.eglSwapInterval(display, 0)
