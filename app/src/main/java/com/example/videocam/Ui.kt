@@ -212,18 +212,24 @@ object Ui {
             setPadding(dp(c, 20), dp(c, 4), dp(c, 20), dp(c, 16))
         }
         var dlg: android.app.Dialog? = null
+        val card = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; background = rounded(c, CARD, 18f); clipToOutline = true }
         labels.forEachIndexed { i, label ->
-            col.addView(
-                text(c, label, 15f, TEXT, lineSpacing = 1.2f).apply {
-                    setPadding(dp(c, 16), dp(c, 14), dp(c, 16), dp(c, 14))
-                    background = surface(c, TILE, 14f)
-                    isClickable = true
-                    isFocusable = true
-                    setOnClickListener { dlg?.dismiss(); onPick(i) }
-                },
-                LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(c, 6) }
-            )
+            val picked = label.startsWith("✓ ")
+            if (i > 0) card.addView(View(c).apply { setBackgroundColor(STROKE) }, LinearLayout.LayoutParams(MATCH, 1).apply { leftMargin = dp(c, 16) })
+            val row = LinearLayout(c).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(c, 50)
+                setPadding(dp(c, 16), dp(c, 10), dp(c, 16), dp(c, 10))
+                background = surface(c, 0, 0f)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { dlg?.dismiss(); onPick(i) }
+            }
+            row.addView(text(c, label.removePrefix("✓ "), 15f, if (picked) ACCENT else TEXT, lineSpacing = 1.15f), LinearLayout.LayoutParams(0, WRAP, 1f))
+            if (picked) row.addView(text(c, "✓", 16f, ACCENT, bold = true))
+            card.addView(row)
         }
+        col.addView(card)
         dlg = MaterialAlertDialogBuilder(activity)
             .setTitle(title)
             .setView(ScrollView(c).apply { addView(col) })

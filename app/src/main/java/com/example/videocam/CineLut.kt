@@ -406,6 +406,35 @@ object CineLut {
     @Synchronized
     fun getHdr(id: Int): Data? = colour(id, false)
 
+    /**
+     * The LOG layer with a look on top of it, as one LUT: [look] sees the log picture. [matrix] is used for looks
+     * that are colour matrices rather than LUTs. ARRI's display LUTs encode the log they expect themselves.
+     */
+    @Synchronized
+    fun stack(logId: Int, look: Int, strength: Float, matrix: FloatArray?, hdr: Boolean = false): Data? {
+        if (look in ColourProfiles.REC709..ColourProfiles.PQ) return if (hdr) getHdr(look) else get(look)
+        val base = get(logId) ?: return null
+        if (look <= 0 || strength <= 0f) return base
+        val key = java.util.Objects.hash(logId, look, (strength * 100).toInt(), matrix?.contentHashCode() ?: 0).and(0x3FFFFFFF) or 0x40000000
+        cache[key]?.let { return it }
+        val top = get(look)
+        if (top == null && matrix == null) return base
+        val out = base.floats.copyOf()
+        val v = FloatArray(3)
+        val c = FloatArray(3)
+        var i = 0
+        while (i < out.size) {
+            for (k in 0..2) { v[k] = out[i + k]; c[k] = v[k] }
+            if (top != null) ColourProfiles.lookup(top.floats, top.n, c)
+            else for (k in 0..2) c[k] = matrix!![k * 5] * v[0] + matrix[k * 5 + 1] * v[1] + matrix[k * 5 + 2] * v[2] + matrix[k * 5 + 4] / 255f
+            val s = if (top != null) strength else 1f // a matrix already carries its strength
+            for (k in 0..2) out[i + k] = (v[k] + (c[k] - v[k]) * s).coerceIn(0f, 1f)
+            i += 3
+        }
+        cache.keys.removeAll { it >= 0x40000000 } // only the combination in use is kept
+        return Data(base.n, out, true).also { cache[key] = it }
+    }
+
     /** Colour profiles ignore the look strength slider. */
     fun strength(id: Int, percent: Int) = if (ColourProfiles.isColour(id)) 100 else percent
 

@@ -27,6 +27,7 @@ object ColourProfiles {
     const val PQ = 49
 
     fun isColour(id: Int) = id in LOGC3..PQ
+    fun isLog(id: Int) = id in LOGC3..AGX
     fun isHdr(id: Int) = id == HLG || id == PQ
 
     fun assetFor(id: Int): String? = when (id) {
@@ -41,7 +42,7 @@ object ColourProfiles {
     fun logFor(id: Int) = if (id == HLG) LOGC4 else LOGC3
 
     /** Trilinear lookup in an n-point cube stored red fastest; replaces [v]. */
-    private fun lookup(f: FloatArray, n: Int, v: FloatArray) {
+    fun lookup(f: FloatArray, n: Int, v: FloatArray) {
         val i = IntArray(3)
         val t = FloatArray(3)
         for (k in 0..2) {

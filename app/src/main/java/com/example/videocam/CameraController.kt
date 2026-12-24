@@ -141,6 +141,7 @@ class CameraController(
     ) {
         var image: Image? = null // RAW only
         var result: TotalCaptureResult? = null
+        var logId = 0 // LOG layer applied before the look
         val jpegs = ArrayList<ByteArray>()
         var started = false
         var detectedFaceCount: Int = 0
@@ -587,6 +588,7 @@ class CameraController(
             ui.onMessage("Open gate not detected on this lens: switched to 4K")
         }
         if (cfg.openGate) cfg.filterId = if (cfg.mode == 0) 0 else cfg.filterId
+        if (ColourProfiles.isLog(cfg.filterId)) { cfg.logId = cfg.filterId; cfg.filterId = 0 } // saved before LOG had its own setting
         val s = (if (cfg.openGate) openGateSize else sizes.firstOrNull { it.width == cfg.width && it.height == cfg.height })
             ?: sizes.firstOrNull { it.height == 1080 }
             ?: sizes.firstOrNull { it.height <= 2160 }
@@ -867,6 +869,7 @@ class CameraController(
         // Looks work together with Portrait video only at 1080p 30 fps (the heaviest load that still keeps up).
         val fId = if (sensorOut || superSteadyActive() || (pvEligible && !portraitLooksAllowed())) 0 else cfg.filterId
         recFId = fId
+        val logV = if (sensorOut || superSteadyActive() || cfg.openGate || (pvEligible && !portraitLooksAllowed())) 0 else cfg.logId
         val rgbActive = !sensorOut && (gradeRed != 100 || gradeGreen != 100 || gradeBlue != 100)
             val videoContrast = if (sensorOut) 0 else (cfg.videoContrastByLens[gradeLensId] ?: cfg.videoContrast).coerceIn(0, 100)
             val renderedOut = cfg.outH in 1 until cfg.height
@@ -880,7 +883,7 @@ class CameraController(
             } else if (portraitLean()) {
                 ui.onMessage("Portrait video at this size/frame rate: stabilization and noise reduction are switched off.")
             }
-            val useGlRenderer = ToneFx.hlc > 0f || cropIt || superSteadyActive() || (cfg.gentleExposure && !cfg.manualExposure) || fId > 0 || Perf.evGain != 1f || cfg.portrait || rgbActive || videoContrast > 0 ||
+            val useGlRenderer = ToneFx.hlc > 0f || cropIt || superSteadyActive() || (cfg.gentleExposure && !cfg.manualExposure) || fId > 0 || logV > 0 || Perf.evGain != 1f || cfg.portrait || rgbActive || videoContrast > 0 ||
                 renderedOut || pvEligible || satOn
             // outSize() already returns swapped dimensions for gyro-selected portrait mode.
             // Keep the GL input in sensor landscape dimensions and the encoder target portrait.
@@ -940,7 +943,7 @@ class CameraController(
                     ).takeIf { it.available }?.also { it.start(); gyroStab = it }
                 } else null
                 val matrix = if (fId > 0 || rgbActive) Look.videoFilterMatrix(
-                    fId, CineLut.strength(fId, cfg.filterIntensity), gradeRed, gradeGreen, gradeBlue
+                    if (logV > 0) 0 else fId, CineLut.strength(fId, cfg.filterIntensity), gradeRed, gradeGreen, gradeBlue
                 ) else null
                 crop = CropRenderer(
                     gl.surface, recorderSize.width, recorderSize.height, cfg.width, cfg.height, rot,
@@ -958,11 +961,13 @@ class CameraController(
                             ui.onMessage("Video rendering failed; recording stopped to avoid a corrupted clip. $reason")
                         }
                     },
-                    lut = if (hdrTransfer != 0) CineLut.getHdr(fId) else if (fId > 0) CineLut.get(fId, lutFlat()) else null,
+                    lut = if (logV > 0) CineLut.stack(logV, fId, CineLut.strength(fId, cfg.filterIntensity) / 100f,
+                        if (fId > 0) Look.videoFilterMatrix(fId, cfg.filterIntensity, 100, 100, 100) else null, hdrTransfer != 0)
+                    else if (hdrTransfer != 0) CineLut.getHdr(fId) else if (fId > 0) CineLut.get(fId, lutFlat()) else null,
                     hdrTransfer = hdrTransfer,
                     filmGrain = FilmFx.grain(fId),
                     filmArt = FilmFx.artifacts(fId),
-                    lutStrength = if (adaptiveLutOn()) lutStrengthNow else CineLut.strength(fId, cfg.filterIntensity) / 100f,
+                    lutStrength = if (logV > 0) 1f else if (adaptiveLutOn()) lutStrengthNow else CineLut.strength(fId, cfg.filterIntensity) / 100f,
                     // Blur radius is fixed at the 12% maximum; the live strength (0..1 of that) follows the focus
                     // slider, lens and face count (see tickPortraitRamp).
                     portraitBlur = if (pvEligible) portraitMaxPct() / 100f else 0f,
@@ -1062,7 +1067,7 @@ class CameraController(
 
     /** A colour profile expects plain sRGB from the camera, not the phone's own tone curve. */
     private fun applyColourCurve(b: CaptureRequest.Builder) {
-        if (cfg.sensorOutput || !ColourProfiles.isColour(cfg.filterId)) return
+        if (cfg.sensorOutput || (cfg.logId == 0 && !ColourProfiles.isColour(cfg.filterId))) return
         val modes = chars.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
         if (modes?.contains(CameraMetadata.TONEMAP_MODE_PRESET_CURVE) == true) {
             b.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_PRESET_CURVE)
@@ -1508,6 +1513,7 @@ class CameraController(
             b, CaptureRequest.NOISE_REDUCTION_MODE,
             CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
             if (cfg.nrOff || (cfg.sensorOutput && cfg.sensorDisableNr) || portraitLean() || portraitHeavy()) listOf(CameraMetadata.NOISE_REDUCTION_MODE_OFF, CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL)
+            else if (cfg.videoNr == 1) listOf(CameraMetadata.NOISE_REDUCTION_MODE_FAST, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
             else listOf(CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY, CameraMetadata.NOISE_REDUCTION_MODE_FAST)
         )
         applyEdgeMode(b, if (cfg.sensorOutput) 0 else if (zoom > 5f && cfg.edgeLevel == 0) 1 else cfg.edgeLevel)
@@ -1556,7 +1562,7 @@ class CameraController(
 
     /** True when the current look is a LUT whose strength follows the scene. */
     fun adaptiveLutOn(): Boolean {
-        if (cfg.filterId <= 0 || ColourProfiles.isColour(cfg.filterId) || CineLut.get(cfg.filterId, lutFlat()) == null) return false
+        if (cfg.logId > 0 || cfg.filterId <= 0 || ColourProfiles.isColour(cfg.filterId) || CineLut.get(cfg.filterId, lutFlat()) == null) return false
         return masterOn || (cfg.mode == 0 && cfg.autoLut)
     }
 
@@ -2282,7 +2288,7 @@ class CameraController(
         // JPEG_R must be saved byte-for-byte to preserve its gain map. If a pixel filter
         // is selected, use ordinary JPEG so the requested look is actually rendered.
         cfg.photoFormat == 3 && ultraHdrAvailable &&
-            (cfg.sensorOutput || (cfg.filterId == 0 && !cfg.backgroundColorShiftEnabled &&
+            (cfg.sensorOutput || (cfg.filterId == 0 && cfg.logId == 0 && !cfg.backgroundColorShiftEnabled &&
                 (cfg.photoContrastByLens[cfg.cameraId] ?: cfg.photoContrast).coerceIn(0, 100) == 0 &&
                 cfg.rgbRed == 100 && cfg.rgbGreen == 100 && cfg.rgbBlue == 100)) &&
             !cfg.portraitPhotoModeEnabled && !cfg.bokehEnhancementEnabled -> ImageFormat.JPEG_R
@@ -2889,6 +2895,7 @@ class CameraController(
             )
             if (modnetPhoto() && sh.autoPortraitConfirmed && sh.portraitBlurPercent > 0) ModNetMatte.preload() // compile while the shot is taken
             sh.denoiseMode = cfg.denoiseMode
+            sh.logId = if (cfg.sensorOutput) 0 else cfg.logId
             sh.iso = if (bracket != null) bracket.iso[hdrRefIndex(bracket.exp.size)] else if (photoManualExposure()) cfg.iso else liveIso
             if (cfg.eyeRadialBlur && cfg.mode == 1 && eyeNx >= 0f && SystemClock.elapsedRealtime() - eyeAtMs < 4_000L) sh.eye = floatArrayOf(eyeNx, eyeNy)
             if (bracket != null && bracket.exp.size >= 2) {
@@ -3067,6 +3074,11 @@ class CameraController(
         if (purkLvl > 0) PhotoGpuProcessor.toneFinish(out, 0f, purkLvl)?.let { fr -> if (out !== bmp) out.recycle(); out = fr }
         if (out !== bmp) bmp.recycle()
         val rawMonoDone = sh.filterId == CineLut.RAW_MONO && sh.format == ImageFormat.RAW_SENSOR
+        // LOG first, so the look sits on top of it (ARRI's display LUTs bring their own log)
+        if (sh.logId > 0 && sh.filterId !in ColourProfiles.REC709..ColourProfiles.PQ) {
+            val logged = Look.applyPreset(out, sh.logId, 100)
+            if (logged !== out) { out.recycle(); out = logged }
+        }
         if (((sh.filterId > 0 && sh.filterIntensity > 0) || sh.bw) && !rawMonoDone) {
             val filtered = Look.applyPreset(out, sh.filterId, sh.filterIntensity)
             if (filtered !== out) {
@@ -3164,7 +3176,7 @@ class CameraController(
 
     /** True when the shot has any look, profile, colour or portrait effect that has to be rendered into the pixels. */
     private fun needsPixelWork(sh: Shot): Boolean =
-        (sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 ||
+        sh.logId > 0 || (sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 ||
             sh.rgbRed != 100 || sh.rgbGreen != 100 || sh.rgbBlue != 100 ||
             sh.bw || sh.photoLook != 0 || sh.backgroundColorShift || ToneFx.purk() > 0 || ToneFx.roll() > 0 ||
             sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh)

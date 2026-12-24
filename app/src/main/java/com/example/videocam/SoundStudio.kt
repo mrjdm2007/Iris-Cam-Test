@@ -26,9 +26,9 @@ object FullPage {
         setTextColor(colour)
     }
 
-    fun row(c: Context, label: String, onClick: () -> Unit) = text(c, label, 15f).apply {
+    fun row(c: Context, label: String, onClick: () -> Unit) = text(c, label.removePrefix("✓ "), 15f, if (label.startsWith("✓ ")) Ui.ACCENT else Ui.TEXT).apply {
         setPadding(dp(c, 16), dp(c, 14), dp(c, 16), dp(c, 14))
-        background = android.graphics.drawable.GradientDrawable().apply { setColor(0xFF211F26.toInt()); cornerRadius = dp(c, 14).toFloat() }
+        background = android.graphics.drawable.GradientDrawable().apply { setColor(Ui.CARD); cornerRadius = dp(c, 12).toFloat() }
         isClickable = true
         setOnClickListener { onClick() }
         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(c, 8) }

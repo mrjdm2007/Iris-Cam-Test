@@ -53,6 +53,7 @@ data class Config(
     var encMode: Int = 0,            // video encoder bitrate mode: 0 VBR, 1 CBR, 2 CQ
     var hevc: Boolean = false,       // false = H.264, true = H.265
     var nrOff: Boolean = true,
+    var videoNr: Int = 2,            // when not off: 1 = standard (fast), 2 = high quality
     var stab: Int = 2,               // 0 = off, 2 = OIS + EIS where supported
     var manualExposure: Boolean = false, // video exposure only
     var photoExposureMode: Int = 0, // 0 = Auto (default), 1 = Smart, 2 = Manual
@@ -62,6 +63,7 @@ data class Config(
     var afFast: Boolean = false,
     var faceAf: Boolean = true,
     var shutterAngle: Float = 0f,    // video: 0 = use shutterDenom, else degrees (follows the frame rate)
+    var logId: Int = 0,             // 0 = off, else ColourProfiles.LOGC3 / LOGC4 / AGX; the look goes on top
     var micId: Int = -1,
     var audioSource: Int = 0,        // 0 = camcorder, 1 = mic, 2 = unprocessed
     var grid: Int = 7,
@@ -157,6 +159,37 @@ data class Config(
     /** The "1/x" shown on screen for the manual shutter. */
     fun shownShutterDenom(): Int = if (angleOn()) Math.round(360f * fps / shutterAngle) else shutterDenom
 
+    fun resetVideo() {
+        val d = Config()
+        width = d.width; height = d.height; outH = d.outH; openGate = d.openGate; ratio = d.ratio
+        fps = d.fps; bitrateMbps = d.bitrateMbps; encMode = d.encMode; hevc = d.hevc
+        nrOff = d.nrOff; videoNr = d.videoNr; stab = d.stab; edgeLevel = d.edgeLevel
+        manualExposure = d.manualExposure; shutterDenom = d.shutterDenom; shutterAngle = d.shutterAngle
+        iso = d.iso; ev = d.ev; evExtra = d.evExtra; gentleExposure = d.gentleExposure
+        previewP = d.previewP; videoSaturation = d.videoSaturation; filterIntensity = d.filterIntensity; autoLut = d.autoLut
+        videoContrast = d.videoContrast; videoContrastByLens = mutableMapOf()
+        portraitVideo = d.portraitVideo; portraitVideoBlur = d.portraitVideoBlur; portraitVideoHeavy = d.portraitVideoHeavy
+        portraitVideoSubject = d.portraitVideoSubject; segFps = d.segFps
+        superSteady = d.superSteady; superSteadyHeavy = d.superSteadyHeavy; superSteadyInvert = d.superSteadyInvert
+        micId = d.micId; audioSource = d.audioSource
+    }
+
+    fun resetPhoto() {
+        val d = Config()
+        photoExposureMode = d.photoExposureMode; iso = d.iso; ev = d.ev; evExtra = d.evExtra
+        previewPhotoP = d.previewPhotoP; photoFormat = d.photoFormat; saveDng = d.saveDng; photoQuality = d.photoQuality
+        photoW = d.photoW; photoH = d.photoH; flashMode = d.flashMode; timer = d.timer; zsl = d.zsl
+        photoNr = d.photoNr; photoNrOff = d.photoNrOff; denoiseMode = d.denoiseMode; photoEdgeLevel = d.photoEdgeLevel
+        photoFilterIntensity = d.photoFilterIntensity; photoContrast = d.photoContrast; photoContrastByLens = mutableMapOf()
+        scene = d.scene; hdrFrames = d.hdrFrames; upscale = d.upscale; smartIso = d.smartIso; fastMovingObjects = d.fastMovingObjects
+        bw = d.bw; blue = d.blue; glow = d.glow; photoLook = d.photoLook
+        portraitPhotoModeEnabled = d.portraitPhotoModeEnabled; portraitPhotoModel = d.portraitPhotoModel
+        portraitBlurPercent = d.portraitBlurPercent; eyeRadialBlur = d.eyeRadialBlur
+        bokehEnhancementEnabled = d.bokehEnhancementEnabled; bokehStrength = d.bokehStrength; bokehGlow = d.bokehGlow; bokehShape = d.bokehShape
+        backgroundColorShiftEnabled = d.backgroundColorShiftEnabled; backgroundHueShift = d.backgroundHueShift
+        backgroundSaturation = d.backgroundSaturation; backgroundTemperature = d.backgroundTemperature
+    }
+
     fun copyFrom(o: Config) {
         cameraId = o.cameraId
         hiddenUi = o.hiddenUi
@@ -169,6 +202,7 @@ data class Config(
         hevc = o.hevc
         encMode = o.encMode
         nrOff = o.nrOff
+        videoNr = o.videoNr
         stab = o.stab
         manualExposure = o.manualExposure
         photoExposureMode = o.photoExposureMode
@@ -178,6 +212,7 @@ data class Config(
         afFast = o.afFast
         faceAf = o.faceAf
         shutterAngle = o.shutterAngle
+        logId = o.logId
         micId = o.micId
         audioSource = o.audioSource
         grid = o.grid
@@ -279,6 +314,7 @@ data class Config(
         .put("hevc", hevc)
         .put("encMode", encMode)
         .put("nrOff", nrOff)
+        .put("videoNr", videoNr)
         .put("stab", stab)
         .put("manualExposure", manualExposure)
         .put("photoExposureMode", photoExposureMode.coerceIn(0, 2))
@@ -288,6 +324,7 @@ data class Config(
         .put("afFast", afFast)
         .put("faceAf", faceAf)
         .put("shutterAngle", shutterAngle.toDouble())
+        .put("logId", logId)
         .put("micId", micId)
         .put("audioSource", audioSource)
         .put("grid", grid)
@@ -449,6 +486,7 @@ data class Config(
                 hevc = o.optBoolean("hevc", d.hevc),
                 encMode = o.optInt("encMode", d.encMode).coerceIn(0, 2),
                 nrOff = o.optBoolean("nrOff", d.nrOff),
+                videoNr = o.optInt("videoNr", 2).coerceIn(1, 2),
                 stab = o.optInt("stab", d.stab),
                 manualExposure = o.optBoolean("manualExposure", d.manualExposure),
                 photoExposureMode = o.optInt("photoExposureMode", if (o.optInt("mode", d.mode) == 1 && o.optBoolean("manualExposure", false)) 2 else 0).coerceIn(0, 2).let { if (oldVersion < 17 && it == 1) 0 else it },
@@ -458,6 +496,7 @@ data class Config(
                 afFast = o.optBoolean("afFast", d.afFast),
                 faceAf = if (oldVersion < 7) true else o.optBoolean("faceAf", d.faceAf),
                 shutterAngle = o.optDouble("shutterAngle", 0.0).toFloat(),
+                logId = o.optInt("logId", 0).let { if (it in 43..45) it else 0 },
                 micId = o.optInt("micId", d.micId),
                 audioSource = o.optInt("audioSource", d.audioSource),
                 grid = o.optInt("grid", d.grid),
@@ -541,7 +580,7 @@ data class Config(
                 highlightRollOff = o.optInt("highlightRollOff", 0).coerceIn(0, 2),
                 skinLock = o.optInt("skinLock", 0).coerceIn(0, 3),
                 purkinje = o.optInt("purkinje", 0).coerceIn(0, 3),
-                evExtra = o.optDouble("evExtra", 0.0).toFloat().coerceIn(-5f, 5f),
+                evExtra = o.optDouble("evExtra", 0.0).toFloat().coerceIn(-8f, 8f),
                 autoLut = o.optBoolean("autoLut", d.autoLut),
                 exactPreview = o.optBoolean("exactPreview", d.exactPreview),
                 superSteady = o.optBoolean("superSteady", false),
