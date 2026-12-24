@@ -377,8 +377,20 @@ class CameraController(
     }?.coerceIn(0f, 1f)
 
     /** Artificial blur exists only while the focus slider is 50-90% of the way from macro (0%) to infinity (100%). */
+    private fun portraitFraction(): Float? {
+        if (minFocusDiopters <= 0f) return null
+        val uncalibrated = chars.get(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION) ==
+            CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED
+        val diopters = if (manualFocus) focusFraction * focusRangeDiopters else liveFocus
+        // no usable distance from this lens: a middle value, so the blur still works at moderate strength
+        if (uncalibrated || diopters < 0f) return 0.3f
+        // A lens that focuses very close (large dioptre range) would push a person 1 m away outside the window,
+        // so the range is measured against at most 5 dioptres (20 cm).
+        return (diopters / minOf(minFocusDiopters, 5f)).coerceIn(0f, 1f)
+    }
+
     private fun portraitGateOpen(): Boolean {
-        val f = oldSliderFraction() ?: return true
+        val f = portraitFraction() ?: return true
         val p = 1f - f
         return p in 0.50f..0.90f
     }
@@ -486,6 +498,9 @@ class CameraController(
         return "$kind ${d.productName}"
     }
 
+    /** Source and preferred device the level meter should listen to (same choice as the recording). */
+    fun audioInput(): Pair<Int, AudioDeviceInfo?> = Pair(audioSourceId(), findMic())
+
     private fun findMic(): AudioDeviceInfo? = mics().firstOrNull { it.id == cfg.micId }
 
     private fun loadChars(id: String) {
@@ -566,7 +581,11 @@ class CameraController(
     }
 
     private fun validateConfig() {
-        if (openGateSize == null) cfg.openGate = false
+        if (openGateSize == null && cfg.openGate) {
+            cfg.openGate = false
+            sizes.firstOrNull { it.height == 2160 }?.let { cfg.width = it.width; cfg.height = it.height; cfg.outH = 0 }
+            ui.onMessage("Open gate not detected on this lens: switched to 4K")
+        }
         if (cfg.openGate) cfg.filterId = if (cfg.mode == 0) 0 else cfg.filterId
         val s = (if (cfg.openGate) openGateSize else sizes.firstOrNull { it.width == cfg.width && it.height == cfg.height })
             ?: sizes.firstOrNull { it.height == 1080 }
@@ -828,7 +847,7 @@ class CameraController(
     private fun prepareRecorder() {
         var rec: GlVideoRecorder? = null
         try {
-            val audio = !highSpeed
+            val audio = !highSpeed && cfg.micId != -2
             val o = newOutput()
             out = o
             val os = outSize()
@@ -1438,7 +1457,7 @@ class CameraController(
         // ----- exposure -----
         if (cfg.manualExposure) {
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
-            var ns = (1e9 / cfg.shutterDenom).toLong()
+            var ns = cfg.shutterNs()
             chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.let {
                 ns = ns.coerceIn(it.lower, it.upper)
             }
@@ -1915,7 +1934,7 @@ class CameraController(
         if (faceCountNow() > 2) return 0f
         if (isFrontCamera(cfg.cameraId)) return 11f
         if (isUltrawideActive() && cfg.cameraId != "5") return 0f
-        val f = oldSliderFraction() ?: return 0f
+        val f = portraitFraction() ?: return 0f
         val p = 1f - f
         if (p < 0.50f || p > 0.90f) return 0f
         var pct = 25f * ((0.90f - p) / 0.40f).coerceIn(0f, 1f)
@@ -2410,7 +2429,7 @@ class CameraController(
         val flash = capture && flashAvail && cfg.flashMode != 0
         if (photoManualExposure()) {
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
-            var ns = (1e9 / cfg.shutterDenom).toLong()
+            var ns = cfg.shutterNs()
             chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.let { ns = ns.coerceIn(it.lower, it.upper) }
             b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, ns)
             b.set(CaptureRequest.SENSOR_SENSITIVITY, cfg.iso.coerceIn(isoRange.lower, isoRange.upper))
@@ -2676,7 +2695,7 @@ class CameraController(
         var e0: Long
         var s0: Int
         if (photoManualExposure()) {
-            e0 = (1e9 / cfg.shutterDenom).toLong()
+            e0 = cfg.shutterNs()
             s0 = cfg.iso
         } else {
             e0 = liveExpNs
@@ -3221,7 +3240,13 @@ class CameraController(
      * fused picture exactly as for a normal photo. Without effects the fused picture is saved with an Ultra HDR gain map;
      * with effects the gain map would no longer match the pixels, so a standard JPEG is saved.
      */
-    private fun processHdr(sh: Shot, base: String): Uri? {
+    private fun processHdr(sh: Shot, base: String): Uri? = try {
+        processHdrFrames(sh, base)
+    } finally {
+        PhotoGpuProcessor.releaseGl() // its full-size textures would otherwise stay allocated until the next photo
+    }
+
+    private fun processHdrFrames(sh: Shot, base: String): Uri? {
         if (!needsPixelWork(sh)) {
             fuseAndSave(sh, base)?.let { return it }
             // fusion failed (e.g. out of memory): the 0 EV frame untouched

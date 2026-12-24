@@ -51,6 +51,9 @@ class GlVideoRecorder(
     private lateinit var vEnc: MediaCodec
     private var aEnc: MediaCodec? = null
     private var audio: AudioRecord? = null
+    private val dsp = AudioDsp(48_000)
+    private var pcm = ShortArray(2048)
+    @Volatile private var audioFailed = false
     private var muxer: MediaMuxer? = null
     private var vFormat: MediaFormat? = null
     private var aFormat: MediaFormat? = null
@@ -229,9 +232,10 @@ class GlVideoRecorder(
         if (muxStarted) return
         val m = muxer ?: return
         val vf = vFormat ?: return
-        if (needAudio && aFormat == null) return
+        val withAudio = needAudio && !audioFailed
+        if (withAudio && aFormat == null) return
         vTrack = m.addTrack(vf)
-        if (needAudio) aTrack = m.addTrack(aFormat!!)
+        if (needAudio && !audioFailed) aTrack = m.addTrack(aFormat!!)
         m.start()
         muxStarted = true
         val p = ArrayList(pendingV)
@@ -285,7 +289,7 @@ class GlVideoRecorder(
             m.setOrientationHint(orientationHint)
             location?.let { try { m.setLocation(it.first, it.second) } catch (_: Exception) {} }
             vTrack = m.addTrack(vFormat!!)
-            if (needAudio) aTrack = m.addTrack(aFormat!!)
+            if (needAudio && !audioFailed) aTrack = m.addTrack(aFormat!!)
             m.start()
             muxer = m
             baseUs = keyUs
@@ -358,7 +362,13 @@ class GlVideoRecorder(
                         if (n > 0) {
                             val sb = ib.duplicate().order(java.nio.ByteOrder.nativeOrder()).asShortBuffer()
                             var pk = 0
-                            for (k in 0 until n / 2) { val a = abs(sb.get(k).toInt()); if (a > pk) pk = a }
+                            val count = n / 2
+                            if (pcm.size < count) pcm = ShortArray(count)
+                            sb.get(pcm, 0, count)
+                            dsp.process(SoundStudio.settings, pcm, count) // Sound Studio: EQ, gain, gate, peak ceiling
+                            sb.clear()
+                            sb.put(pcm, 0, count)
+                            for (k in 0 until count) { val a = abs(pcm[k].toInt()); if (a > pk) pk = a }
                             if (pk > peak.get()) peak.set(pk)
                             val ptsUs = (anchorNs + frames * 1_000_000_000L / rate) / 1000L
                             frames += n / 2
@@ -389,6 +399,10 @@ class GlVideoRecorder(
                 }
             }
         } catch (e: Exception) {
+            // carry on without sound if the file hasn't started yet, so the video is not thrown away
+            synchronized(lock) {
+                if (!muxStarted) { audioFailed = true; startMuxerIfReady() }
+            }
             onError("Audio encoder: ${e.message}")
         }
         aDone = true

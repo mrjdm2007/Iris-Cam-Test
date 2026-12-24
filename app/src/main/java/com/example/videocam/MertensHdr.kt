@@ -159,8 +159,7 @@ object MertensHdr {
         val out = Bitmap.createBitmap(ow, oh, Bitmap.Config.ARGB_8888)
         val sources = jpegs.map { JpegSource(it, fw, fh) }
         try {
-            // only for small brackets: each whole frame costs width x height x 4 bytes while blending
-            if (sources.size <= 2) Perf.parallelFor(sources.size) { sources[it].preload() }
+            // frames stay as JPEG and are decoded a strip at a time: whole decodes cost width x height x 4 bytes each
             val srcArr = Array<MertensSource>(sources.size) { sources[it] }
             // the blend of the full-size frames runs on the GPU; the CPU loop is the fallback if the GPU can't do it
             val onGpu = MertensGpuPyr.render(srcArr, prep, rot, out) || MertensGpu.render(srcArr, prep, rot, out)

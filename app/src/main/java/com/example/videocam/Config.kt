@@ -61,6 +61,7 @@ data class Config(
     var ev: Int = 0,                 // exposure compensation in camera steps (auto mode)
     var afFast: Boolean = false,
     var faceAf: Boolean = true,
+    var shutterAngle: Float = 0f,    // video: 0 = use shutterDenom, else degrees (follows the frame rate)
     var micId: Int = -1,
     var audioSource: Int = 0,        // 0 = camcorder, 1 = mic, 2 = unprocessed
     var grid: Int = 7,
@@ -149,6 +150,13 @@ data class Config(
     var purkinje: Int = 0,               // Purkinje shift (mesopic low-light colour shift): 0 off, 1..3
     var ver: Int = 24
 ) {
+    private fun angleOn() = shutterAngle > 0f && mode == 0
+
+    fun shutterNs(): Long = if (angleOn()) (1e9 * shutterAngle / (360.0 * fps)).toLong() else (1e9 / shutterDenom).toLong()
+
+    /** The "1/x" shown on screen for the manual shutter. */
+    fun shownShutterDenom(): Int = if (angleOn()) Math.round(360f * fps / shutterAngle) else shutterDenom
+
     fun copyFrom(o: Config) {
         cameraId = o.cameraId
         hiddenUi = o.hiddenUi
@@ -169,6 +177,7 @@ data class Config(
         ev = o.ev
         afFast = o.afFast
         faceAf = o.faceAf
+        shutterAngle = o.shutterAngle
         micId = o.micId
         audioSource = o.audioSource
         grid = o.grid
@@ -278,6 +287,7 @@ data class Config(
         .put("ev", ev)
         .put("afFast", afFast)
         .put("faceAf", faceAf)
+        .put("shutterAngle", shutterAngle.toDouble())
         .put("micId", micId)
         .put("audioSource", audioSource)
         .put("grid", grid)
@@ -447,6 +457,7 @@ data class Config(
                 ev = o.optInt("ev", d.ev),
                 afFast = o.optBoolean("afFast", d.afFast),
                 faceAf = if (oldVersion < 7) true else o.optBoolean("faceAf", d.faceAf),
+                shutterAngle = o.optDouble("shutterAngle", 0.0).toFloat(),
                 micId = o.optInt("micId", d.micId),
                 audioSource = o.optInt("audioSource", d.audioSource),
                 grid = o.optInt("grid", d.grid),
