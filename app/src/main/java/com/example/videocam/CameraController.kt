@@ -142,6 +142,8 @@ class CameraController(
         var image: Image? = null // RAW only
         var result: TotalCaptureResult? = null
         var logId = 0 // LOG layer applied before the look
+        var fast = false // Fast moving objects: skip the extra detail pass
+        var fromBuffer = false // taken from the frame buffer: not yet turned upright
         val jpegs = ArrayList<ByteArray>()
         var started = false
         var detectedFaceCount: Int = 0
@@ -240,7 +242,7 @@ class CameraController(
      * and 0.75 s when a standby cut-out of the live preview was ready for the shot (half of the work was already done).
      */
     private fun cooldownFor(haveCutout: Boolean): Long =
-        if (!cutoutEffectsOn()) 0L else if (haveCutout) 750L else 1_250L
+        if (cfg.fastMovingObjects || !cutoutEffectsOn()) 0L else if (haveCutout) 750L else 1_250L
 
     val captureCooldownActive: Boolean
         get() = lastCooldownMs > 0L && SystemClock.elapsedRealtime() - lastCaptureStartedAt < lastCooldownMs
@@ -1180,6 +1182,7 @@ class CameraController(
         } catch (_: Exception) {
         }
         reader = null
+        zsl?.let { old -> zsl = null; cbHandler.post { old.close() } }
         synchronized(lock) {
             try {
                 shot?.image?.close()
@@ -1855,6 +1858,7 @@ class CameraController(
             r: CaptureRequest,
             res: TotalCaptureResult
         ) {
+            lastResult = res
             res.get(CaptureResult.SENSOR_TIMESTAMP)?.let { trackSensorDrops(it) }
             if (cfg.highlightMeter) {
                 if (!recording && !cfg.manualExposure) adjustHighlights() // exposure is held while recording
@@ -2009,7 +2013,7 @@ class CameraController(
         val maxPct = portraitMaxPct()
         // Smart: blur radius fixed at the 12% maximum, strength 0..1 of it. Manual: the radius is the chosen amount
         // and the strength is simply on (1) whenever a face is there.
-        c.bgToneLevel = cfg.bgToneLevel
+        c.bgToneLevel = if (cfg.mode == 1) cfg.bgToneLevel else 0
         c.blurAmount = if (cfg.portraitSmart) maxPct / 100f else (cfg.portraitVideoBlur.coerceIn(1, 100) / 100f)
         val wantStrength = if (cfg.portraitSmart) (wantPct / maxPct).coerceIn(0f, 1f) else if (wantPct > 0f) 1f else 0f
         // right after the record button the usual 250 ms "face seen" wait is skipped and the blur rolls in quickly (the gates stay)
@@ -2024,7 +2028,7 @@ class CameraController(
         grade.pStrength = if (grade.exact) pvStrength else 0f
         grade.pBlur = c.blurAmount
         grade.pMatte = edgeRefine
-        val bl = cfg.bgToneLevel
+        val bl = if (cfg.mode == 1) cfg.bgToneLevel else 0
         grade.bgTone = if (bl > 0) floatArrayOf(BgTone.sat(bl), BgTone.gain(bl), BgTone.contrast(bl), BgTone.LIFT) else floatArrayOf(1f, 1f, 1f, 0f)
         c.portraitFace = pvTarget > 0f
         // No cut-out analysis at all while the wanted blur is 0%
@@ -2234,6 +2238,7 @@ class CameraController(
 
     fun updateRepeating() {
         val s = session ?: return
+        if (cfg.mode == 1 && (zsl != null) != zslWanted()) { reconfigure(); return }
         try {
             val b = currentBuilder() ?: return
             if (s is CameraConstrainedHighSpeedCaptureSession) {
@@ -2312,6 +2317,58 @@ class CameraController(
         return if (isFront(cfg.cameraId)) (sensor + deg) % 360 else (sensor - deg + 360) % 360
     }
 
+    // ---------- Fast moving objects: zero shutter lag from a rolling full-size frame ----------
+    @Volatile private var zsl: ZslBuffer? = null
+    private var zslFailed = HashSet<String>() // lenses that refused the full-size stream
+    private var lastResult: TotalCaptureResult? = null
+    private var zslExpNs = 4_000_000L
+    private var zslIso = 400
+
+    private fun zslWanted(): Boolean = cfg.mode == 1 && cfg.fastMovingObjects && effMode() == 0 && cfg.scene == 0 &&
+        cfg.flashMode == 0 && cfg.filterId != CineLut.RAW_MONO && cfg.cameraId !in zslFailed
+
+    /** True when a press can be served from the frame buffer. */
+    val zslReady: Boolean get() = zsl != null && zslWanted()
+
+    private fun zslSize(): Size {
+        val cap = captureSize()
+        val all = map?.getOutputSizes(ImageFormat.YUV_420_888)?.toList() ?: emptyList()
+        val fits = all.filter { it.width.toLong() * it.height <= 16_500_000L }
+        val ar = cap.width.toFloat() / cap.height
+        return fits.firstOrNull { it == cap }
+            ?: fits.filter { abs(it.width.toFloat() / it.height - ar) < 0.03f }.maxByOrNull { it.width.toLong() * it.height }
+            ?: fits.maxByOrNull { it.width.toLong() * it.height }
+            ?: cap
+    }
+
+    private fun openZsl(): ZslBuffer {
+        val size = zslSize()
+        val light = (liveIso.takeIf { it > 0 } ?: 400).toDouble() * (liveExpNs.takeIf { it > 0L } ?: 8_000_000L)
+        setZslExposure(light)
+        return ZslBuffer(size.width, size.height, cbHandler) { meterZsl(it) }
+    }
+
+    /** 1/250 s where the light allows: shorter in bright light, up to 1/125 s in dim light. */
+    private fun setZslExposure(light: Double) {
+        val er = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return
+        val base = 4_000_000L.coerceIn(er.lower, er.upper)
+        val top = min(3200, isoRange.upper).coerceAtLeast(isoRange.lower)
+        val iso = (light / base).roundToInt().coerceIn(isoRange.lower, top)
+        zslIso = iso
+        zslExpNs = (light / iso).toLong().coerceIn(er.lower, maxOf(er.lower, min(8_000_000L, er.upper)))
+    }
+
+    /** The camera's auto exposure can't hold a fast shutter, so brightness is steered from the frames. */
+    private fun meterZsl(mean: Float) {
+        if (photoManualExposure() || aeLock) return
+        val target = (110.0 * Math.pow(2.0, cfg.ev * evStepEv / 2.2)).coerceIn(25.0, 225.0)
+        val factor = Math.pow(target / mean.coerceAtLeast(2f), 1.1).coerceIn(0.5, 2.0)
+        if (abs(factor - 1.0) < 0.08) return
+        val before = Pair(zslIso, zslExpNs)
+        setZslExposure(zslIso.toDouble() * zslExpNs * factor)
+        if (before != Pair(zslIso, zslExpNs)) handler.post { updateRepeating() }
+    }
+
     private fun configurePhoto(cd: CameraDevice) {
         cfg.iso = cfg.iso.coerceIn(isoRange.lower, isoRange.upper)
         cfg.ev = cfg.ev.coerceIn(evRange.lower, evRange.upper)
@@ -2337,6 +2394,8 @@ class CameraController(
         val rd = ImageReader.newInstance(cap.width, cap.height, captureFormat(), 8)
         rd.setOnImageAvailableListener({ r -> onImage(r) }, cbHandler)
         reader = rd
+        val buffer = if (zslWanted()) runCatching { openZsl() }.onFailure { zslFailed.add(cfg.cameraId) }.getOrNull() else null
+        zsl = buffer
         ui.onPreviewSize(ps.width, ps.height)
 
         val my = ++gen
@@ -2361,13 +2420,21 @@ class CameraController(
 
             override fun onConfigureFailed(s: CameraCaptureSession) {
                 s.close()
+                if (buffer != null) {
+                    // this lens can't stream full-size frames: go back to the normal photo session
+                    zslFailed.add(cfg.cameraId)
+                    ui.onMessage("This lens can't buffer frames: using the normal shutter")
+                    finishConfiguration()
+                    handler.post { reconfigure() }
+                    return
+                }
                 ui.onMessage("Camera rejected this lens / photo format combination")
                 finishConfiguration()
             }
         }
         try {
             @Suppress("DEPRECATION")
-            cd.createCaptureSession(listOf(preview, rd.surface), cb, handler)
+            cd.createCaptureSession(listOf(preview, buffer?.surface ?: rd.surface), cb, handler)
         } catch (e: Exception) {
             ui.onMessage("Session error: ${e.message}")
             finishConfiguration()
@@ -2497,7 +2564,13 @@ class CameraController(
         val preview = previewSurface ?: return null
         val b = cd.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
         b.addTarget(preview)
+        zsl?.let { b.addTarget(it.surface) }
         applyPhotoControls(b, false)
+        if (zsl != null && !photoManualExposure()) {
+            b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, zslExpNs)
+            b.set(CaptureRequest.SENSOR_SENSITIVITY, zslIso)
+        }
         return b
     }
 
@@ -2545,8 +2618,10 @@ class CameraController(
             if (longEndAt != 0L) cancelCapture()
             return
         }
-        if (jobCount.get() >= 3) { // three photos are already waiting / being processed
-            ui.onMessage("3 photos are still processing: wait a moment")
+        // Fast moving objects: queued shots are only JPEG data in memory, so more can wait their turn
+        val queueLimit = if (cfg.fastMovingObjects) 8 else 3
+        if (jobCount.get() >= queueLimit) {
+            ui.onMessage("$queueLimit photos are still processing: wait a moment")
             return
         }
         val s = session ?: return
@@ -2567,6 +2642,19 @@ class CameraController(
         handler.postDelayed({ if (!busy) ui.onBusy(false) }, if (lastCooldownMs > 0L) lastCooldownMs else 250L)
         val useFlash = flashAvail && cfg.flashMode != 0 && cfg.photoExposureMode == 0 && cfg.scene == 0 && effMode() != 2 &&
             (cfg.flashMode == 1 || liveIso >= 400 || liveExpNs > 25_000_000L) // AUTO: only when the scene is dark enough to need it
+        val buffer = zsl
+        if (buffer != null && zslReady) {
+            cbHandler.post {
+                val frame = runCatching { buffer.take() }.getOrNull()
+                handler.post {
+                    if (frame == null) {
+                        ui.onMessage("No frame yet: press again")
+                        finishBusy()
+                    } else doCapture(allowHighIso, frame)
+                }
+            }
+            return
+        }
         if (useFlash) runFlashSequence(allowHighIso) else doCapture(allowHighIso)
     }
 
@@ -2801,7 +2889,7 @@ class CameraController(
         b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF)
     }
 
-    private fun doCapture(allowHighIso: Boolean) {
+    private fun doCapture(allowHighIso: Boolean, buffered: ZslBuffer.Frame? = null) {
         val cd = device
         val s = session
         val rd = reader
@@ -2810,8 +2898,8 @@ class CameraController(
             return
         }
         try {
-            val fmt = captureFormat()
-            if (cfg.photoFormat == 3 && ultraHdrAvailable && fmt != ImageFormat.JPEG_R) {
+            val fmt = if (buffered != null) ImageFormat.JPEG else captureFormat()
+            if (buffered == null && cfg.photoFormat == 3 && ultraHdrAvailable && fmt != ImageFormat.JPEG_R) {
                 handler.post { ui.onMessage("Photo processing is active; using standard JPEG for this shot instead of native Ultra HDR.") }
             }
             val plan = scenePlan()
@@ -2877,6 +2965,7 @@ class CameraController(
             )
             if (modnetPhoto() && sh.autoPortraitConfirmed && sh.portraitBlurPercent > 0) ModNetMatte.preload() // compile while the shot is taken
             sh.denoiseMode = cfg.denoiseMode
+            sh.fast = cfg.fastMovingObjects
             sh.logId = if (cfg.sensorOutput) 0 else cfg.logInFile(cfg.filterId)
             sh.iso = if (bracket != null) bracket.iso[hdrRefIndex(bracket.exp.size)] else if (photoManualExposure()) cfg.iso else liveIso
             if (cfg.eyeRadialBlur && cfg.mode == 1 && eyeNx >= 0f && SystemClock.elapsedRealtime() - eyeAtMs < 4_000L) sh.eye = floatArrayOf(eyeNx, eyeNy)
@@ -2892,6 +2981,29 @@ class CameraController(
             if (plan != null && plan.expNs * reqs.size >= 1_500_000_000L) {
                 longEndAt = SystemClock.elapsedRealtime() + (plan.expNs * reqs.size) / 1_000_000L + 800L
                 handler.post(longTick)
+            }
+            if (buffered != null) {
+                // the picture is already here: hand it to the normal pipeline without asking the camera for another
+                val quality = cfg.photoQuality.coerceIn(50, 100)
+                sh.fromBuffer = true
+                sh.iso = if (photoManualExposure()) cfg.iso else zslIso
+                cbHandler.post {
+                    val bytes = runCatching { buffered.jpeg(quality) }.getOrNull()
+                    synchronized(lock) {
+                        val res = lastResult
+                        if (bytes == null || res == null || shot !== sh) {
+                            if (shot === sh) shot = null
+                            handler.post { ui.onMessage("Couldn't save that frame") }
+                            finishBusy()
+                        } else {
+                            sh.jpegs.add(bytes)
+                            sh.result = res
+                            sh.completedResults = 1
+                            maybeProcess()
+                        }
+                    }
+                }
+                return
             }
             if (reqs.size == 1) s.capture(reqs[0], captureCb, cbHandler) else s.captureBurst(reqs, captureCb, cbHandler)
         } catch (e: Exception) {
@@ -3069,9 +3181,9 @@ class CameraController(
             }
         }
         // Subtle GPU denoise and detail recovery for photos already using an effect pipeline.
-        if ((sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 ||
+        if (!sh.fast && ((sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 ||
             sh.bw || sh.photoLook != 0 || sh.backgroundColorShift ||
-            sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh) || sh.eye != null) {
+            sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh) || sh.eye != null)) {
             // Portraits: no denoise (it smoothed skin and made the face look soft) and a firmer detail pass instead.
             val portraitShot = sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh)
             val detailed = PhotoGpuProcessor.enhanceDetails(out, 0f, if (portraitShot) 0.24f else 0.12f)
@@ -3206,7 +3318,7 @@ class CameraController(
                     out.recycle()
                     u
                 } else {
-                    saveBytes(bytes, "$base.jpg", sh)
+                    saveBytes(if (sh.fromBuffer) uprightJpeg(bytes, sh.rotDeg) else bytes, "$base.jpg", sh)
                 }
             }
         } catch (t: Throwable) {

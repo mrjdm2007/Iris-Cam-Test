@@ -204,6 +204,31 @@ object Ui {
 
     // ---------- dialogs ----------
 
+    /** Panels and pages on screen now; anything opened on top of one gets a BACK button. */
+    var openPanels = 0
+        private set
+    const val BACK_BLUE = 0xFF8AB4F8.toInt()
+
+    /** Counts [dialog] as open until its window goes away. Call once, after show(). */
+    fun track(dialog: android.app.Dialog) {
+        openPanels++
+        dialog.window?.decorView?.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) {
+                v.removeOnAttachStateChangeListener(this)
+                openPanels = (openPanels - 1).coerceAtLeast(0)
+            }
+        })
+    }
+
+    fun backButton(c: android.content.Context, dialog: android.app.Dialog): android.widget.TextView =
+        text(c, "< BACK", 14f, BACK_BLUE, bold = true).apply {
+            setPadding(dp(c, 20), dp(c, 14), dp(c, 20), dp(c, 10))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { dialog.dismiss() }
+        }
+
     /** Places a shown dialog as a side sheet (landscape) or bottom sheet (portrait); a tap outside closes it. */
     fun sheet(dialog: android.app.Dialog) {
         val w = dialog.window ?: return
@@ -217,6 +242,20 @@ object Ui {
         w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         w.setDimAmount(0.35f)
         dialog.setCanceledOnTouchOutside(true)
+        w.setWindowAnimations(if (landscape) R.style.SheetSide else R.style.SheetBottom)
+        if (openPanels > 0) {
+            // opened from a panel: put BACK above the dialog's own content
+            val content = w.findViewById<android.view.ViewGroup>(android.R.id.content)
+            val body = content?.getChildAt(0)
+            if (content != null && body != null) {
+                content.removeView(body)
+                val col = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+                col.addView(backButton(c, dialog), LinearLayout.LayoutParams(WRAP, WRAP))
+                col.addView(body, LinearLayout.LayoutParams(MATCH, 0, 1f))
+                content.addView(col, android.view.ViewGroup.LayoutParams(MATCH, MATCH))
+            }
+        }
+        track(dialog)
     }
 
     /** A pick-one list in the app's style: one rounded row per choice. Replaces the plain system list dialog. */

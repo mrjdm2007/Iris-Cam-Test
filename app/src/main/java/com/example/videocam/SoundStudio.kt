@@ -42,13 +42,16 @@ object FullPage {
         fun render() {
             val y = scroll.scrollY
             col.removeAllViews()
-            col.addView(text(a, "←  $title", 22f).apply { setPadding(0, dp(a, 8), 0, dp(a, 8)); setOnClickListener { dlg.dismiss() } })
+            col.addView(Ui.backButton(a, dlg).apply { setPadding(0, dp(a, 8), dp(a, 20), dp(a, 8)) })
+            col.addView(text(a, title, 22f).apply { setPadding(0, 0, 0, dp(a, 8)) })
             fill(col, dlg)
             scroll.post { scroll.scrollTo(0, y) }
         }
         dlg.setContentView(scroll)
         val listener = ViewTreeObserver.OnWindowFocusChangeListener { focused -> if (focused) render() }
+        dlg.window?.setWindowAnimations(R.style.SheetPage)
         dlg.show()
+        Ui.track(dlg)
         render()
         dlg.window?.decorView?.viewTreeObserver?.addOnWindowFocusChangeListener(listener)
         return dlg

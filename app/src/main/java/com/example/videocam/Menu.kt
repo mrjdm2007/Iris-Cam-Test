@@ -104,7 +104,9 @@ object Menu {
             background = if (fullScreen) ColorDrawable(Ui.BG) else Ui.rounded(a, Ui.BG, 24f, Ui.STROKE)
             fitsSystemWindows = fullScreen
         }
-        val head = LinearLayout(a).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(24), dp(14), dp(12), dp(4)) }
+        val nested = Ui.openPanels > 0
+        if (nested) page.addView(Ui.backButton(a, dlg), LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP))
+        val head = LinearLayout(a).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(24), if (nested) 0 else dp(14), dp(12), dp(4)) }
         head.addView(Ui.text(a, title, 22f, Ui.TEXT, bold = true), LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
         head.addView(Ui.text(a, "✕", 18f, Ui.MUTED).apply {
             setPadding(dp(14), dp(10), dp(14), dp(10))
@@ -142,7 +144,9 @@ object Menu {
             }
         }
         dlg.setCanceledOnTouchOutside(true)
+        dlg.window?.setWindowAnimations(if (fullScreen) R.style.SheetPage else if (landscape) R.style.SheetSide else R.style.SheetBottom)
         dlg.show()
+        Ui.track(dlg)
         render()
         // a choice list opened from a row changes a value: redraw when this menu is in front again
         dlg.window?.decorView?.viewTreeObserver?.addOnWindowFocusChangeListener(

@@ -1037,16 +1037,18 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 showBokehEnhancementDialog()
             }, LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(0, 0, 0, dp(8)) })
         }
-        val toneDetail = if (cfg.bgToneLevel > 0) "ON · " + BgTone.NAMES[cfg.bgToneLevel] else "OFF · Blends hair edges into the blurred background (portrait blur)"
-        box.addView(panelAction("SUBTLE BACKGROUND DESATURATION", toneDetail) {
-            choose("Subtle background desaturation", BgTone.NAMES.mapIndexed { i, n -> (if (cfg.bgToneLevel == i) "✓ " else "") + n }) {
-                cfg.bgToneLevel = it
-                cfgDirty = true
-                store.save("last", cfg)
-                dlgRef[0]?.dismiss()
-                showLooksDialog()
-            }
-        }, LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(0, 0, 0, dp(8)) })
+        if (cfg.mode == 1) {
+            val toneDetail = if (cfg.bgToneLevel > 0) "ON · " + BgTone.NAMES[cfg.bgToneLevel] else "OFF · Blends hair edges into the blurred background (portrait blur)"
+            box.addView(panelAction("SUBTLE BACKGROUND DESATURATION", toneDetail) {
+                choose("Subtle background desaturation", BgTone.NAMES.mapIndexed { i, n -> (if (cfg.bgToneLevel == i) "✓ " else "") + n }) {
+                    cfg.bgToneLevel = it
+                    cfgDirty = true
+                    store.save("last", cfg)
+                    dlgRef[0]?.dismiss()
+                    showLooksDialog()
+                }
+            }, LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(0, 0, 0, dp(8)) })
+        }
         box.addView(panelAction("Import .cube LUT…", "Use any free 3D LUT on photos and video") { pickCube() },
             LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(0, 0, 0, dp(8)) })
         box.addView(currentLut)
@@ -1531,7 +1533,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         g.pBlur = (pct / 100f).coerceIn(0f, 1f)
         g.pMatte = false
-        val bl = cfg.bgToneLevel
+        val bl = if (cfg.mode == 1) cfg.bgToneLevel else 0
         g.bgTone = if (bl > 0) floatArrayOf(BgTone.sat(bl), BgTone.gain(bl), BgTone.contrast(bl), BgTone.LIFT) else floatArrayOf(1f, 1f, 1f, 0f)
         g.pStrength = 1f
     }
@@ -2058,6 +2060,18 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // ----- record, thumbnail -----
         recBtn = View(this)
         recBtn.setOnClickListener { shutterHaptic(recBtn); toggleRec() }
+        // Fast moving objects: act the moment the finger lands, so the buffered frame is the one from just before
+        var firedOnDown = false
+        recBtn.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    firedOnDown = cfg.mode == 1 && cfg.timer == 0 && cam.zslReady
+                    if (firedOnDown) { shutterHaptic(recBtn); toggleRec() }
+                    firedOnDown
+                }
+                else -> firedOnDown
+            }
+        }
         setRecLook(false)
         drag("rec", recBtn, dp(64), dp(64), Gravity.END or Gravity.BOTTOM, 0, 0, dp(88), dp(16))
 
@@ -2429,7 +2443,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val h = (kids + gear).maxOf { planSize(it.key)[1] }.coerceAtLeast(dp(36))
         val gap = dp(6)
         val gw = planSize(gear.key)[0].coerceAtLeast(dp(44))
-        val others = frames.filter { it !== gear && it.key !in toolOrder && it.visibility == View.VISIBLE && it.width > 0 }
+        val others = frames.filter { it !== gear && it.key !in toolOrder && it.key != "toolFast" && it.visibility == View.VISIBLE && it.width > 0 }
         fun free(x: Int, y: Int) = others.none { o ->
             x < o.x + o.width + gap && x + gw > o.x - gap && y < o.y + o.height + gap && y + h > o.y - gap
         }
@@ -2452,6 +2466,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         if (!isPortrait()) (defaultPlan ?: computePlan().also { defaultPlan = it })["toolMore"]?.let { x0 = it[0]; y0 = it[1] }
         place(gear, x0, y0)
+        frames.firstOrNull { it.key == "toolFast" && it.visibility == View.VISIBLE }?.let { place(it, x0 + gw + gap, y0) }
         val rows = ((y0 - top) / (h + gap)).coerceAtLeast(1)
         val cols = ((kids.size + rows - 1) / rows).coerceAtLeast(1)
         // keep the whole grid on screen when the button sits towards the right
@@ -2473,7 +2488,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         bg.pivotX = 0f; bg.pivotY = bh.toFloat()
     }
     /** Something in the drawer is switched on: the closed settings button shows a small amber dot. */
-    private fun toolsActive(): Boolean = cfg.fastMovingObjects || cfg.filterId > 0 || cfg.logId > 0 || (if (cfg.mode == 0) cfg.portraitVideo else cfg.portraitPhotoModeEnabled)
+    private fun toolsActive(): Boolean = cfg.filterId > 0 || cfg.logId > 0 || (if (cfg.mode == 0) cfg.portraitVideo else cfg.portraitPhotoModeEnabled)
 
     private fun updateMoreLabel() {
         if (!::tMore.isInitialized) return
@@ -2488,7 +2503,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         tMore.background = chipBg(toolsOpen)
         tMore.contentDescription = if (toolsOpen) "Close settings tools" else "Open settings tools"
     }
-    private val toolOrder = listOf("toolMore", "toolLog", "toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer", "toolFast", "toolHdr", "toolPreview")
+    private val toolOrder = listOf("toolMore", "toolLog", "toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer", "toolHdr", "toolPreview")
     private var chromeBottomPx = 0
     private var statusBlockPx = 0
     private var defaultPlan: Map<String, IntArray>? = null
@@ -3658,7 +3673,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     /** Safety net for saved / odd layouts: when two visible panels overlap, the less important one goes back to its default slot. */
     private fun resolveOverlaps() {
         if (editing || !::root.isInitialized || root.width <= 0) return
-        val vis = frames.filter { it.key !in toolOrder && it.visibility == View.VISIBLE && it.width > 0 }
+        val vis = frames.filter { it.key !in toolOrder && it.key != "toolFast" && it.visibility == View.VISIBLE && it.width > 0 }
         fun rect(f: DragFrame): android.graphics.RectF {
             val sw = f.width * f.scaleX; val sh = f.height * f.scaleY
             val l = f.x + (f.width - sw) / 2f; val t = f.y + (f.height - sh) / 2f
@@ -4253,7 +4268,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             Menu.Section("Colour", listOf("Highlight roll-off", "Purkinje")),
             Menu.Section("Device", listOf("Performance", "Laptop monitor", "Phone capabilities", "Settings guide"))
         ), fullScreen = false, searchable = false,
-            closesMenu = { l -> listOf("Settings", "Sound studio", "Edit layout", "Dolly zoom box").any { l == it || l.startsWith("$it:") } }) { toolsItems() }
+            closesMenu = { l -> listOf("Edit layout", "Dolly zoom box").any { l == it || l.startsWith("$it:") } }) { toolsItems() }
     }
 
     private fun showImageMenu() {
@@ -4310,7 +4325,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
         },
         "HDR frames: ${cfg.hdrFrames}" to {
-            choose("HDR frames (Mertens)", listOf("2 frames (-0.6, 0 EV)", "3 frames (-0.8, 0, +0.6 EV)", "4 frames (-1.6, -0.7, 0, +0.7 EV) · default", "5 frames (-1.8, -0.9, 0, +0.8, +1.5 EV)", "6 frames (-2.2, -1.4, -0.7, 0, +0.8, +1.6 EV)")) {
+            choose("HDR frames (Mertens)", listOf("2 frames (-0.8, 0 EV)", "3 frames (-0.8, 0, +0.6 EV)", "4 frames (-1.6, -0.7, 0, +0.7 EV) · default", "5 frames (-1.8, -0.9, 0, +0.8, +1.5 EV)", "6 frames (-2.2, -1.4, -0.7, 0, +0.8, +1.6 EV)")) {
                 cfg.hdrFrames = it + 2
                 cfgDirty = true
                 store.save("last", cfg)
