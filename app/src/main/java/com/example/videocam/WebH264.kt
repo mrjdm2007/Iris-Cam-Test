@@ -40,6 +40,7 @@ class WebH264(
         var current: List<Int> = emptyList()
         val inFlight = AtomicInteger(0)
         var max1080 = true
+        var high = true
         var pingAt = 0L
         var sentAt = System.currentTimeMillis()
 
@@ -80,20 +81,23 @@ class WebH264(
                     inFlight.set(0)
                     val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
                         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                        setInteger(MediaFormat.KEY_BIT_RATE, if (p == 1080) 12_000_000 else 7_000_000)
+                        setInteger(MediaFormat.KEY_BIT_RATE, if (p == 1080) 20_000_000 else 12_000_000)
                         setInteger(MediaFormat.KEY_FRAME_RATE, 30)
                         setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
                         setInteger(MediaFormat.KEY_PRIORITY, 0)
                         setInteger(MediaFormat.KEY_LATENCY, 1)
                         if (android.os.Build.VERSION.SDK_INT >= 29) setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
                     }
+                    if (high) { // High profile: visibly sharper than the default at the same bitrate
+                        f.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
+                        f.setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel41)
+                    }
                     val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                     codec = c
                     try {
                         c.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                     } catch (e: Exception) {
-                        if (p != 1080) throw e
-                        max1080 = false
+                        if (high) high = false else if (p == 1080) max1080 = false else throw e
                         release()
                         continue
                     }

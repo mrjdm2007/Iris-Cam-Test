@@ -3,7 +3,6 @@ package com.example.videocam
 import android.app.Activity
 import android.content.res.Configuration
 import android.graphics.Color
-import android.graphics.SurfaceTexture
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaCodec
 import android.media.MediaFormat
@@ -22,7 +21,9 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
 
     private val root = LinearLayout(a).apply { setBackgroundColor(Color.BLACK) }
     private val stage = FrameLayout(a)
-    private val view = TextureView(a)
+    private val view = SurfaceView(a) // goes to the screen with less delay than a TextureView
+    private val hevcDecoder = Codecs.hardwareHevc(false)
+    @Volatile private var hevcFailed = false
     private val panel = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(18))
         background = GradientDrawable().apply { setColor(Ui.CARD); val r = dp(24).toFloat(); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f) } }
     private val top = text("", 14f)
@@ -68,7 +69,7 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         override fun run() {
             if (!active) return
             if (control.alive && System.currentTimeMillis() - seen > 5000) control.close()
-            else if (waiting) control.send(BtLink.WANT_VIDEO, byteArrayOf(if (video?.alive == true) 0 else 1))
+            else if (waiting) control.send(BtLink.WANT_VIDEO, byteArrayOf(if (video?.alive == true) 0 else 1, if (hevcDecoder && !hevcFailed) 1 else 0))
             root.postDelayed(this, 1500)
         }
     }
@@ -137,12 +138,11 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
             override fun onStartTrackingTouch(s: SeekBar) { dragging = true }
             override fun onStopTrackingTouch(s: SeekBar) { send(true); dragging = false }
         })
-        view.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-            override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) { surface = Surface(t); requestVideo() }
-            override fun onSurfaceTextureSizeChanged(t: SurfaceTexture, w: Int, h: Int) {}
-            override fun onSurfaceTextureDestroyed(t: SurfaceTexture): Boolean { releaseDecoder(); surface = null; return true }
-            override fun onSurfaceTextureUpdated(t: SurfaceTexture) {}
-        }
+        view.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(h: SurfaceHolder) { surface = h.surface; requestVideo() }
+            override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) {}
+            override fun surfaceDestroyed(h: SurfaceHolder) { releaseDecoder(); surface = null }
+        })
         a.window.attributes = a.window.attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
         arrange()
         a.setContentView(root)
@@ -337,7 +337,6 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         val turned = deg % 180 != 0
         val s = minOf(stage.width.toFloat() / (if (turned) h else w), stage.height.toFloat() / (if (turned) w else h))
         view.layoutParams = FrameLayout.LayoutParams((w * s).toInt(), (h * s).toInt(), Gravity.CENTER)
-        view.rotation = deg.toFloat()
     }
 
     @Synchronized
@@ -346,8 +345,11 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         val out = surface ?: return
         releaseDecoder()
         val b = ByteBuffer.wrap(c)
-        val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, b.getInt(0), b.getInt(4))
-        f.setByteBuffer("csd-0", ByteBuffer.wrap(c, 12, c.size - 12).slice())
+        val hevc = b.getInt(12) == 1
+        val mime = if (hevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+        val f = MediaFormat.createVideoFormat(mime, b.getInt(0), b.getInt(4))
+        f.setInteger(MediaFormat.KEY_ROTATION, b.getInt(8)) // the decoder turns the picture itself
+        f.setByteBuffer("csd-0", ByteBuffer.wrap(c, 16, c.size - 16).slice())
         f.setInteger(MediaFormat.KEY_PRIORITY, 0)
         if (Build.VERSION.SDK_INT >= 30) f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
         // chip makers' own low-delay switches; decoders ignore the ones they don't know
@@ -355,8 +357,11 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         f.setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
         f.setInteger(MediaFormat.KEY_OPERATING_RATE, 120)
         val d = runCatching {
-            MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply { configure(f, out, null, 0); start() }
-        }.getOrNull() ?: return
+            MediaCodec.createDecoderByType(mime).apply { configure(f, out, null, 0); start() }
+        }.getOrNull() ?: run {
+            if (hevc) { hevcFailed = true; waiting = true } // ask again, for H.264 this time
+            return
+        }
         decoder = d
         a.runOnUiThread { overlay(null); fit() }
         // show each picture the moment it is decoded

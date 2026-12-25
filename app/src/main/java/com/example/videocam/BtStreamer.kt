@@ -31,12 +31,17 @@ class BtStreamer(
     @Volatile private var viewerAway = false
     @Volatile private var restart = false
     @Volatile private var shortSide = 720
+    @Volatile private var viewerHevc = false
+    private var hevcFailed = false
+    private val hevcEncoder = Codecs.hardwareHevc(true)
+    @Volatile private var highFailed = false
     private val inFlight = AtomicInteger(0)
 
     fun start() {
         control.onMessage = { type, data ->
             if (type == BtLink.WANT_VIDEO) { // data: 1 = the monitor has no video connection
                 viewerAway = false
+                viewerHevc = data.getOrNull(1) == 1.toByte()
                 if (video?.alive == true && data.firstOrNull() != 1.toByte()) restart = true // fresh key frame on the open connection
                 else if (System.currentTimeMillis() - offeredAt > 4000) offerVideo()
             }
@@ -132,13 +137,15 @@ class BtStreamer(
                 val p = shortSide
                 val w = if (sw <= sh) p else round(p * sw / sh)
                 val h = if (sw <= sh) round(p * sh / sw) else p
-                val want = listOf(w, h, rotation())
+                val hevc = viewerHevc && hevcEncoder && !hevcFailed
+                val mime = if (hevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+                val want = listOf(w, h, rotation(), if (hevc) 1 else 0)
                 if (want != current || v !== link || restart) {
                     restart = false
                     release()
                     current = want; link = v; inFlight.set(0)
-                    bitrate = if (p == 1080) 16_000_000 else 10_000_000
-                    val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
+                    bitrate = if (p == 1080) 20_000_000 else 12_000_000
+                    val f = MediaFormat.createVideoFormat(mime, w, h).apply {
                         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                         setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                         setInteger(MediaFormat.KEY_FRAME_RATE, 30)
@@ -148,13 +155,18 @@ class BtStreamer(
                         setInteger(MediaFormat.KEY_OPERATING_RATE, 60)
                         if (android.os.Build.VERSION.SDK_INT >= 29) setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
                     }
-                    val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                    val high = !hevc && !highFailed
+                    if (high) {
+                        f.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
+                        f.setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel41)
+                    }
+                    val c = MediaCodec.createEncoderByType(mime)
                     codec = c
                     try {
                         c.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                     } catch (e: Exception) {
-                        if (p != 1080) throw e
-                        shortSide = 720 // this phone's encoder can't do the 1080p shape
+                        // drop one feature at a time until this phone's encoder accepts the format
+                        if (hevc) hevcFailed = true else if (high) highFailed = true else if (p == 1080) shortSide = 720 else throw e
                         release()
                         continue
                     }
@@ -168,7 +180,7 @@ class BtStreamer(
                 val c = codec ?: continue
                 if (inFlight.get() >= 2 && System.currentTimeMillis() - ackAt > 1500) { inFlight.set(0); ackAt = System.currentTimeMillis() }
                 if (offered >= 60) { // raise quality on a good network, lower it when frames back up
-                    bitrate = if (skipped > 8) (bitrate * 3 / 4).coerceAtLeast(4_000_000) else if (skipped == 0) (bitrate * 9 / 8).coerceAtMost(if (p1080()) 24_000_000 else 14_000_000) else bitrate
+                    bitrate = if (skipped > 8) (bitrate * 3 / 4).coerceAtLeast(4_000_000) else if (skipped == 0) (bitrate * 9 / 8).coerceAtMost(if (p1080()) 35_000_000 else 22_000_000) else bitrate
                     offered = 0; skipped = 0
                     c.setParameters(android.os.Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrate) })
                 }
@@ -179,7 +191,7 @@ class BtStreamer(
                 c.releaseOutputBuffer(i, false)
                 if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
                     config = data
-                    v.send(BtLink.CONFIG, ByteBuffer.allocate(12 + config.size).putInt(current[0]).putInt(current[1]).putInt(current[2]).put(config).array())
+                    v.send(BtLink.CONFIG, ByteBuffer.allocate(16 + config.size).putInt(current[0]).putInt(current[1]).putInt(current[2]).putInt(current[3]).put(config).array())
                 } else v.send(BtLink.FRAME, data)
             }
         } catch (t: Throwable) {

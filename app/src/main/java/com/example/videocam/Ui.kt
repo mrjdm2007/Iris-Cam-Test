@@ -234,7 +234,8 @@ object Ui {
 
     fun backButton(c: android.content.Context, dialog: android.app.Dialog): android.widget.TextView =
         text(c, "< BACK", 14f, BACK_BLUE, bold = true).apply {
-            setPadding(dp(c, 20), dp(c, 14), dp(c, 20), dp(c, 10))
+            gravity = Gravity.END // bottom right, raised clear of the screen edge
+            setPadding(dp(c, 24), dp(c, 14), dp(c, 24), dp(c, 36))
             isClickable = true
             isFocusable = true
             setOnClickListener { dialog.dismiss() }
@@ -247,7 +248,8 @@ object Ui {
         val m = c.resources.displayMetrics
         val landscape = m.widthPixels > m.heightPixels
         w.setBackgroundDrawable(rounded(c, BG, 24f, STROKE))
-        w.decorView.setPadding(0, 0, 0, 0)
+        // lift the Done buttons off the bottom edge; with BACK below them it already provides the space
+        w.decorView.setPadding(0, 0, 0, if (openPanels > 0) 0 else dp(c, 32))
         w.setGravity(if (landscape) Gravity.END else Gravity.BOTTOM)
         w.setLayout(if (landscape) minOf(dp(c, 380), m.widthPixels / 2) else MATCH, if (landscape) MATCH else (m.heightPixels * 0.7f).toInt())
         w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
