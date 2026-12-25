@@ -70,10 +70,29 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
             if (!active) return
             if (control.alive && System.currentTimeMillis() - seen > 5000) control.close()
             else if (waiting) control.send(BtLink.WANT_VIDEO, byteArrayOf(if (video?.alive == true) 0 else 1, if (hevcDecoder && !hevcFailed) 1 else 0))
+            checkPicture()
             root.postDelayed(this, 1500)
         }
     }
     private var config: ByteArray? = null
+
+    // Picture watchdog: a decoder can open and still never show anything, so only a real frame counts.
+    @Volatile private var shown = false
+    @Volatile private var received = 0
+    @Volatile private var openedAt = 0L
+    @Volatile private var level = 0 // 0 low-delay settings, 1 plain decoder, 2 plain H.264
+
+    private fun checkPicture() {
+        if (shown || openedAt == 0L || surface == null || paused.isNotEmpty() || video?.alive != true) return
+        if (System.currentTimeMillis() - openedAt < 4000) return
+        openedAt = System.currentTimeMillis()
+        if (received >= 10 || decoder == null) { // frames arrive but can't be shown: try a simpler setup
+            level = minOf(level + 1, 2)
+            if (level == 2) hevcFailed = true
+            overlay("Adjusting video for this phone…", true)
+        } else overlay("Connected, but the camera phone is sending no picture yet…", true)
+        control.send(BtLink.WANT_VIDEO, byteArrayOf(0, if (hevcDecoder && !hevcFailed) 1 else 0))
+    }
 
     private fun text(t: String, size: Float) = TextView(a).apply { text = t; textSize = size; setTextColor(Color.WHITE) }
 
@@ -159,7 +178,6 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
             seen = System.currentTimeMillis()
             if (type == BtLink.STATE) a.runOnUiThread { state = JSONObject(String(data)); refresh() }
             if (type == BtLink.WIFI) connect(String(data))
-            if (type == BtLink.AUDIO && active) player.play(data)
         }
         requestVideo()
     }
@@ -315,8 +333,9 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
                 }
                 val link = BtLink(s.getInputStream(), s.getOutputStream(), s, control.peer)
                 link.onMessage = { type, data ->
+                    if (type == BtLink.AUDIO && active) player.play(data)
                     if (type == BtLink.CONFIG) { config = data; waiting = false; openDecoder() } // on this thread, so the first key frame is not lost
-                    if (type == BtLink.FRAME) { decode(data); link.send(BtLink.ACK) }
+                    if (type == BtLink.FRAME) { received++; decode(data); link.send(BtLink.ACK) }
                 }
                 link.onClosed = { if (video === link) failed() }
                 video = link
@@ -344,35 +363,39 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         val c = config ?: return
         val out = surface ?: return
         releaseDecoder()
+        shown = false; received = 0; openedAt = System.currentTimeMillis()
         val b = ByteBuffer.wrap(c)
         val hevc = b.getInt(12) == 1
         val mime = if (hevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
         val f = MediaFormat.createVideoFormat(mime, b.getInt(0), b.getInt(4))
         f.setInteger(MediaFormat.KEY_ROTATION, b.getInt(8)) // the decoder turns the picture itself
         f.setByteBuffer("csd-0", ByteBuffer.wrap(c, 16, c.size - 16).slice())
-        f.setInteger(MediaFormat.KEY_PRIORITY, 0)
-        if (Build.VERSION.SDK_INT >= 30) f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-        // chip makers' own low-delay switches; decoders ignore the ones they don't know
-        f.setInteger("vdec-lowlatency", 1)
-        f.setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
-        f.setInteger(MediaFormat.KEY_OPERATING_RATE, 120)
+        if (level == 0) {
+            f.setInteger(MediaFormat.KEY_PRIORITY, 0)
+            if (Build.VERSION.SDK_INT >= 30) f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            // chip makers' own low-delay switches; decoders ignore the ones they don't know
+            f.setInteger("vdec-lowlatency", 1)
+            f.setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
+            f.setInteger(MediaFormat.KEY_OPERATING_RATE, 120)
+        }
         val d = runCatching {
             MediaCodec.createDecoderByType(mime).apply { configure(f, out, null, 0); start() }
-        }.getOrNull() ?: run {
-            if (hevc) { hevcFailed = true; waiting = true } // ask again, for H.264 this time
-            return
-        }
+        }.getOrNull() ?: return // checkPicture() retries with a simpler setup
         decoder = d
-        a.runOnUiThread { overlay(null); fit() }
+        a.runOnUiThread { fit() }
         // show each picture the moment it is decoded
         Thread {
             val info = MediaCodec.BufferInfo()
             try {
                 while (decoder === d) {
                     val o = d.dequeueOutputBuffer(info, 10_000)
-                    if (o >= 0) d.releaseOutputBuffer(o, true)
+                    if (o >= 0) {
+                        d.releaseOutputBuffer(o, true)
+                        if (!shown) { shown = true; a.runOnUiThread { if (paused.isEmpty()) overlay(null) } }
+                    }
                 }
             } catch (_: IllegalStateException) {
+                if (decoder === d) { shown = false; openedAt = System.currentTimeMillis() } // codec died: recover
             }
         }.start()
     }

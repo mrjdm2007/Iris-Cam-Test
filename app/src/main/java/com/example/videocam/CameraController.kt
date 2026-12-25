@@ -1126,6 +1126,7 @@ class CameraController(
     private fun releasePreviewGl() {
         val r = previewGl
         previewGl = null
+        grade.srcW = 0; grade.srcH = 0 // the Bluetooth monitor must not wait on a renderer that is gone
         try {
             r?.release()
         } catch (_: Throwable) {

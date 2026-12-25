@@ -50,8 +50,12 @@ class BtStreamer(
         }
         control.onClosed = { onClosed() }
         Thread {
+            var noSourceSince = 0L
             while (running && control.alive) {
-                val why = pause
+                // no GPU preview (e.g. high-speed modes) means there is nothing to mirror: say so
+                if (grade.srcW != 0) noSourceSince = 0L else if (noSourceSince == 0L) noSourceSince = System.currentTimeMillis()
+                val why = pause ?: if (noSourceSince != 0L && System.currentTimeMillis() - noSourceSince > 3000)
+                    "The camera's current mode can't share its picture (try 30 fps)" else null
                 if (why == null) state { control.send(BtLink.STATE, it.toByteArray()) }
                 else control.send(BtLink.STATE, org.json.JSONObject().put("paused", why).toString().toByteArray())
                 Thread.sleep(400)
@@ -60,9 +64,10 @@ class BtStreamer(
         Thread { encodeLoop() }.start()
     }
 
-    /** Microphone samples from the camera phone (48 kHz mono). Dropped when the link is busy, to stay live. */
+    /** Microphone samples (48 kHz mono), sent over Wi-Fi with the picture. Dropped when the link is busy, to stay live. */
     fun pushAudio(pcm: ByteArray, n: Int) {
-        if (pause == null && !viewerAway && control.pending() < 5) control.send(BtLink.AUDIO, Adpcm.encode(pcm, n))
+        val v = video?.takeIf { it.alive } ?: return
+        if (pause == null && !viewerAway && v.pending() < 12) v.send(BtLink.AUDIO, Adpcm.encode(pcm, n))
     }
 
     fun stop(sayBye: Boolean = false) {
@@ -174,11 +179,11 @@ class BtStreamer(
                     c.start()
                     grade.mirrorW = w; grade.mirrorH = h
                     // skip camera frames while 4 are still on their way, so delay can't pile up
-                    grade.mirrorGate = { offered++; (inFlight.get() < 2).also { if (it) inFlight.incrementAndGet() else skipped++ } }
+                    grade.mirrorGate = { offered++; (inFlight.get() < 4).also { if (it) inFlight.incrementAndGet() else skipped++ } }
                     grade.mirror = surface
                 }
                 val c = codec ?: continue
-                if (inFlight.get() >= 2 && System.currentTimeMillis() - ackAt > 1500) { inFlight.set(0); ackAt = System.currentTimeMillis() }
+                if (inFlight.get() >= 4 && System.currentTimeMillis() - ackAt > 1500) { inFlight.set(0); ackAt = System.currentTimeMillis() }
                 if (offered >= 60) { // raise quality on a good network, lower it when frames back up
                     bitrate = if (skipped > 8) (bitrate * 3 / 4).coerceAtLeast(4_000_000) else if (skipped == 0) (bitrate * 9 / 8).coerceAtMost(if (p1080()) 35_000_000 else 22_000_000) else bitrate
                     offered = 0; skipped = 0
