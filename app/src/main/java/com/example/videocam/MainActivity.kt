@@ -170,6 +170,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private var swap: ImageView? = null
+    private var readyNo = 0
+    private var readyFrame = 0L
 
     /** Holds a blurred copy of the last picture over a mode or lens switch, then fades into the new one. */
     private fun smoothSwitch(label: String, change: () -> Unit) {
@@ -195,22 +197,25 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         swap = cover
         root.addView(cover, lp(MATCH, MATCH, Gravity.CENTER))
-        cover.animate().alpha(1f).setDuration(90).withEndAction {
+        cover.animate().alpha(1f).setDuration(50).withEndAction {
             val start = previewFrameNo
+            val ready = readyNo
             val since = SystemClock.elapsedRealtime()
             if (!cam.recording && !cam.busy) change() // a remote shutter may have fired during the fade
             val wait = object : Runnable {
                 override fun run() {
                     val age = SystemClock.elapsedRealtime() - since
-                    if ((age > 260 && previewFrameNo > start + 3) || age > 2500) {
-                        cover.animate().alpha(0f).setDuration(200).setInterpolator(android.view.animation.DecelerateInterpolator()).withEndAction {
+                    // reveal once the new session is up and drawing; the other two are safety nets
+                    val drawn = readyNo != ready && previewFrameNo > readyFrame + 1
+                    if ((age > 80 && drawn) || (age > 900 && previewFrameNo > start + 3) || age > 2500) {
+                        cover.animate().alpha(0f).setDuration(110).setInterpolator(android.view.animation.DecelerateInterpolator()).withEndAction {
                             root.removeView(cover)
                             if (swap === cover) swap = null
                         }.start()
-                    } else ui.postDelayed(this, 50)
+                    } else ui.postDelayed(this, 16)
                 }
             }
-            ui.postDelayed(wait, 50)
+            ui.postDelayed(wait, 16)
         }.start()
     }
 
@@ -2291,7 +2296,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun beginCameraTransition() {
-        if (!::transitionCover.isInitialized) return
+        if (!::transitionCover.isInitialized || swap != null) return // the blurred cover is already up
         ui.removeCallbacks(finishCameraTransition)
         transitionStartedAt = SystemClock.elapsedRealtime()
         transitionCover.visibility = View.VISIBLE
@@ -4354,7 +4359,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             Menu.Section("Open", listOf("Settings", "Sound studio", "Edit layout")),
             Menu.Section("Capture", listOf("Super steady:", "Super steady direction", "HDR frames", "Shadow lift", "Dolly zoom", "Gentle exposure", "Eye radial")),
             Menu.Section("Colour", listOf("Highlight roll-off", "Purkinje")),
-            Menu.Section("Device", listOf("Performance", "Laptop monitor", "Phone capabilities", "Settings guide"))
+            Menu.Section("Device", listOf("Performance", "Laptop monitor", "Phone capabilities", "Settings guide", "Check for updates"))
         ), fullScreen = false, searchable = false,
             closesMenu = { l -> listOf("Edit layout", "Dolly zoom box").any { l == it || l.startsWith("$it:") } }) { toolsItems() }
     }
@@ -4515,7 +4520,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             refreshUi()
         },
         "Edit layout" to { setEditing(true) },
-        "Phone capabilities" to { showCapabilities() }
+        "Phone capabilities" to { showCapabilities() },
+        "Check for updates" to { if (idle()) Updater.check(this) }
     )
 
     // ---------- refresh ----------
@@ -6519,6 +6525,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     override fun onReady() {
+        readyNo++; readyFrame = previewFrameNo
         completeCameraTransition()
         store.save("last", cfg)
         refreshZoomSlider()

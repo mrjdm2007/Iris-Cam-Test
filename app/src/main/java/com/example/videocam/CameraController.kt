@@ -733,6 +733,9 @@ class CameraController(
         cbThread.quitSafely()
     }
 
+    /** Opens the next camera as soon as the old one reports closed. */
+    @Volatile private var pendingOpen: Runnable? = null
+
     fun reopen() {
         if (recording || busy || stopping) return
         manualFocus = false
@@ -745,9 +748,12 @@ class CameraController(
         dropPending()
         closeSession()
         releaseRecorder()
+        pendingOpen?.let { handler.removeCallbacks(it) }
+        val open = Runnable { pendingOpen = null; if (started && device == null && tv.isAvailable) openCamera() }
+        pendingOpen = open
         device?.close()
         device = null
-        handler.postDelayed({ if (started && device == null && tv.isAvailable) openCamera() }, 350)
+        handler.postDelayed(open, 350) // fallback if the close callback never comes
     }
 
     fun reconfigure() {
@@ -792,6 +798,10 @@ class CameraController(
                     } catch (e: Exception) {
                         ui.onMessage("Camera setup failed, retrying")
                     }
+                }
+
+                override fun onClosed(cd: CameraDevice) {
+                    pendingOpen?.let { handler.removeCallbacks(it); handler.post(it) }
                 }
 
                 override fun onDisconnected(cd: CameraDevice) {
