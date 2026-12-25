@@ -20,6 +20,9 @@ import android.widget.TextView
  * switch on the right. Rows come in as "Name: value" pairs with the action to run.
  */
 object Menu {
+    /** Told when a menu opens (with its title) and closes (null). */
+    var onVisible: (String?) -> Unit = {}
+
     /** [prefixes] pick the rows of a group by how their label starts; anything left over goes under "More". */
     class Section(val title: String, val prefixes: List<String>)
 
@@ -145,7 +148,9 @@ object Menu {
         }
         dlg.setCanceledOnTouchOutside(true)
         dlg.window?.setWindowAnimations(if (fullScreen) R.style.SheetPage else if (landscape) R.style.SheetSide else R.style.SheetBottom)
+        dlg.setOnDismissListener { onVisible(null) }
         dlg.show()
+        onVisible(title)
         Ui.track(dlg)
         render()
         // a choice list opened from a row changes a value: redraw when this menu is in front again

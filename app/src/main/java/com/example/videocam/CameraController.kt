@@ -2319,6 +2319,7 @@ class CameraController(
 
     // ---------- Fast moving objects: zero shutter lag from a rolling full-size frame ----------
     @Volatile private var zsl: ZslBuffer? = null
+    private val zslEncoder = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var zslFailed = HashSet<String>() // lenses that refused the full-size stream
     private var lastResult: TotalCaptureResult? = null
     private var zslExpNs = 4_000_000L
@@ -2644,8 +2645,11 @@ class CameraController(
             (cfg.flashMode == 1 || liveIso >= 400 || liveExpNs > 25_000_000L) // AUTO: only when the scene is dark enough to need it
         val buffer = zsl
         if (buffer != null && zslReady) {
+            // frame timestamps use the realtime clock on some phones and the uptime clock on others
+            val realtime = chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) == CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
+            val pressNs = if (realtime) SystemClock.elapsedRealtimeNanos() else System.nanoTime()
             cbHandler.post {
-                val frame = runCatching { buffer.take() }.getOrNull()
+                val frame = runCatching { buffer.take(pressNs) }.getOrNull()
                 handler.post {
                     if (frame == null) {
                         ui.onMessage("No frame yet: press again")
@@ -2987,7 +2991,7 @@ class CameraController(
                 val quality = cfg.photoQuality.coerceIn(50, 100)
                 sh.fromBuffer = true
                 sh.iso = if (photoManualExposure()) cfg.iso else zslIso
-                cbHandler.post {
+                zslEncoder.execute {
                     val bytes = runCatching { buffered.jpeg(quality) }.getOrNull()
                     synchronized(lock) {
                         val res = lastResult

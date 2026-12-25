@@ -37,6 +37,14 @@ class PreviewGrade {
     /** When true the preview shows the untouched camera picture (laptop monitoring grabs this view). */
     @Volatile var clean: Boolean = false
 
+    /** Extra output for the Wi-Fi video encoder, drawn by the GPU with the same shader as the screen. */
+    @Volatile var mirror: android.view.Surface? = null
+    @Volatile var mirrorW = 0
+    @Volatile var mirrorH = 0
+    @Volatile var mirrorGate: () -> Boolean = { false }
+    @Volatile var srcW = 0
+    @Volatile var srcH = 0
+
     /** Preview frame cap (0 = every camera frame). 30 keeps a 60 fps camera feed from doubling preview GPU work and heat. */
     @Volatile var maxFps: Int = 30
 
@@ -122,6 +130,9 @@ class PreviewRenderer(
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var texId = 0
+    private var mirrorConfig: EGLConfig? = null
+    private var mirrorEgl: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var mirrorFor: Surface? = null
     private var lutTex = 0
     private var uploadedLutVersion = -1
     private var lutN = 33
@@ -221,12 +232,14 @@ class PreviewRenderer(
         val attrs = intArrayOf(
             EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
             EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            0x3142, 1, // EGL_RECORDABLE_ANDROID: lets the same context feed a video encoder
             EGL14.EGL_NONE
         )
         val configs = arrayOfNulls<EGLConfig>(1)
         val n = IntArray(1)
         EGL14.eglChooseConfig(display, attrs, 0, configs, 0, 1, n, 0)
         val eglCfg = configs[0] ?: throw IllegalStateException("No EGL config")
+        mirrorConfig = eglCfg
         context = EGL14.eglCreateContext(
             display, eglCfg, EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
         )
@@ -527,6 +540,7 @@ class PreviewRenderer(
                 }
             }
             GLES20.glViewport(0, 0, if (sw[0] > 0) sw[0] else outW, if (sh[0] > 0) sh[0] else outH)
+            grade.srcW = outW; grade.srcH = outH
             GLES20.glUseProgram(program)
             val m = grade.matrix
             if (!clean && m.size >= 20) {
@@ -593,6 +607,7 @@ class PreviewRenderer(
             GLES20.glEnableVertexAttribArray(aTc)
             GLES20.glVertexAttribPointer(aTc, 2, GLES20.GL_FLOAT, false, 16, verts)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            drawMirror(ts)
             grabPass(if (sw[0] > 0) sw[0] else outW, if (sh[0] > 0) sh[0] else outH)
             if (statsOk && grade.wantClipStats) {
                 if (++frameCount % 8 == 0) clipStats()
@@ -603,6 +618,36 @@ class PreviewRenderer(
             EGL14.eglSwapBuffers(display, eglSurface)
         } catch (_: Throwable) {
         }
+    }
+
+    private fun dropMirror() {
+        if (mirrorEgl != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, mirrorEgl)
+        mirrorEgl = EGL14.EGL_NO_SURFACE
+        mirrorFor = null
+    }
+
+    /** Draws the same picture into the encoder; program, uniforms and vertices are still bound. */
+    private fun drawMirror(ts: Long) {
+        val target = grade.mirror
+        if (target !== mirrorFor) {
+            dropMirror()
+            val cfg = mirrorConfig
+            if (target != null && target.isValid && cfg != null) {
+                mirrorEgl = EGL14.eglCreateWindowSurface(display, cfg, target, intArrayOf(EGL14.EGL_NONE), 0)
+                if (mirrorEgl != EGL14.EGL_NO_SURFACE) mirrorFor = target
+            }
+        }
+        if (mirrorEgl == EGL14.EGL_NO_SURFACE || !grade.mirrorGate()) return
+        val vp = IntArray(4)
+        GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, vp, 0)
+        if (EGL14.eglMakeCurrent(display, mirrorEgl, mirrorEgl, context)) {
+            GLES20.glViewport(0, 0, grade.mirrorW, grade.mirrorH)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            android.opengl.EGLExt.eglPresentationTimeANDROID(display, mirrorEgl, ts)
+            EGL14.eglSwapBuffers(display, mirrorEgl)
+        }
+        EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)
+        GLES20.glViewport(vp[0], vp[1], vp[2], vp[3])
     }
 
     /** Half-resolution blurred camera frame for the portrait background (same pre-pass the recorder uses). */
@@ -697,6 +742,7 @@ class PreviewRenderer(
         val latch = CountDownLatch(1)
         handler.post {
             try {
+                dropMirror()
                 st?.setOnFrameAvailableListener(null)
                 input?.release()
                 st?.release()

@@ -23,8 +23,9 @@ class ZslBuffer(val width: Int, val height: Int, private val handler: Handler, p
         }
     }
 
-    private val reader = ImageReader.newInstance(width, height, ImageFormat.YUV_420_888, 3)
+    private val reader = ImageReader.newInstance(width, height, ImageFormat.YUV_420_888, 4)
     private var latest: Image? = null
+    private var previous: Image? = null
     private var count = 0
     private var closed = false
 
@@ -33,8 +34,9 @@ class ZslBuffer(val width: Int, val height: Int, private val handler: Handler, p
     init {
         reader.setOnImageAvailableListener({ r ->
             if (closed) return@setOnImageAvailableListener
-            val next = runCatching { r.acquireNextImage() }.getOrNull() ?: return@setOnImageAvailableListener
-            latest?.close()
+            val next = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
+            previous?.close()
+            previous = latest
             latest = next
             if (++count % 5 == 0) onBrightness(brightness(next))
         }, handler)
@@ -58,9 +60,9 @@ class ZslBuffer(val width: Int, val height: Int, private val handler: Handler, p
         return if (n == 0) 0f else sum.toFloat() / n
     }
 
-    /** Copies the newest delivered frame, or null if none has arrived yet. */
-    fun take(): Frame? {
-        val img = latest ?: return null
+    /** Copies the newest frame that started at or before [pressNs] (camera clock), or null if none has arrived. */
+    fun take(pressNs: Long): Frame? {
+        val img = latest?.takeIf { it.timestamp <= pressNs } ?: previous ?: latest ?: return null
         val out = ByteArray(width * height * 3 / 2)
         val y = img.planes[0]
         val yBuf = y.buffer.duplicate()
@@ -93,6 +95,7 @@ class ZslBuffer(val width: Int, val height: Int, private val handler: Handler, p
     fun close() {
         closed = true
         latest = null
+        previous = null
         reader.close() // also releases the held image
     }
 }

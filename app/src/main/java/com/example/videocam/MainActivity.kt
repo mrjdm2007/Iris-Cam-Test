@@ -145,9 +145,24 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private val statsTick = object : Runnable {
         override fun run() {
             updateStats()
+            logSlowPreview()
             ui.postDelayed(this, 1000L)
         }
     }
+    private var slowMark = 0L
+    private var slowAt = 0L
+
+    /** Writes the state to logcat whenever the preview falls under 10 fps, to find the cause of stalls. */
+    private fun logSlowPreview() {
+        val now = SystemClock.elapsedRealtime()
+        val fps = (previewFrameNo - slowMark) * 1000f / (now - slowAt).coerceAtLeast(1)
+        if (now - slowAt < 2000 && fps < 10f) android.util.Log.w("IrisCam", "SLOW preview %.1f fps: exposure=%d ms iso=%d mode=%d %dp@%d rec=%b busy=%b manual=%b wifiMon=%b btMon=%b thermal=%d".format(
+            fps, cam.liveExpNs / 1_000_000, cam.liveIso, cfg.mode, cfg.height, cfg.fps, cam.recording, cam.busy, cfg.manualExposure,
+            monitor != null, btStream != null, getSystemService(android.os.PowerManager::class.java).currentThermalStatus))
+        slowMark = previewFrameNo
+        slowAt = now
+    }
+
     /** LUT preview button (video only): the preview shows the look only while this is on. Recording always has the look. */
     private var lutPreviewOn = false
     private val cutoutSeg by lazy { StandbyCutout() }
@@ -534,6 +549,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     override fun onResume() {
+        Menu.onVisible = { title -> btStream?.pause = if (title?.startsWith("Settings") == true) "Camera phone is in Settings" else null }
+        ui.post { btStream?.pause = null; startBtStreamIfLinked(); startBtResume(); updateAudioTap() }
         super.onResume()
         hideBars()
         if (hasPerms()) {
@@ -569,6 +586,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         cancelCountdown()
         cancelExpPull()
         oriListener.disable()
+        btStream?.pause = "Camera phone left the app"
+        if (btStream != null) btPrefs().edit().putLong("until", System.currentTimeMillis() + 600_000).apply()
+        stopBtResume()
         stopMonitor() // release the Wi-Fi monitor server when the app leaves the foreground
         tap?.stop() // stop again after stopMonitor updates audio state; never leave mic capture running in background
         if (cfgDirty) store.save("last", cfg)
@@ -582,6 +602,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     override fun onDestroy() {
+        btStream?.stop(); btStream = null; Menu.onVisible = {}
         ui.removeCallbacks(finishCameraTransition)
         // Stop all producers before shutting down their worker threads. onPause handles
         // normal backgrounding; this is the final release when the Activity is destroyed.
@@ -4374,7 +4395,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             cfg.afFast = !cfg.afFast
             applyLive()
         },
-        "Laptop monitor: ${if (monitor != null) "On" else "Off"}" to { toggleMonitor() },
+        "Laptop monitor: ${if (monitor != null || btStream != null) "On" else "Off"}" to { toggleMonitor() },
         "Settings guide" to { SettingsGuide.show(this) },
         "Dolly zoom box: ${if (dollyOn()) "On" else "Off"}" to {
             if (cfg.mode != 0) {
@@ -5973,8 +5994,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private var lastMeterPct = 0
 
     private fun wantTap(): Boolean {
-        if (cfg.mode != 0 || cfg.micId == NO_MIC) return false
-        if (!cam.recording) return true
+        if ((cfg.mode != 0 && btStream == null) || cfg.micId == NO_MIC) return false
+        if (!cam.recording || btStream != null) return true
         return (monitor?.audioClientCount ?: 0) > 0
     }
 
@@ -5990,6 +6011,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun onAudio(buf: ByteArray, n: Int, pk: Int) {
         monitor?.pushAudio(buf, n)
+        btStream?.pushAudio(buf, n)
         val now = SystemClock.uptimeMillis()
         if (now - lastMeterAt < 50) return
         lastMeterAt = now
@@ -6097,7 +6119,92 @@ class MainActivity : Activity(), CameraController.Callbacks {
         buzz(view, if (major) 8L else 4L, if (major) 160 else 70, HapticFeedbackConstants.CLOCK_TICK)
     }
 
+    private var btStream: BtStreamer? = null
+
     private fun toggleMonitor() {
+        val bt = if (btStream == null) "Search for nearby devices (Bluetooth)" else "Stop Bluetooth stream"
+        val url = if (monitor == null) "Browser link (Wi-Fi URL)" else "Show browser link"
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Monitor")
+            .setItems(arrayOf(bt, url)) { _, i ->
+                if (i == 1) toggleUrlMonitor()
+                else if (btStream != null) { stopBtStream(true); btPrefs().edit().remove("until").apply() }
+                else if (cam.recording) toast("Stop recording first, then connect the monitor")
+                else startActivity(Intent(this, BtLinkActivity::class.java))
+            }
+            .show().also { Ui.sheet(it) }
+    }
+
+    private var btWifi: android.net.wifi.WifiManager.WifiLock? = null
+    private var btFinder: BtFinder? = null
+    private fun btPrefs() = getSharedPreferences("bt_link", MODE_PRIVATE)
+
+    /** Picks up a link on which the user chose "Stream" on the Bluetooth screen. */
+    private fun startBtStreamIfLinked() {
+        val link = BtLink.pendingStream ?: return
+        BtLink.pendingStream = null
+        stopBtResume()
+        if (link.alive) startBtStream(link)
+    }
+
+    private fun startBtStream(link: BtLink) {
+        btStream = BtStreamer(link, cam.grade,
+            rotation = {
+                when (tv.display?.rotation) { Surface.ROTATION_90 -> 270; Surface.ROTATION_270 -> 90; Surface.ROTATION_180 -> 180; else -> 0 }
+            },
+            state = { send -> ui.post { if (btStream != null) send(monitorHost.stateJson()) } },
+            onCommand = { n, arg -> ui.post { runRemote(n, arg) } },
+            onClosed = {
+                ui.post {
+                    if (btStream != null) {
+                        stopBtStream()
+                        if (link.saidBye) { btPrefs().edit().remove("until").apply(); toast("Monitor disconnected") }
+                        else { toast("Monitor lost, reconnecting"); btPrefs().edit().putLong("until", System.currentTimeMillis() + 600_000).apply(); startBtResume() }
+                    }
+                }
+            }
+        ).also { it.start() }
+        btPrefs().edit().putLong("until", System.currentTimeMillis() + 600_000).apply()
+        if (android.os.Build.VERSION.SDK_INT >= 29) btWifi = applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+            .createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "iris:stream").also { it.acquire() }
+        updateAudioTap()
+        refreshUi()
+        toast("Streaming to the monitor")
+    }
+
+    private fun stopBtStream(sayBye: Boolean = false) {
+        stopBtResume()
+        btStream?.stop(sayBye)
+        btStream = null
+        if (btWifi?.isHeld == true) btWifi?.release()
+        btWifi = null
+        updateAudioTap()
+        refreshUi()
+    }
+
+    /** Waits, without any screen, for the monitor to come back (for up to 10 minutes after the last session). */
+    private fun startBtResume() {
+        if (btStream != null || btFinder != null || System.currentTimeMillis() > btPrefs().getLong("until", 0)) return
+        btFinder = BtFinder(this, {}, { sock ->
+            val link = BtLink(sock.inputStream, sock.outputStream, sock, "monitor")
+            link.onMessage = { type, data ->
+                if (type == BtLink.ROLE && data[0] == BtLink.MONITOR) {
+                    link.onMessage = { _, _ -> }
+                    ui.post { stopBtResume(); if (btStream == null) startBtStream(link) else link.close() }
+                }
+            }
+            link.start()
+            link.send(BtLink.HELLO, "${BtFinder.myId(this)}\n${android.os.Build.MODEL}".toByteArray())
+            link.send(BtLink.ROLE, byteArrayOf(BtLink.STREAM))
+        }, { stopBtResume() }).also { if (!it.start()) btFinder = null }
+    }
+
+    private fun stopBtResume() {
+        btFinder?.stop()
+        btFinder = null
+    }
+
+    private fun toggleUrlMonitor() {
         if (monitor != null) {
             showMonitorInfo()
             return
@@ -6161,7 +6268,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 // Preserve native preview detail up to 1080p; use 720p when the selected
                 // preview stream is smaller so the monitor never invents extra detail.
                 val longEdge = if (landscape) prevW else prevH
-                val targetLong = if (longEdge >= 1920) 1920 else 1280
+                val targetLong = if (longEdge >= 1280) 1280 else 960
                 val targetShort = targetLong * 9 / 16
                 val bw = if (landscape) targetLong else targetShort
                 val bh = if (landscape) targetShort else targetLong
@@ -6187,7 +6294,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 // MJPEG remains compatible with every browser. 1080p is used only when the
                 // selected preview itself is at least 1080p; otherwise output remains 720p.
                 // H.264/MSE remains a separate encoder/decoder migration.
-                out.compress(Bitmap.CompressFormat.JPEG, if (targetLong == 1920) 56 else 60, bos)
+                out.compress(Bitmap.CompressFormat.JPEG, 58, bos)
                 m.pushFrame(bos.toByteArray())
             } catch (_: Throwable) {
             } finally {

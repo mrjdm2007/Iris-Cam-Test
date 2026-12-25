@@ -264,7 +264,12 @@ void main(){
             val quad = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
             quad.put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)).position(0)
             GLES30.glEnableVertexAttribArray(0)
-            GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 0, quad)
+            // copy the quad into GPU memory: a client-side buffer can be freed by the GC while later draws still read it
+            val vbo = IntArray(1)
+            GLES30.glGenBuffers(1, vbo, 0)
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo[0])
+            GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, 8 * 4, quad, GLES30.GL_STATIC_DRAW)
+            GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 0, 0)
 
             val fb = IntArray(1)
             GLES30.glGenFramebuffers(1, fb, 0)

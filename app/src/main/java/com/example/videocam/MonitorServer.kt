@@ -187,6 +187,7 @@ class MonitorServer(private val host: Host, val pin: String) {
                 }
                 "/stream" -> {
                     sock.soTimeout = 0
+                    sock.sendBufferSize = 64 * 1024 // a small send queue keeps the picture current
                     streamVideo(out)
                 }
                 "/ws" -> {

@@ -263,7 +263,12 @@ internal object MertensGpu {
             val quad = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
             quad.put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)).position(0)
             GLES20.glEnableVertexAttribArray(0)
-            GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 0, quad)
+            // copy the quad into GPU memory: a client-side buffer can be freed by the GC while later draws still read it
+            val vbo = IntArray(1)
+            GLES20.glGenBuffers(1, vbo, 0)
+            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo[0])
+            GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, 8 * 4, quad, GLES20.GL_STATIC_DRAW)
+            GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 0, 0)
 
             val fdx = FloatArray(count) { prep.shifts[it][0] * sx }
             val fdy = FloatArray(count) { prep.shifts[it][1] * sy }
