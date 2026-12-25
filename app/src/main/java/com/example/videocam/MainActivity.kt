@@ -145,12 +145,74 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private val statsTick = object : Runnable {
         override fun run() {
             updateStats()
+            watchPreview()
             logSlowPreview()
             ui.postDelayed(this, 1000L)
         }
     }
     private var slowMark = 0L
     private var slowAt = 0L
+    private var liveMark = 0L
+    private var liveAt = 0L
+
+    /** Restarts the camera if the preview has been still for 3 seconds. */
+    private fun watchPreview() {
+        val now = SystemClock.elapsedRealtime()
+        // a gap in the ticks means the app was in the background, so start counting again
+        if (previewFrameNo != liveMark || now - slowAt > 2000 || cam.recording || cam.busy || !tv.isAvailable || !hasWindowFocus()) {
+            liveMark = previewFrameNo
+            liveAt = now
+        } else if (now - liveAt > 3000) {
+            android.util.Log.w("IrisCam", "Preview stalled, restarting camera (mode=${cfg.mode} lens=${cfg.cameraId})")
+            liveAt = now + 3000
+            cam.recover()
+        }
+    }
+
+    private var swap: ImageView? = null
+
+    /** Holds a blurred copy of the last picture over a mode or lens switch, then fades into the new one. */
+    private fun smoothSwitch(label: String, change: () -> Unit) {
+        val w = tv.width
+        val h = tv.height
+        val shot = if (tv.isAvailable && w > 48 && h > 48) runCatching { tv.getBitmap(w / 24, h / 24) }.getOrNull() else null
+        val cover = ImageView(this).apply {
+            setBackgroundColor(Color.BLACK)
+            isClickable = true // swallows taps while switching
+            if (shot != null) {
+                scaleType = ImageView.ScaleType.MATRIX
+                val at = IntArray(2); tv.getLocationInWindow(at)
+                val base = IntArray(2); root.getLocationInWindow(base)
+                imageMatrix = android.graphics.Matrix().apply {
+                    setScale(w.toFloat() / shot.width, h.toFloat() / shot.height)
+                    postConcat(tv.getTransform(null))
+                    postTranslate((at[0] - base[0]).toFloat(), (at[1] - base[1]).toFloat())
+                }
+                setImageBitmap(shot)
+                setColorFilter(0x66000000, android.graphics.PorterDuff.Mode.SRC_ATOP)
+            }
+            alpha = 0f
+        }
+        swap = cover
+        root.addView(cover, lp(MATCH, MATCH, Gravity.CENTER))
+        cover.animate().alpha(1f).setDuration(90).withEndAction {
+            val start = previewFrameNo
+            val since = SystemClock.elapsedRealtime()
+            if (!cam.recording && !cam.busy) change() // a remote shutter may have fired during the fade
+            val wait = object : Runnable {
+                override fun run() {
+                    val age = SystemClock.elapsedRealtime() - since
+                    if ((age > 260 && previewFrameNo > start + 3) || age > 2500) {
+                        cover.animate().alpha(0f).setDuration(200).setInterpolator(android.view.animation.DecelerateInterpolator()).withEndAction {
+                            root.removeView(cover)
+                            if (swap === cover) swap = null
+                        }.start()
+                    } else ui.postDelayed(this, 50)
+                }
+            }
+            ui.postDelayed(wait, 50)
+        }.start()
+    }
 
     /** Writes the state to logcat whenever the preview falls under 10 fps, to find the cause of stalls. */
     private fun logSlowPreview() {
@@ -622,6 +684,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         thermalListener = null
         if (::cam.isInitialized) cam.release()
         procExec.shutdownNow()
+        galleryExec.shutdownNow()
         super.onDestroy()
     }
 
@@ -671,7 +734,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (t.currentTextColor != c) t.setTextColor(c)
     }
 
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+    private var lastToast: Toast? = null
+    private fun toast(s: String) {
+        lastToast?.cancel()
+        lastToast = Toast.makeText(this, s, Toast.LENGTH_SHORT).also { it.show() }
+    }
 
     private fun lp(w: Int, h: Int, g: Int, l: Int = 0, t: Int = 0, r: Int = 0, b: Int = 0) =
         FrameLayout.LayoutParams(w, h, g).apply { setMargins(l, t, r, b) }
@@ -4674,6 +4741,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun switchLens(id: String) {
         if (!idle() || id !in cam.cameraIds || cfg.cameraId == id) return
+        smoothSwitch("Switching lens") { applyLens(id) }
+    }
+
+    private fun applyLens(id: String) {
         saveActiveLensRgb()
         cfg.cameraId = id
         activeCalibrationLensId = if (id == "5") null else id
@@ -4689,6 +4760,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun idle(): Boolean {
+        if (swap != null) return false
         if (::transitionCover.isInitialized && transitionCover.visibility == View.VISIBLE) {
             toast("Camera is switching. Please wait.")
             return false
@@ -4805,6 +4877,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun switchMode() {
         if (!idle()) return
         cancelCountdown()
+        smoothSwitch(if (cfg.mode == 0) "Photo" else "Video") { applyModeSwitch() }
+    }
+
+    private fun applyModeSwitch() {
         cfg.mode = 1 - cfg.mode
         store.save("last", cfg)
         updateOrientationMode()
@@ -5502,20 +5578,23 @@ class MainActivity : Activity(), CameraController.Callbacks {
         return res
     }
 
+    private val galleryExec = Executors.newSingleThreadExecutor()
+    private var galleryRequest = 0
+
+    /** Finds the newest photo or clip and its thumbnail without holding up the screen. */
     private fun loadLatestClip() {
-        val c = (if (cfg.mode == 1) queryPhotos(1) else queryClips(1)).firstOrNull()
-        lastClip = c?.first
-        if (c == null) {
-            thumb.setImageDrawable(null)
-            return
-        }
-        Thread {
-            try {
-                val bmp = contentResolver.loadThumbnail(c.first, android.util.Size(192, 192), null)
-                runOnUiThread { thumb.setImageBitmap(bmp) }
-            } catch (_: Exception) {
+        val request = ++galleryRequest
+        val photo = cfg.mode == 1
+        if (galleryExec.isShutdown) return
+        galleryExec.execute {
+            val c = (if (photo) queryPhotos(1) else queryClips(1)).firstOrNull()
+            val bmp = c?.let { runCatching { contentResolver.loadThumbnail(it.first, android.util.Size(192, 192), null) }.getOrNull() }
+            runOnUiThread {
+                if (request != galleryRequest || isDestroyed) return@runOnUiThread // a newer lookup has started
+                lastClip = c?.first
+                if (c == null) thumb.setImageDrawable(null) else if (bmp != null) thumb.setImageBitmap(bmp)
             }
-        }.start()
+        }
     }
 
     private fun openClip(uri: Uri) {
@@ -6224,6 +6303,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun startMonitorNow(wifiIp: String) {
         val m = MonitorServer(monitorHost, "")
+        m.h264 = WebH264({ cam.grade }, {
+            when (tv.display?.rotation) { Surface.ROTATION_90 -> 270; Surface.ROTATION_270 -> 90; Surface.ROTATION_180 -> 180; else -> 0 }
+        }, { if (monitorHd) 1080 else 720 }, { btStream != null })
         if (!m.start(InetAddress.getByName(wifiIp))) {
             toast("Couldn't start the Wi-Fi monitor")
             return
@@ -6262,13 +6344,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun grabMonitorFrame(m: MonitorServer) {
         if (prevW == 0 || prevH == 0 || !monitorFrameBusy.compareAndSet(false, true)) return
         procExec.execute {
-            var rotated: Bitmap? = null
             try {
                 val landscape = prevW >= prevH
                 // Preserve native preview detail up to 1080p; use 720p when the selected
                 // preview stream is smaller so the monitor never invents extra detail.
                 val longEdge = if (landscape) prevW else prevH
-                val targetLong = if (longEdge >= 1280) 1280 else 960
+                val targetLong = minOf(longEdge, if (monitorHd) 1920 else 1280)
                 val targetShort = targetLong * 9 / 16
                 val bw = if (landscape) targetLong else targetShort
                 val bh = if (landscape) targetShort else targetLong
@@ -6288,17 +6369,23 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 }
                 val out = if (deg == 0) b else {
                     val mt = Matrix().apply { postRotate(deg.toFloat()) }
-                    Bitmap.createBitmap(b, 0, 0, b.width, b.height, mt, false).also { rotated = it }
+                    // turn into a reused bitmap: a new one per frame made the garbage collector stutter
+                    val tw = if (deg == 180) b.width else b.height
+                    val th = if (deg == 180) b.height else b.width
+                    val t = turnedBmp?.takeIf { it.width == tw && it.height == th }
+                        ?: Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888).also { turnedBmp = it }
+                    mt.postTranslate(if (deg == 90 || deg == 180) tw.toFloat() else 0f, if (deg == 270 || deg == 180) th.toFloat() else 0f)
+                    android.graphics.Canvas(t).drawBitmap(b, mt, null)
+                    t
                 }
                 val bos = ByteArrayOutputStream(100_000)
                 // MJPEG remains compatible with every browser. 1080p is used only when the
                 // selected preview itself is at least 1080p; otherwise output remains 720p.
                 // H.264/MSE remains a separate encoder/decoder migration.
-                out.compress(Bitmap.CompressFormat.JPEG, 58, bos)
+                out.compress(Bitmap.CompressFormat.JPEG, if (monitorHd) 66 else 72, bos)
                 m.pushFrame(bos.toByteArray())
             } catch (_: Throwable) {
             } finally {
-                rotated?.recycle()
                 monitorFrameBusy.set(false)
             }
         }
@@ -6366,8 +6453,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
+    @Volatile private var monitorHd = false
+    private var turnedBmp: Bitmap? = null
+
     private fun runRemote(name: String, arg: String) {
         when (name) {
+            "monres" -> monitorHd = arg == "1080"
             "rec" -> if (cfg.mode == 0) {
                 if (cam.recording) cam.stopRecording() else cam.startRecording()
             } else {

@@ -42,12 +42,15 @@ object FullPage {
         fun render() {
             val y = scroll.scrollY
             col.removeAllViews()
-            col.addView(Ui.backButton(a, dlg).apply { setPadding(0, dp(a, 8), dp(a, 20), dp(a, 8)) })
             col.addView(text(a, title, 22f).apply { setPadding(0, 0, 0, dp(a, 8)) })
             fill(col, dlg)
             scroll.post { scroll.scrollTo(0, y) }
         }
-        dlg.setContentView(scroll)
+        val page = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF121016.toInt()); fitsSystemWindows = true }
+        scroll.fitsSystemWindows = false
+        page.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        page.addView(Ui.backButton(a, dlg))
+        dlg.setContentView(page)
         val listener = ViewTreeObserver.OnWindowFocusChangeListener { focused -> if (focused) render() }
         dlg.window?.setWindowAnimations(R.style.SheetPage)
         dlg.show()

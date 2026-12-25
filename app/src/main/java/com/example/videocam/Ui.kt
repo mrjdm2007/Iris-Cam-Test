@@ -221,6 +221,17 @@ object Ui {
         })
     }
 
+    /** Shrinks a control slightly while it is held, so a tap is felt at once. Clicks still work as before. */
+    fun pressable(v: View) {
+        v.setOnTouchListener { view, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> view.animate().scaleX(0.95f).scaleY(0.95f).setDuration(60).start()
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> view.animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+            }
+            false
+        }
+    }
+
     fun backButton(c: android.content.Context, dialog: android.app.Dialog): android.widget.TextView =
         text(c, "< BACK", 14f, BACK_BLUE, bold = true).apply {
             setPadding(dp(c, 20), dp(c, 14), dp(c, 20), dp(c, 10))
@@ -244,14 +255,14 @@ object Ui {
         dialog.setCanceledOnTouchOutside(true)
         w.setWindowAnimations(if (landscape) R.style.SheetSide else R.style.SheetBottom)
         if (openPanels > 0) {
-            // opened from a panel: put BACK above the dialog's own content
+            // opened from a panel: put BACK below the dialog's own content
             val content = w.findViewById<android.view.ViewGroup>(android.R.id.content)
             val body = content?.getChildAt(0)
             if (content != null && body != null) {
                 content.removeView(body)
                 val col = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
-                col.addView(backButton(c, dialog), LinearLayout.LayoutParams(WRAP, WRAP))
                 col.addView(body, LinearLayout.LayoutParams(MATCH, 0, 1f))
+                col.addView(backButton(c, dialog), LinearLayout.LayoutParams(MATCH, WRAP))
                 content.addView(col, android.view.ViewGroup.LayoutParams(MATCH, MATCH))
             }
         }

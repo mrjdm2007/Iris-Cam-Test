@@ -49,10 +49,11 @@ class BtLinkActivity : Activity() {
         text = t; textSize = size; setTextColor(color); gravity = Gravity.CENTER
     }
 
-    private fun button(t: String, filled: Boolean, tap: () -> Unit) = label(t, 16f, if (filled) Color.BLACK else Color.WHITE).apply {
+    private fun button(t: String, filled: Boolean, tap: () -> Unit) = label(t, 16f, if (filled) Ui.ON_ACCENT else Ui.TEXT).apply {
         setPadding(dp(20), dp(16), dp(20), dp(16))
-        background = GradientDrawable().apply { cornerRadius = dp(28).toFloat(); setColor(if (filled) Color.rgb(255, 204, 64) else Color.rgb(38, 38, 42)) }
+        background = GradientDrawable().apply { cornerRadius = dp(28).toFloat(); setColor(if (filled) Ui.ACCENT else Ui.TILE) }
         setOnClickListener { tap() }
+        Ui.pressable(this)
     }
 
     private fun add(v: View, top: Int = 12) {
@@ -65,14 +66,14 @@ class BtLinkActivity : Activity() {
     private fun showSearchScreen() {
         val page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(40), dp(24), dp(24)) }
         title = label("Looking for phones", 26f)
-        status = label("Open this screen on both phones.", 14f, Color.LTGRAY)
+        status = label("Open this screen on both phones.", 14f, Ui.BODY)
         pulse = PulseView(this)
         body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         page.addView(title)
         page.addView(status, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         page.addView(pulse, LinearLayout.LayoutParams(-1, dp(220)))
         page.addView(body)
-        setContentView(ScrollView(this).apply { setBackgroundColor(Color.BLACK); addView(page) })
+        setContentView(ScrollView(this).apply { setBackgroundColor(Ui.BG); addView(page) })
     }
 
     private fun fail(message: String) {

@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Iris Cam · Monitor</title>
 <style>
-  :root { color-scheme: dark; --bg:#101114; --surface:#1b1d22; --surface2:#252830; --outline:#3a3d45; --text:#f2f0e9; --muted:#b8b6ad; --amber:#ffb300; }
+  :root { color-scheme: dark; --bg:#0F0D13; --surface:#1C1A22; --surface2:#26232C; --outline:#2F2C36; --text:#E6E0E9; --muted:#9A94A3; --amber:#D0BCFF; }
   * { box-sizing: border-box; }
   body { margin: 0; background:var(--bg); color:var(--text); font-family:Roboto,system-ui,sans-serif; }
-  #top { display:flex; align-items:center; gap:14px; padding:12px 18px; background:#191b20; border-bottom:1px solid #30323a; font-size:14px; flex-wrap:wrap; position:sticky; top:0; z-index:5; }
+  #top { display:flex; align-items:center; gap:14px; padding:12px 18px; background:#15131A; border-bottom:1px solid #2F2C36; font-size:14px; flex-wrap:wrap; position:sticky; top:0; z-index:5; }
   .brand { font-weight:800; letter-spacing:.08em; color:var(--amber); }
   .badge { border:1px solid var(--outline); background:var(--surface2); color:var(--muted); border-radius:999px; padding:5px 10px; font-size:11px; letter-spacing:.04em; }
   #rec { width: 12px; height: 12px; border-radius: 50%; background: #444; display: inline-block; }
@@ -19,15 +19,15 @@
   #stage { position: relative; width: 100%; max-height: 72vh; }
   #v { display: block; width: 100%; }
   #meter { position: absolute; right: 8px; top: 8px; bottom: 8px; width: 8px; background: #222a; border-radius: 4px; overflow: hidden; }
-  #meterFill { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: linear-gradient(#e53935, #ffb300 25%, #43a047 60%); }
+  #meterFill { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: linear-gradient(#e53935, #F2B866 25%, #43a047 60%); }
   #panel { display:flex; flex-wrap:wrap; gap:12px; padding:14px 18px; max-width:1600px; margin:auto; }
-  .grp { background:var(--surface); border:1px solid #30333b; border-radius:16px; padding:14px; min-width:260px; flex:1 1 280px; box-shadow:0 3px 14px #0003; }
+  .grp { background:var(--surface); border:1px solid #2F2C36; border-radius:16px; padding:14px; min-width:260px; flex:1 1 280px; box-shadow:0 3px 14px #0003; }
   .grp h3 { margin:0 0 12px; font-size:12px; letter-spacing:.1em; color:var(--amber); font-weight:700; text-transform:uppercase; }
   button, select { background:var(--surface2); color:var(--text); border:1px solid var(--outline); border-radius:999px; padding:9px 15px; font-size:13px; cursor:pointer; min-height:38px; }
   button:hover { border-color:var(--amber); }
   button.big { font-size:16px; font-weight:700; padding:12px 24px; }
   button.red { background:#b3261e; border-color:#ef6b62; color:white; }
-  button.gold.on, button.mark.on { background:var(--amber); color:#171717; border-color:var(--amber); }
+  button.gold.on, button.mark.on { background:var(--amber); color:#381E72; border-color:var(--amber); }
   input[type=range] { width:100%; accent-color:var(--amber); }
   input[type=number] { background:var(--surface2); color:var(--text); border:1px solid var(--outline); border-radius:8px; padding:8px; }
   .row { display:flex; gap:8px; align-items:center; margin:8px 0; flex-wrap:wrap; }
@@ -49,15 +49,26 @@
     body { display:grid; grid-template-columns:62vw 1fr; align-items:start; }
     #top { grid-column:1 / -1; } #wrap { position:sticky; top:52px; } #panel { grid-column:2; }
   }
+  /* app theme polish */
+  .brand { letter-spacing:.14em; }
+  .grp { border-radius:22px; }
+  button, select { transition:background .15s, border-color .15s, transform .08s; border-color:transparent; }
+  button:hover { background:#322E3A; }
+  button:active { transform:scale(.96); }
+  :focus-visible { outline:2px solid var(--amber); outline-offset:2px; }
+  #stage img { border-radius:14px; }
+  #wrap { padding:8px; background:var(--bg); }
+  @media (prefers-reduced-motion: reduce) { button { transition:none; } }
 </style>
 </head>
 <body>
 <div id="top">
   <span class="brand">IRIS CAM</span><span id="rec"></span><span id="tc">--:--:--</span>
-  <span id="info">connecting...</span><span class="badge">LIVE MONITOR · UP TO 1080p / 30 TARGET</span>
+  <span id="info">connecting...</span><span class="badge">LIVE MONITOR</span>
   <span style="flex:1"></span>
   <button id="light">Screen light</button>
   <button id="lighting">Lighting conditions</button>
+  <button id="res">Preview 720p</button>
   <button id="fs">Fullscreen</button>
 </div>
 <div id="wrap">
@@ -106,8 +117,78 @@
   var st = {};
 
   function connect() { img.src = '/stream?pin=' + encodeURIComponent(pin) + '&t=' + Date.now(); }
-  img.onerror = function () { setTimeout(connect, 1500); };
-  connect();
+  img.onerror = function () { if (mjpeg) setTimeout(connect, 1500); };
+  // ---- hardware H.264 (MP4 fragments through MediaSource); the JPEG stream is the fallback ----
+  var MS = window.ManagedMediaSource || window.MediaSource, hv = null, mjpeg = false;
+  function bytes() { var a = [], n = 0; for (var i = 0; i < arguments.length; i++) { var x = arguments[i]; if (typeof x === 'number') x = [x >>> 24 & 255, x >>> 16 & 255, x >>> 8 & 255, x & 255]; if (typeof x === 'string') x = Array.prototype.map.call(x, function (c) { return c.charCodeAt(0); }); a.push(x); n += x.length; } var o = new Uint8Array(n), p = 0; a.forEach(function (x) { o.set(x, p); p += x.length; }); return o; }
+  function box(type) { var b = bytes.apply(null, Array.prototype.slice.call(arguments, 1)); return bytes(b.length + 8, type, b); }
+  function zeros(n) { return new Uint8Array(n); }
+  function u16(v) { return [v >> 8 & 255, v & 255]; }
+  function nals(d) { var at = [], out = []; for (var i = 0; i + 2 < d.length; i++) if (!d[i] && !d[i + 1] && d[i + 2] === 1) { at.push(i + 3); i += 2; } at.forEach(function (s, k) { var e = k + 1 < at.length ? at[k + 1] - 3 : d.length; while (e > s && !d[e - 1]) e--; out.push(d.subarray(s, e)); }); return out; }
+  function header(w, h, sps, pps) {
+    var matrix = bytes(0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000);
+    var avcC = box('avcC', [1, sps[1], sps[2], sps[3], 255, 225], u16(sps.length), sps, [1], u16(pps.length), pps);
+    var avc1 = box('avc1', zeros(6), u16(1), zeros(16), u16(w), u16(h), 0x480000, 0x480000, 0, u16(1), zeros(32), u16(24), [255, 255], avcC);
+    var stbl = box('stbl', box('stsd', 0, 1, avc1), box('stts', 0, 0), box('stsc', 0, 0), box('stsz', 0, 0, 0), box('stco', 0, 0));
+    var minf = box('minf', box('vmhd', 1, zeros(8)), box('dinf', box('dref', 0, 1, box('url ', 1))), stbl);
+    var mdia = box('mdia', box('mdhd', 0, 0, 0, 90000, 0, [0x55, 0xc4, 0, 0]), box('hdlr', 0, 0, 'vide', zeros(13)), minf);
+    var tkhd = box('tkhd', 7, 0, 0, 1, 0, 0, zeros(16), matrix, w * 65536, h * 65536);
+    var mvhd = box('mvhd', 0, 0, 0, 90000, 0, 0x10000, [1, 0], zeros(10), matrix, zeros(24), 2);
+    return bytes(box('ftyp', 'isom', 1, 'isomavc1'), box('moov', mvhd, box('trak', tkhd, mdia), box('mvex', box('trex', 0, 1, 1, 0, 0, 0))));
+  }
+  function fragment(seq, time, key, data) {
+    function moof(off) { return box('moof', box('mfhd', 0, seq), box('traf', box('tfhd', 0x20000, 1), box('tfdt', 0x1000000, 0, time), box('trun', 0x701, 1, off, 3000, data.length, key ? 0x2000000 : 0x1010000))); }
+    return bytes(moof(moof(0).length + 8), box('mdat', data));
+  }
+  function place() {
+    if (!hv || !hv.size) return;
+    var w = hv.size[0], h = hv.size[1], deg = hv.size[2], turned = deg % 180 !== 0, ratio = turned ? h / w : w / h;
+    var stage = $('stage'), sw = Math.min($('wrap').clientWidth - 16, window.innerHeight * 0.72 * ratio), sh = sw / ratio;
+    stage.style.width = sw + 'px'; stage.style.height = sh + 'px';
+    var s = hv.style; s.width = (turned ? sh : sw) + 'px'; s.height = (turned ? sw : sh) + 'px';
+    s.left = '50%'; s.top = '50%'; s.transform = 'translate(-50%,-50%) rotate(' + deg + 'deg)';
+  }
+  window.addEventListener('resize', place);
+  function drop() { if (!hv) return; var u = hv.src; hv.removeAttribute('src'); hv.load(); URL.revokeObjectURL(u); hv.remove(); hv = null; }
+  function useJpeg() { if (mjpeg) return; mjpeg = true; drop(); $('stage').style.width = ''; $('stage').style.height = ''; img.style.display = ''; connect(); }
+  function h264() {
+    if (!MS) return useJpeg();
+    var ws = new WebSocket('ws://' + location.host + '/h264?pin=' + encodeURIComponent(pin)), sb = null, queue = [], seq = 0, got = false;
+    ws.binaryType = 'arraybuffer';
+    var timer = setTimeout(function () { if (!got) ws.close(); }, 4000);
+    function feed() { if (sb && !sb.updating && queue.length) try { sb.appendBuffer(queue.shift()); } catch (e) { ws.close(); } }
+    ws.onmessage = function (e) {
+      var d = new Uint8Array(e.data);
+      if (d[0] === 1) {
+        var v = new DataView(e.data), w = v.getUint32(1), ht = v.getUint32(5), units = nals(d.subarray(13));
+        var sps = units.filter(function (n) { return (n[0] & 31) === 7; })[0], pps = units.filter(function (n) { return (n[0] & 31) === 8; })[0];
+        var type = 'video/mp4; codecs="avc1.' + [sps[1], sps[2], sps[3]].map(function (x) { return (x < 16 ? '0' : '') + x.toString(16); }).join('') + '"';
+        if (!MS.isTypeSupported(type)) { ws.close(); return; }
+        drop();
+        hv = document.createElement('video'); hv.muted = true; hv.autoplay = true; hv.playsInline = true; hv.disableRemotePlayback = true;
+        hv.style.cssText = 'position:absolute;border-radius:14px;max-height:none'; hv.size = [w, ht, v.getUint32(9)];
+        var source = new MS(), mine = [header(w, ht, sps, pps)]; queue = mine; sb = null;
+        source.addEventListener('sourceopen', function () { var own = sb = source.addSourceBuffer(type); own.addEventListener('updateend', function () {
+          if (sb !== own) return;
+          if (hv && hv.buffered.length) { var end = hv.buffered.end(hv.buffered.length - 1), lag = end - hv.currentTime;
+            if (lag > 0.25) hv.currentTime = end - 0.03; hv.playbackRate = lag > 0.09 ? 1.15 : 1;
+            if (!sb.updating && end - sb.buffered.start(0) > 10) { sb.remove(0, end - 3); return; } }
+          feed(); }); feed(); }, { once: true });
+        hv.src = URL.createObjectURL(source);
+        img.removeAttribute('src'); img.style.display = 'none';
+        $('stage').insertBefore(hv, $('stage').firstChild); place(); hv.play().catch(function () {});
+      } else if (d[0] === 2 && hv) {
+        got = true;
+        var units2 = nals(d.subarray(2)), parts = [];
+        units2.forEach(function (n) { parts.push(n.length, n); });
+        queue.push(fragment(++seq, seq * 3000, d[1] === 1, bytes.apply(null, parts)));
+        feed();
+        if (queue.length > 30) ws.close();
+      }
+    };
+    ws.onclose = function () { clearTimeout(timer); if (got) setTimeout(h264, 800); else useJpeg(); };
+  }
+  h264();
 
   var focusDrag = false, zoomDrag = false;
   function update(s) {
@@ -162,6 +243,11 @@
   $('bManual').onclick = function () { cmd('manual'); };
   $('setIso').onclick = function () { cmd('iso', $('iso').value); };
   $('setShut').onclick = function () { cmd('shutter', $('shut').value); };
+  var hd = false;
+  try { hd = localStorage.getItem('monres') === '1080'; } catch (e) {}
+  function setRes() { var r = hd ? '1080' : '720'; $('res').textContent = 'Preview ' + r + 'p'; cmd('monres', r); }
+  $('res').onclick = function () { hd = !hd; try { localStorage.setItem('monres', hd ? '1080' : '720'); } catch (e) {} setRes(); };
+  setRes();
   $('fs').onclick = function () {
     if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen();
   };
@@ -724,7 +810,7 @@ var IrisLighting = (function () {
       (function (i) {
         var n = (i + 1 < 10 ? '0' : '') + (i + 1);
         var c = document.createElement('div');
-        c.style.cssText = 'background:#1b1d22;border:1px solid #30333b;border-radius:14px;overflow:hidden;cursor:pointer';
+        c.style.cssText = 'background:#1b1d22;border:1px solid #2F2C36;border-radius:14px;overflow:hidden;cursor:pointer';
         c.innerHTML = '<img alt="" style="display:block;width:100%;aspect-ratio:480/335;object-fit:cover" src="/lighting?f=lt' + n + '.jpg&pin=' + encodeURIComponent(pin) + '">' +
           '<div style="padding:10px 12px"><div style="font-weight:700;font-size:14px">' + (i + 1) + '. ' + N[i] + '</div>' +
           '<div class="hint" style="margin-top:4px">' + IrisLighting.DESCS[i] + '</div></div>';

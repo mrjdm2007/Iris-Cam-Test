@@ -680,8 +680,31 @@ class CameraController(
         if (device == null && tv.isAvailable) openCamera()
     }
 
+    private var openGen = 0
+    private var openingAt = 0L
+
+    /** Forgets any open or session setup still in progress, so its late or missing callback can't block the next one. */
+    private fun dropPending() {
+        openGen++
+        openingAt = 0L
+        configurationInFlight = false
+        configurationPending = false
+    }
+
+    /** Full restart of a preview that has stopped delivering frames. */
+    fun recover() {
+        if (released || !started || recording || busy || stopping || SystemClock.elapsedRealtime() - openingAt < 3000) return
+        dropPending()
+        closeSession()
+        releaseRecorder()
+        device?.close()
+        device = null
+        handler.postDelayed({ if (started && device == null && tv.isAvailable) openCamera() }, 400)
+    }
+
     fun stop() {
         started = false
+        dropPending()
         rackAnim?.cancel()
         cancelZoomPull()
         if (recording) stopRecordingBlocking()
@@ -704,6 +727,9 @@ class CameraController(
         released = true
         stop()
         procExec.shutdown()
+        zslEncoder.shutdown()
+        segExec.shutdown()
+        stopExec.shutdown()
         cbThread.quitSafely()
     }
 
@@ -716,6 +742,7 @@ class CameraController(
         zoom = 1f
         torch = false
         cancelZoomPull()
+        dropPending()
         closeSession()
         releaseRecorder()
         device?.close()
@@ -740,6 +767,8 @@ class CameraController(
     }
 
     private fun openCamera() {
+        // only one open at a time: a second one makes the camera service report an error
+        if (device != null || SystemClock.elapsedRealtime() - openingAt < 3000) return
         activePhysicalLensId = null
         if (cameraIds.isEmpty()) {
             ui.onMessage("No usable camera found")
@@ -748,17 +777,25 @@ class CameraController(
         if (cfg.cameraId !in cameraIds) cfg.cameraId = cameraIds.firstOrNull { it == "0" } ?: cameraIds.first()
         try {
             loadChars(cfg.cameraId)
+            val mine = openGen
+            openingAt = SystemClock.elapsedRealtime()
             manager.openCamera(cfg.cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(cd: CameraDevice) {
-                    if (!started) {
+                    if (!started || mine != openGen) {
                         cd.close()
                         return
                     }
+                    openingAt = 0L
                     device = cd
-                    configureAndStart()
+                    try {
+                        configureAndStart()
+                    } catch (e: Exception) {
+                        ui.onMessage("Camera setup failed, retrying")
+                    }
                 }
 
                 override fun onDisconnected(cd: CameraDevice) {
+                    if (mine == openGen) openingAt = 0L
                     cd.close()
                     if (device === cd) device = null
                 }
@@ -766,10 +803,11 @@ class CameraController(
                 override fun onError(cd: CameraDevice, error: Int) {
                     cd.close()
                     if (device === cd) device = null
-                    ui.onMessage("Camera error $error")
+                    if (mine == openGen) { dropPending(); ui.onMessage("Camera error $error, restarting") }
                 }
             }, handler)
         } catch (e: Exception) {
+            openingAt = 0L
             ui.onMessage("Couldn't open camera: ${e.message}")
         }
     }
@@ -1204,7 +1242,7 @@ class CameraController(
             configureAndStartInternal()
         } catch (e: Exception) {
             finishConfiguration()
-            throw e
+            ui.onMessage("Camera setup failed: ${e.message}")
         }
     }
 

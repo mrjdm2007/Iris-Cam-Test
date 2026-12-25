@@ -25,10 +25,12 @@ class BtStreamer(
     @Volatile private var video: BtLink? = null
     private var server: ServerSocket? = null
     private var offeredAt = 0L
+    @Volatile private var ackAt = 0L
     /** Why the camera side is paused (app in background, settings open), or null while live. */
     @Volatile var pause: String? = null
     @Volatile private var viewerAway = false
     @Volatile private var restart = false
+    @Volatile private var shortSide = 720
     private val inFlight = AtomicInteger(0)
 
     fun start() {
@@ -39,7 +41,7 @@ class BtStreamer(
                 else if (System.currentTimeMillis() - offeredAt > 4000) offerVideo()
             }
             if (type == BtLink.PAUSE) viewerAway = true
-            if (type == BtLink.CMD) String(data).split('\n').let { if (it.size == 2) onCommand(it[0], it[1]) }
+            if (type == BtLink.CMD) String(data).split('\n').let { if (it.size == 2) { if (it[0] == "monres") shortSide = if (it[1] == "1080") 1080 else 720 else onCommand(it[0], it[1]) } }
         }
         control.onClosed = { onClosed() }
         Thread {
@@ -90,7 +92,8 @@ class BtStreamer(
                 sock.trafficClass = 0x88 // ask the network to treat this as video
                 inFlight.set(0)
                 val link = BtLink(sock.getInputStream(), sock.getOutputStream(), sock, control.peer)
-                link.onMessage = { type, _ -> if (type == BtLink.ACK) inFlight.updateAndGet { maxOf(0, it - 1) } }
+                link.onMessage = { type, _ -> if (type == BtLink.ACK) ackAt = System.currentTimeMillis()
+                    if (type == BtLink.ACK) inFlight.updateAndGet { maxOf(0, it - 1) } }
                 video = link
                 link.start()
             }
@@ -98,6 +101,8 @@ class BtStreamer(
         }.start()
         control.send(BtLink.WIFI, "${s.localPort} $token ${addresses().joinToString(" ")}".toByteArray())
     }
+
+    private fun p1080() = shortSide == 1080
 
     private fun encodeLoop() {
         var codec: MediaCodec? = null
@@ -110,7 +115,7 @@ class BtStreamer(
         var offered = 0
         var skipped = 0
         fun release() {
-            grade.mirror = null
+            if (surface != null && grade.mirror === surface) grade.mirror = null
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
             surface?.release()
@@ -124,18 +129,20 @@ class BtStreamer(
                 if (v == null || sw == 0 || sh == 0 || pause != null || viewerAway) { release(); Thread.sleep(100); continue }
                 // short side 720, same shape as the preview, sizes divisible by 16
                 fun round(x: Int) = (x + 8) / 16 * 16
-                val w = if (sw <= sh) 720 else round(720 * sw / sh)
-                val h = if (sw <= sh) round(720 * sh / sw) else 720
+                val p = shortSide
+                val w = if (sw <= sh) p else round(p * sw / sh)
+                val h = if (sw <= sh) round(p * sh / sw) else p
                 val want = listOf(w, h, rotation())
                 if (want != current || v !== link || restart) {
                     restart = false
                     release()
                     current = want; link = v; inFlight.set(0)
+                    bitrate = if (p == 1080) 16_000_000 else 10_000_000
                     val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
                         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                         setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                         setInteger(MediaFormat.KEY_FRAME_RATE, 30)
-                        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 5) // TCP loses nothing, so fewer large key frames
                         setInteger(MediaFormat.KEY_PRIORITY, 0)
                         setInteger(MediaFormat.KEY_LATENCY, 1)
                         setInteger(MediaFormat.KEY_OPERATING_RATE, 60)
@@ -143,17 +150,25 @@ class BtStreamer(
                     }
                     val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                     codec = c
-                    c.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    try {
+                        c.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    } catch (e: Exception) {
+                        if (p != 1080) throw e
+                        shortSide = 720 // this phone's encoder can't do the 1080p shape
+                        release()
+                        continue
+                    }
                     surface = c.createInputSurface()
                     c.start()
                     grade.mirrorW = w; grade.mirrorH = h
                     // skip camera frames while 4 are still on their way, so delay can't pile up
-                    grade.mirrorGate = { offered++; (inFlight.get() < 3).also { if (it) inFlight.incrementAndGet() else skipped++ } }
+                    grade.mirrorGate = { offered++; (inFlight.get() < 2).also { if (it) inFlight.incrementAndGet() else skipped++ } }
                     grade.mirror = surface
                 }
                 val c = codec ?: continue
+                if (inFlight.get() >= 2 && System.currentTimeMillis() - ackAt > 1500) { inFlight.set(0); ackAt = System.currentTimeMillis() }
                 if (offered >= 60) { // raise quality on a good network, lower it when frames back up
-                    bitrate = if (skipped > 8) (bitrate * 3 / 4).coerceAtLeast(3_000_000) else if (skipped == 0) (bitrate * 9 / 8).coerceAtMost(12_000_000) else bitrate
+                    bitrate = if (skipped > 8) (bitrate * 3 / 4).coerceAtLeast(4_000_000) else if (skipped == 0) (bitrate * 9 / 8).coerceAtMost(if (p1080()) 24_000_000 else 14_000_000) else bitrate
                     offered = 0; skipped = 0
                     c.setParameters(android.os.Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrate) })
                 }

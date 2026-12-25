@@ -17,17 +17,22 @@ import java.nio.ByteBuffer
 
 /** Monitor phone: picture from Wi-Fi, focus / exposure / zoom / shutter over Bluetooth. */
 class BtMonitorScreen(private val a: Activity, private var control: BtLink, private val onExit: () -> Unit) {
-    private val accent = Color.rgb(255, 204, 64)
+    private val accent = Ui.ACCENT
     private fun dp(v: Int) = (v * a.resources.displayMetrics.density).toInt()
 
     private val root = LinearLayout(a).apply { setBackgroundColor(Color.BLACK) }
     private val stage = FrameLayout(a)
     private val view = TextureView(a)
-    private val panel = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(10), dp(16), dp(18)) }
+    private val panel = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(18))
+        background = GradientDrawable().apply { setColor(Ui.CARD); val r = dp(24).toFloat(); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f) } }
     private val top = text("", 14f)
     private val note = text("Connecting video over Wi-Fi…", 14f).apply { gravity = Gravity.CENTER; setPadding(dp(24), 0, dp(24), 0) }
     private val value = text("", 22f)
-    private val bar = SeekBar(a).apply { max = 1000 }
+    private val bar = SeekBar(a).apply {
+        max = 1000
+        progressTintList = android.content.res.ColorStateList.valueOf(Ui.ACCENT)
+        thumbTintList = android.content.res.ColorStateList.valueOf(Ui.ACCENT)
+    }
     private val tools = LinearLayout(a)
     private val shutter = View(a)
 
@@ -38,6 +43,8 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
     private var sentAt = 0L
 
     @Volatile private var video: BtLink? = null
+    @Volatile private var dialing = false
+    @Volatile private var closed = false
     private var decoder: MediaCodec? = null
     private var surface: Surface? = null
     private val player = BtPlayer()
@@ -48,6 +55,9 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
     private val bottom = FrameLayout(a)
     private var full = false
     @Volatile private var waiting = true
+    private val prefs = a.getSharedPreferences("bt_link", 0)
+    private var res = prefs.getString("res", "720") ?: "720"
+    private val resButton = text("", 14f)
     @Volatile private var active = true
     @Volatile private var seen = System.currentTimeMillis()
     private val wifiLock = if (Build.VERSION.SDK_INT >= 29)
@@ -69,8 +79,9 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
     private fun pill(t: String, tap: () -> Unit) = text(t, 14f).apply {
         gravity = Gravity.CENTER
         minHeight = dp(48)
-        background = shape(Color.rgb(36, 36, 40), 24)
+        background = shape(Ui.TILE, 24)
         setOnClickListener { tap() }
+        Ui.pressable(this)
     }
 
     private fun shape(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
@@ -108,7 +119,18 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         fullButton.setOnClickListener { setFull(true) }
         bottom.addView(exit, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_VERTICAL or Gravity.START))
         bottom.addView(mute, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_VERTICAL or Gravity.END))
-        panel.addView(fullButton, LinearLayout.LayoutParams(-2, -2))
+        resButton.text = "Preview ${res}p"
+        resButton.setPadding(dp(8), dp(16), dp(8), dp(16))
+        resButton.setOnClickListener {
+            res = if (res == "720") "1080" else "720"
+            prefs.edit().putString("res", res).apply()
+            resButton.text = "Preview ${res}p"
+            cmd("monres", res)
+        }
+        val options = LinearLayout(a)
+        options.addView(fullButton, LinearLayout.LayoutParams(0, -2, 1f))
+        options.addView(resButton)
+        panel.addView(options)
         panel.addView(bottom, LinearLayout.LayoutParams(-1, dp(76)))
         bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) { if (user) send(false) }
@@ -235,8 +257,8 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         if (why.isNotEmpty()) return
         top.text = (if (state.optBoolean("rec")) "● ${state.optString("tc")}   " else "") +
             "ISO ${state.optInt("iso")}   1/${state.optInt("shutter")} s   ${state.optString("res")}   ${state.optInt("battery")}%"
-        top.setTextColor(if (state.optBoolean("rec")) Color.rgb(255, 90, 90) else Color.LTGRAY)
-        tabs.forEachIndexed { i, t -> t.background = shape(if (i == tab) accent else Color.rgb(36, 36, 40), 24); t.setTextColor(if (i == tab) Color.BLACK else Color.WHITE) }
+        top.setTextColor(if (state.optBoolean("rec")) Color.rgb(255, 90, 90) else Ui.BODY)
+        tabs.forEachIndexed { i, t -> t.background = shape(if (i == tab) accent else Ui.TILE, 24); t.setTextColor(if (i == tab) Ui.ON_ACCENT else Ui.TEXT) }
         value.text = when (tab) {
             0 -> if (state.optBoolean("manualFocus")) "Focus ${(state.optDouble("focus", 0.0) * 100).toInt()}%" else "Autofocus"
             1 -> state.optString("expText")
@@ -266,6 +288,7 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
     private fun requestVideo() {
         waiting = true
         overlay("Connecting video…", true)
+        cmd("monres", res)
         control.send(BtLink.WANT_VIDEO, byteArrayOf(if (video?.alive == true) 0 else 1))
     }
 
@@ -276,7 +299,8 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
 
     /** "port token ip ip …" from the camera phone. */
     private fun connect(offer: String) {
-        if (video?.alive == true) return
+        if (video?.alive == true || dialing || closed) return
+        dialing = true
         val parts = offer.split(' ').filter { it.isNotEmpty() }
         Thread {
             for (ip in parts.drop(2)) {
@@ -297,8 +321,11 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
                 link.onClosed = { if (video === link) failed() }
                 video = link
                 link.start()
+                if (closed) link.close()
+                dialing = false
                 return@Thread
             }
+            dialing = false
             failed()
         }.start()
     }
@@ -323,6 +350,10 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         f.setByteBuffer("csd-0", ByteBuffer.wrap(c, 12, c.size - 12).slice())
         f.setInteger(MediaFormat.KEY_PRIORITY, 0)
         if (Build.VERSION.SDK_INT >= 30) f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+        // chip makers' own low-delay switches; decoders ignore the ones they don't know
+        f.setInteger("vdec-lowlatency", 1)
+        f.setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
+        f.setInteger(MediaFormat.KEY_OPERATING_RATE, 120)
         val d = runCatching {
             MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply { configure(f, out, null, 0); start() }
         }.getOrNull() ?: return
@@ -362,6 +393,7 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
     }
 
     fun close() {
+        closed = true
         active = false
         root.removeCallbacks(watch)
         player.release()

@@ -108,8 +108,7 @@ object Menu {
             fitsSystemWindows = fullScreen
         }
         val nested = Ui.openPanels > 0
-        if (nested) page.addView(Ui.backButton(a, dlg), LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP))
-        val head = LinearLayout(a).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(24), if (nested) 0 else dp(14), dp(12), dp(4)) }
+        val head = LinearLayout(a).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(24), dp(14), dp(12), dp(4)) }
         head.addView(Ui.text(a, title, 22f, Ui.TEXT, bold = true), LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
         head.addView(Ui.text(a, "✕", 18f, Ui.MUTED).apply {
             setPadding(dp(14), dp(10), dp(14), dp(10))
@@ -133,6 +132,7 @@ object Menu {
             })
         }, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { setMargins(dp(16), dp(8), dp(16), 0) })
         page.addView(scroll, LinearLayout.LayoutParams(Ui.MATCH, 0, 1f))
+        if (nested) page.addView(Ui.backButton(a, dlg), LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
 
         dlg.setContentView(page)
         dlg.window?.apply {

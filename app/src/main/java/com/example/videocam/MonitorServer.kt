@@ -16,6 +16,8 @@ import java.util.concurrent.Executors
  * and a few remote-control commands. Everything needs the PIN.
  */
 class MonitorServer(private val host: Host, val pin: String) {
+    @Volatile var h264: WebH264? = null
+
     interface Host {
         fun page(): ByteArray
         fun asset(name: String): ByteArray?
@@ -92,6 +94,7 @@ class MonitorServer(private val host: Host, val pin: String) {
     @Synchronized
     fun stop() {
         running = false
+        h264?.close()
         try {
             ss?.close()
         } catch (_: Exception) {
@@ -187,8 +190,12 @@ class MonitorServer(private val host: Host, val pin: String) {
                 }
                 "/stream" -> {
                     sock.soTimeout = 0
-                    sock.sendBufferSize = 64 * 1024 // a small send queue keeps the picture current
+                    sock.sendBufferSize = 128 * 1024 // a small send queue keeps the picture current
                     streamVideo(out)
+                }
+                "/h264" -> {
+                    sock.soTimeout = 0
+                    req.headers["sec-websocket-key"]?.let { h264?.serve(sock, it, out) }
                 }
                 "/ws" -> {
                     sock.soTimeout = 0

@@ -39,7 +39,7 @@ class BtLink(private val source: InputStream, private val sink: OutputStream, pr
                 while (alive) {
                     val type = input.readUnsignedByte()
                     val n = input.readInt()
-                    if (n < 0 || n > 1_000_000) break
+                    if (n < 0 || n > 4_000_000) break
                     val data = ByteArray(n)
                     input.readFully(data)
                     if (type == BYE) { saidBye = true; break }

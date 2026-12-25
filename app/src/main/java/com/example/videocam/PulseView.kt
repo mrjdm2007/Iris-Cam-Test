@@ -12,7 +12,7 @@ import android.view.animation.LinearInterpolator
 class PulseView(context: Context) : View(context) {
     var connecting = false
     private var t = 0f
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 204, 64); strokeCap = Paint.Cap.ROUND }
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.ACCENT; strokeCap = Paint.Cap.ROUND }
     private val anim = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = 1600
         repeatCount = ValueAnimator.INFINITE
