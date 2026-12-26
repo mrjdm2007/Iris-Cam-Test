@@ -13,8 +13,12 @@ class BtStreamer(
     private val state: ((String) -> Unit) -> Unit,
     private val onCommand: (String, String) -> Unit,
     private val onClosed: () -> Unit,
-    private val snapshot: (hd: Boolean, quality: Int, done: (ByteArray?) -> Unit) -> Boolean
+    private val snapshot: (hd: Boolean, quality: Int, done: (ByteArray?) -> Unit) -> Boolean,
+    private val h264: () -> Boolean,
+    private val grade: () -> PreviewGrade,
+    private val rotation: () -> Int
 ) {
+    @Volatile private var h264Failed = false
     @Volatile private var running = true
     @Volatile private var video: BtLink? = null
     private var server: ServerSocket? = null
@@ -26,6 +30,7 @@ class BtStreamer(
     @Volatile private var heard = System.currentTimeMillis()
     @Volatile private var hd = true
     @Volatile private var quality = 86
+    @Volatile private var weak = false
     private val inFlight = AtomicInteger(0)
     private val sentTimes = java.util.concurrent.ConcurrentLinkedQueue<Long>()
 
@@ -91,7 +96,7 @@ class BtStreamer(
                 inFlight.set(0)
                 sentTimes.clear()
                 val link = BtLink(sock.getInputStream(), sock.getOutputStream(), sock, control.peer)
-                link.onMessage = { type, _ -> if (type == BtLink.ACK) acknowledged() }
+                link.onMessage = { type, data -> if (type == BtLink.ACK) acknowledged() else if (type == BtLink.PING) link.send(BtLink.PING, data) }
                 video = link
                 link.start()
             }
@@ -105,7 +110,8 @@ class BtStreamer(
         val now = System.currentTimeMillis()
         ackAt = now
         val took = now - (sentTimes.poll() ?: now)
-        quality = if (took > 250) (quality - 4).coerceAtLeast(80) else if (took < 140) (quality + 1).coerceAtMost(92) else quality
+        quality = if (took > 250) (quality - 4).coerceAtLeast(60) else if (took < 140) (quality + 1).coerceAtMost(92) else quality
+        if (quality <= 60) weak = true else if (quality >= 85) weak = false
         inFlight.updateAndGet { maxOf(0, it - 1) }
     }
 
@@ -114,12 +120,22 @@ class BtStreamer(
             while (running && control.alive) {
                 val v = video?.takeIf { it.alive }
                 if (v == null || pause != null || viewerAway) { Thread.sleep(100); continue }
+                if (h264() && !h264Failed) {
+                    try {
+                        H264Sender.run(v, grade, rotation, { hd }) { running && pause == null && !viewerAway && video === v && h264() }
+                    } catch (e: Exception) {
+                        android.util.Log.w("IrisCam", "H.264 failed, using JPEG", e)
+                        h264Failed = true
+                    }
+                    Thread.sleep(100)
+                    continue
+                }
                 val start = System.currentTimeMillis()
                 // at most 4 pictures on their way, so delay can't pile up
                 if (inFlight.get() >= 4 && start - ackAt > 1500) { inFlight.set(0); sentTimes.clear(); ackAt = start }
                 if (inFlight.get() < 4) {
                     inFlight.incrementAndGet()
-                    val captured = snapshot(hd, quality) { jpeg ->
+                    val captured = snapshot(hd && !weak, quality) { jpeg ->
                         if (jpeg != null && v.alive) { sentTimes.add(System.currentTimeMillis()); v.send(BtLink.JPEG, jpeg) }
                         else inFlight.updateAndGet { maxOf(0, it - 1) }
                     }

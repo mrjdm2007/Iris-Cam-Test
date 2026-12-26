@@ -208,19 +208,19 @@ class MonitorServer(private val host: Host, val pin: String, private val tls: ja
         out.flush()
     }
 
-    private var wrong = 0
-    private var lastWrong = ""
-    private var lockedUntil = 0L
+    private class Guesses { var wrong = 0; var last = ""; var lockedUntil = 0L }
+    private val guesses = HashMap<String, Guesses>()
 
-    /** 200 to let in, 401 for a wrong PIN, 429 after five different wrong guesses. */
+    /** 200 to let in, 401 for a wrong PIN, 429 after five wrong guesses from the same device. */
     @Synchronized
-    fun admit(given: String): Int {
+    fun admit(given: String, who: String = ""): Int {
         val now = System.currentTimeMillis()
-        if (now < lockedUntil) return 429
-        if (given == pin) { wrong = 0; return 200 }
-        if (given.isNotEmpty() && given != lastWrong) {
-            lastWrong = given
-            if (++wrong >= 5) { wrong = 0; lockedUntil = now + 60_000; return 429 }
+        val g = guesses.getOrPut(who) { Guesses() }
+        if (now < g.lockedUntil) return 429
+        if (given == pin) { g.wrong = 0; return 200 }
+        if (given.isNotEmpty() && given != g.last) {
+            g.last = given
+            if (++g.wrong >= 5) { g.wrong = 0; g.lockedUntil = now + 60_000; return 429 }
         }
         return 401
     }
@@ -234,7 +234,7 @@ class MonitorServer(private val host: Host, val pin: String, private val tls: ja
             var req = readRequest(input) ?: return
             // status and commands share one connection, so an action costs no new https handshake
             while (req.path == "/state" || req.path == "/cmd") {
-                val code = admit(req.query["pin"] ?: "")
+                val code = admit(req.query["pin"] ?: "", sock.inetAddress.hostAddress ?: "")
                 if (code != 200) { respond(out, code, "text/plain", "PIN needed".toByteArray()); return }
                 if (!seat(sock.inetAddress.hostAddress ?: "")) { respond(out, 403, "text/plain", "Monitor seats are full".toByteArray()); return }
                 if (req.path == "/state") respond(out, 200, "application/json", host.stateJson().toByteArray(), keep = true)
@@ -242,7 +242,7 @@ class MonitorServer(private val host: Host, val pin: String, private val tls: ja
                 req = readRequest(input) ?: return
             }
             if (req.path != "/" && req.path != "/index.html" && req.path != "/lighting") {
-                val code = admit(req.query["pin"] ?: "")
+                val code = admit(req.query["pin"] ?: "", sock.inetAddress.hostAddress ?: "")
                 if (code != 200) { respond(out, code, "text/plain", "PIN needed".toByteArray()); return }
                 if (!seat(sock.inetAddress.hostAddress ?: "")) { respond(out, 403, "text/plain", "Monitor seats are full".toByteArray()); return }
             }

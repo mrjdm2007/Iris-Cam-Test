@@ -18,10 +18,29 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
 
     private val root = LinearLayout(a).apply { setBackgroundColor(Color.BLACK) }
     private val stage = FrameLayout(a)
+    private val hardware = H264View(a)
+    private val scope = ScopeView(a)
+    @Volatile private var delay = -1L
+    private val analyse = object : Runnable {
+        override fun run() {
+            if (closed) return
+            if (scope.mode != 0 && !waiting) runCatching {
+                val jpeg = (view.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                val small = if (jpeg != null) android.graphics.Bitmap.createScaledBitmap(jpeg, jpeg.width * 240 / maxOf(jpeg.width, jpeg.height), jpeg.height * 240 / maxOf(jpeg.width, jpeg.height), true)
+                    else hardware.snapshot()
+                if (small != null) scope.analyse(small)
+            }
+            video?.send(BtLink.PING, java.nio.ByteBuffer.allocate(8).putLong(android.os.SystemClock.elapsedRealtime()).array())
+            root.postDelayed(this, 300)
+        }
+    }
     private val view = ImageView(a).apply { scaleType = ImageView.ScaleType.FIT_CENTER } // never stretches
     private val panel = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(18))
         background = GradientDrawable().apply { setColor(Ui.CARD); val r = dp(24).toFloat(); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f) } }
-    private val top = text("", 14f)
+    private val readouts = LinearLayout(a)
+    private val isoText = text("ISO", 15f)
+    private val shutterText = text("Shutter", 15f)
+    private val resText = text("", 15f)
     private val note = text("Connecting video over Wi-Fi…", 14f).apply { gravity = Gravity.CENTER; setPadding(dp(24), 0, dp(24), 0) }
     private val value = text("", 22f)
     private val bar = SeekBar(a).apply {
@@ -50,8 +69,8 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
     private val player = BtPlayer()
     private val spinner = PulseView(a).apply { connecting = true }
     private val exit = text("Disconnect", 14f)
-    private val mute = text("Sound on", 14f)
-    private val fullButton = text("Full screen", 14f)
+    private val mute = text("🔊", 22f).apply { contentDescription = "Sound on" }
+    private val fullButton = text("⛶", 24f).apply { contentDescription = "Full screen"; gravity = Gravity.CENTER }
     private val bottom = FrameLayout(a)
     private var full = false
     @Volatile private var waiting = true
@@ -91,6 +110,7 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         if (lostAt == 0L) lostAt = System.currentTimeMillis()
         waiting = true
         view.animate().cancel()
+        hardware.alpha = 0.35f
         view.animate().alpha(0.35f).setDuration(250).start()
         live.text = "○ RECONNECTING"
         live.setTextColor(Ui.WARN)
@@ -118,10 +138,18 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
             if (recording) c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), red)
         }
     }
-    private fun chipText() = text("", 12f).apply { setPadding(dp(12), dp(7), dp(12), dp(7)); background = GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(0xAA000000.toInt()) } }
+    private fun chipText() = text("", 12f).apply { setPadding(dp(14), dp(7), dp(14), dp(7)); minHeight = dp(48); gravity = Gravity.CENTER; background = GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(0xAA000000.toInt()) } }
     private val live = chipText().apply { text = "● LIVE" }
+    private val scopeButton = chipText().apply {
+        text = "Tools"
+        setOnClickListener { scope.mode = (scope.mode + 1) % 4; text = listOf("Tools", "Histogram", "Zebras", "Peaking")[scope.mode] }
+    }
+    private val info = chipText().apply { text = "Camera" }
     private val gridButton = chipText().apply { text = "Grid"; setOnClickListener { grid.lines = !grid.lines; grid.invalidate() } }
     private val chatButton = chipText().apply { text = "💬 Chat"; setOnClickListener { seenChat = chatLines.lastOrNull()?.id ?: seenChat; text = "💬 Chat"; chatSheet.show(chatLines) } }
+
+    private var locked = false
+    private val lockButton = chipText().apply { text = "Lock"; setOnClickListener { locked = !locked; text = if (locked) "Unlock" else "Lock" } }
 
     /** Camera status carries the recording flag and the crew messages. */
     private fun hud(o: JSONObject) {
@@ -142,8 +170,9 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         frames++
         val now = System.currentTimeMillis()
         if (now - countedAt < 1000) return
-        live.text = (if (grid.recording) "● REC" else "● LIVE") + "  ${frames * 1000 / (now - countedAt).coerceAtLeast(1)} fps"
-        live.setTextColor(if (grid.recording) 0xFFFF6B60.toInt() else Ui.GOOD)
+        val fps = frames * 1000 / (now - countedAt).coerceAtLeast(1)
+        live.text = (if (grid.recording) "● REC" else "● LIVE") + "  $fps fps" + (if (delay >= 0) "  $delay ms" else "") + (if (fps < 15) "  Weak link" else "")
+        live.setTextColor(if (grid.recording) 0xFFFF6B60.toInt() else if (fps < 15) Ui.WARN else Ui.GOOD)
         frames = 0; countedAt = now
     }
     private var wide: Boolean? = null
@@ -177,6 +206,7 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
                 if (bmp != null && !closed && paused.isEmpty()) {
                     turning(bmp.width > bmp.height)
                     view.setImageBitmap(bmp)
+                    hardware.alpha = 0f
                     countFrame()
                     pictureAt = System.currentTimeMillis()
                     if (waiting) {
@@ -187,6 +217,20 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
                     }
                 }
             }
+        }
+    }
+
+    private fun shownH264() {
+        if (closed || paused.isNotEmpty()) return
+        view.setImageDrawable(null)
+        hardware.alpha = 1f
+        countFrame()
+        pictureAt = System.currentTimeMillis()
+        if (waiting) {
+            waiting = false
+            lostAt = 0L
+            overlay(null)
+            view.animate().alpha(1f).setDuration(300).start()
         }
     }
 
@@ -201,21 +245,37 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
     }
 
     private fun shape(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
-    private fun cmd(name: String, arg: String = "") = control.send(BtLink.CMD, "$name\n$arg".toByteArray())
+    private fun cmd(name: String, arg: String = "") {
+        if (locked && name != "monres" && name != "chat") Toast.makeText(a, "Controls are locked", Toast.LENGTH_SHORT).show()
+        else control.send(BtLink.CMD, "$name\n$arg".toByteArray())
+    }
     private fun row(v: View, weight: Float = 1f) = LinearLayout.LayoutParams(0, -2, weight).apply { setMargins(dp(3), 0, dp(3), 0) }.also { v.layoutParams = it }
 
     fun show() {
+        stage.addView(hardware, FrameLayout.LayoutParams(-1, -1))
         stage.addView(view, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        stage.addView(scope, FrameLayout.LayoutParams(-1, -1))
+        stage.addView(scopeButton, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(dp(12), dp(68), 0, 0) })
         stage.addView(grid, FrameLayout.LayoutParams(-1, -1))
         stage.addView(live, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(dp(12), dp(12), 0, 0) })
         stage.addView(chatButton, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(12), dp(12), 0) })
-        stage.addView(gridButton, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(56), dp(12), 0) })
+        stage.addView(gridButton, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(68), dp(12), 0) })
+        stage.addView(lockButton, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(124), dp(12), 0) })
+        stage.addView(info, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(12), dp(12)) })
         stage.addView(spinner, FrameLayout.LayoutParams(dp(150), dp(150), Gravity.CENTER))
         stage.addView(note, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { topMargin = dp(110) })
         view.setOnClickListener { if (!full) setFull(true) }
         note.setOnClickListener { requestVideo() }
 
-        panel.addView(top)
+        for (t in listOf(isoText, shutterText, resText)) {
+            t.gravity = Gravity.CENTER
+            t.minHeight = dp(48)
+            t.background = shape(Ui.TILE, 12)
+            row(t)
+            readouts.addView(t)
+        }
+        for (t in listOf(isoText, shutterText)) { t.setOnClickListener { tab = 1; refresh() }; Ui.pressable(t) }
+        panel.addView(readouts)
         val tabRow = LinearLayout(a)
         listOf("Focus", "Exposure", "Zoom").forEachIndexed { i, n ->
             val p = pill(n) { tab = i; refresh() }
@@ -235,8 +295,11 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
             cmd("rec")
         }
         for (t in listOf(exit, mute, fullButton)) t.setPadding(dp(8), dp(16), dp(8), dp(16))
-        exit.setOnClickListener { onExit() }
-        mute.setOnClickListener { player.muted = !player.muted; mute.text = if (player.muted) "Sound off" else "Sound on" }
+        exit.setOnClickListener {
+            com.google.android.material.dialog.MaterialAlertDialogBuilder(a).setTitle("Disconnect from the camera?")
+                .setPositiveButton("Disconnect") { _, _ -> onExit() }.setNegativeButton("Stay", null).show().also { Ui.sheet(it) }
+        }
+        mute.setOnClickListener { player.muted = !player.muted; mute.text = if (player.muted) "🔇" else "🔊"; mute.contentDescription = if (player.muted) "Sound off" else "Sound on" }
         fullButton.setOnClickListener { setFull(true) }
         bottom.addView(exit, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_VERTICAL or Gravity.START))
         bottom.addView(mute, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_VERTICAL or Gravity.END))
@@ -266,6 +329,7 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         wifiLock?.acquire()
         attach(control)
         root.postDelayed(watch, 1500)
+        root.postDelayed(analyse, 300)
     }
 
     /** Uses [link] for controls and sound; called again after a reconnect. */
@@ -374,9 +438,12 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
             else requestVideo()
         }
         if (why.isNotEmpty()) return
-        top.text = (if (state.optBoolean("rec")) "● ${state.optString("tc")}   " else "") +
-            "ISO ${state.optInt("iso")}   1/${state.optInt("shutter")} s   ${state.optString("res")}   ${state.optInt("battery")}%"
-        top.setTextColor(if (state.optBoolean("rec")) Color.rgb(255, 90, 90) else Ui.BODY)
+        isoText.text = "ISO ${state.optInt("iso")}"
+        shutterText.text = "1/${state.optInt("shutter")} s"
+        resText.text = state.optString("res")
+        val rec = state.optBoolean("rec")
+        info.text = (if (rec) "● ${state.optString("tc")}   " else "") + "Camera ${state.optInt("battery")}%"
+        info.setTextColor(if (rec) Color.rgb(255, 90, 90) else Color.WHITE)
         tabs.forEachIndexed { i, t -> t.background = shape(if (i == tab) accent else Ui.TILE, 24); t.setTextColor(if (i == tab) Ui.ON_ACCENT else Ui.TEXT) }
         value.text = when (tab) {
             0 -> if (state.optBoolean("manualFocus")) "Focus ${(state.optDouble("focus", 0.0) * 100).toInt()}%" else "Autofocus"
@@ -458,6 +525,9 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
                 link.onMessage = { type, data ->
                     if (type == BtLink.AUDIO && active) player.play(data)
                     if (type == BtLink.JPEG) showPicture(data, link)
+                    if (type == BtLink.PING && data.size == 8) delay = android.os.SystemClock.elapsedRealtime() - java.nio.ByteBuffer.wrap(data).long
+                    if (type == BtLink.H264_CONFIG) hardware.configure(data)
+                    if (type == BtLink.H264 && active && hardware.frame(data)) a.runOnUiThread { shownH264() }
                 }
                 link.onClosed = { if (video === link) failed() }
                 pictureAt = System.currentTimeMillis()
@@ -477,7 +547,9 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         active = false
         root.removeCallbacks(watch)
         root.removeCallbacks(turned)
+        root.removeCallbacks(analyse)
         player.release()
+        hardware.stop()
         if (wifiLock?.isHeld == true) wifiLock.release()
         video?.onClosed = {}
         video?.close()

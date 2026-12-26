@@ -116,14 +116,15 @@
   <span class="brand">IRIS CAM</span><span id="rec"></span><span id="tc">--:--:--</span>
   <span id="info">connecting...</span><span class="badge">LIVE MONITOR</span>
   <span style="flex:1"></span>
-  <button id="light">Screen light</button>
-  <button id="lighting">Lighting conditions</button>
+  
+  
   <button id="res">Preview 720p</button>
   <button id="fs">Fullscreen</button>
-  <button id="chk">Colour checker</button>
+  
   <button id="gridBtn">Grid</button>
   <button id="chatBtn">💬 Chat</button>
-  <button id="bleBtn">Bluetooth controls</button>
+  
+  <details id="more"><summary>More</summary><button id="light">Screen light</button><button id="lighting">Lighting conditions</button><button id="chk">Colour checker</button><button id="bleBtn">Bluetooth controls</button></details>
 </div>
 <div id="checker"><div class="grid"></div><div class="ramp"></div><small>Turn this screen to full brightness and switch off night light. Tap to close.</small></div>
 <div id="chat"><h3>Crew chat <button id="chatClose">Close</button></h3><div id="msgs"></div><div id="quick"></div><form id="chatForm"><input id="msg" maxlength="300" placeholder="Message" autocomplete="off"><button>Send</button></form></div>
@@ -191,10 +192,16 @@
   function api(path, opts) { return fetch(path + (path.indexOf('?') >= 0 ? '&' : '?') + 'pin=' + encodeURIComponent(pin), opts); }
   var bleChar = null, bleQueue = [], bleBusy = false;
   function web(c, a) { return api('/cmd?c=' + c + '&a=' + encodeURIComponent(a)).then(function (r) { setTimeout(poll, 60); return r; }); }
+  var waiting = {};
+  function slide(c, a) {
+    if (c in waiting) { waiting[c] = a; return; }
+    waiting[c] = a;
+    setTimeout(function () { var v = waiting[c]; delete waiting[c]; web(c, v); }, 50);
+  }
   function cmd(c, a) {
     a = a === undefined ? '' : String(a);
     var bytes = new TextEncoder().encode(c + '\n' + a);
-    if (!bleChar || bytes.length > 180) return web(c, a);
+    if (!bleChar || bytes.length > 180) return /^(focus|zoom|exposure)$/.test(c) ? slide(c, a) : web(c, a);
     // a dragged slider only needs its newest value
     if (/^(focus|zoom|exposure)$/.test(c)) bleQueue = bleQueue.filter(function (q) { return q.c !== c; });
     bleQueue.push({ c: c, a: a, bytes: bytes }); pump();
@@ -301,7 +308,7 @@
   window.addEventListener('resize', place);
   function drop() { if (!hv) return; var u = hv.src; hv.removeAttribute('src'); hv.load(); URL.revokeObjectURL(u); hv.remove(); hv = null; }
   function useJpeg() { if (mjpeg) return; mjpeg = true; drop(); $('stage').style.width = ''; $('stage').style.height = ''; img.style.display = ''; connect(); }
-  var away = false, videoSocket = null;
+  var away = false, videoSocket = null, tries = 0;
   function h264() {
     if (away) return;
     if (!MS) return useJpeg();
@@ -343,7 +350,7 @@
         if (queue.length > 30) ws.close();
       }
     };
-    ws.onclose = function () { clearTimeout(timer); if (away || ws !== videoSocket) return; if (got) setTimeout(h264, 800); else useJpeg(); };
+    ws.onclose = function () { clearTimeout(timer); if (away || ws !== videoSocket) return; if (got) tries = 0; if (got || ++tries < 3) setTimeout(h264, 800); else useJpeg(); };
   }
   h264();
 
@@ -454,6 +461,20 @@
   $('bManual').onclick = function () { cmd('manual'); };
   $('setIso').onclick = function () { cmd('iso', $('iso').value); };
   $('setShut').onclick = function () { cmd('shutter', $('shut').value); };
+  [['iso', 'setIso', 100], ['shut', 'setShut', 50]].forEach(function (s) {
+    var box = $(s[0]);
+    [['−', -1], ['+', 1]].forEach(function (d) {
+      var b = document.createElement('button');
+      b.textContent = d[0];
+      b.onclick = function () {
+        var v = Number(box.value) || s[2];
+        v = s[0] === 'iso' ? v + d[1] * 100 : Math.round(d[1] > 0 ? v * 2 : v / 2);
+        box.value = Math.max(Number(box.min), Math.min(Number(box.max), v));
+        $(s[1]).click();
+      };
+      box.parentNode.insertBefore(b, d[1] < 0 ? box : box.nextSibling);
+    });
+  });
   var hd = false;
   try { hd = localStorage.getItem('monres') === '1080'; } catch (e) {}
   function setRes() { var r = hd ? '1080' : '720'; $('res').textContent = 'Preview ' + r + 'p'; cmd('monres', r); }

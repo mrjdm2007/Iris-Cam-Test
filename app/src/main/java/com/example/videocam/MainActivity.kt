@@ -6326,6 +6326,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 content.addView(ImageView(this).apply { setImageBitmap(img); adjustViewBounds = true; Fx.pop(this) },
                     LinearLayout.LayoutParams(Ui.dp(this, 200), Ui.dp(this, 200)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = Ui.dp(this@MainActivity, 10) })
                 content.addView(TextView(this).apply { text = "Scan with any phone or tablet camera"; setTextColor(Color.WHITE); textSize = 12f; gravity = Gravity.CENTER })
+                content.addView(com.google.android.material.button.MaterialButton(this).apply {
+                    text = "Copy URL"
+                    setOnClickListener {
+                        getSystemService(android.content.ClipboardManager::class.java)
+                            .setPrimaryClip(android.content.ClipData.newPlainText("Iris Cam monitor", "https://$ip:${m.port}/"))
+                        toast("URL copied")
+                    }
+                }, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
             }
             addCopyRow(content, "Laptop: just type this in the browser", "$ip:${MonitorServer.SHORT_PORT}")
             content.addView(com.google.android.material.button.MaterialButton(this).apply {
@@ -6384,7 +6392,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         Menu.show(this, "Monitoring", listOf(
             Menu.Section("Share this camera", listOf("Nearby phone", "Browser link")),
             Menu.Section("Watch and talk", listOf("Watch cameras", "Chat")),
-            Menu.Section("Setup", listOf("Devices"))
+            Menu.Section("Setup", listOf("Devices", "Video"))
         ), fullScreen = false, searchable = false, closesMenu = { false }) { monitoringItems() }
     }
 
@@ -6397,6 +6405,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         "Browser link: ${if (monitor == null) "Start" else "Show"}" to { toggleUrlMonitor() },
         "Watch cameras" to { if (idle()) startActivity(Intent(this, MultiViewActivity::class.java)) },
         "Chat" to { openChat() },
+        "Video: ${if (useH264()) "H.264" else "JPEG"}" to {
+            choose("Monitor video", listOf("H.264: smoother, uses less Wi-Fi", "JPEG: works everywhere")) { i ->
+                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("h264", i == 0).apply()
+                toast("Saved. Reload any open browser page")
+            }
+        },
         "Devices: ${getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("devices", 3)}" to {
             choose("Devices taking part", listOf("2: one camera, one monitor", "3: two monitors, or two cameras and one monitor")) { i ->
                 getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("devices", i + 2).apply()
@@ -6404,6 +6418,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
         }
     )
+
+    private fun useH264() = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("h264", true)
 
     private var btWifi: android.net.wifi.WifiManager.WifiLock? = null
     private var btFinder: BtFinder? = null
@@ -6423,6 +6439,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
             snapshot = { hd, quality, done -> // never larger than the camera's preview, so no invented detail
                 feed.capture(if (hd) 1920 else 1280, quality, done)
             },
+            h264 = { useH264() },
+            grade = { cam.grade },
+            rotation = { when (tv.display?.rotation) { Surface.ROTATION_90 -> 270; Surface.ROTATION_270 -> 90; Surface.ROTATION_180 -> 180; else -> 0 } },
             state = { send -> ui.post { if (btStream != null) send(monitorHost.stateJson()) } },
             onCommand = { n, arg -> ui.post { if (n == "chat") ChatLog.add("Monitor", arg) else runRemote(n, arg) } },
             onClosed = {
@@ -6551,7 +6570,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val m = MonitorServer(monitorHost, pin, tls, getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("devices", 3) - 1)
         m.h264 = WebH264({ cam.grade }, {
             when (tv.display?.rotation) { Surface.ROTATION_90 -> 270; Surface.ROTATION_270 -> 90; Surface.ROTATION_180 -> 180; else -> 0 }
-        }, { if (monitorHd) 1080 else 720 }, { btStream != null })
+        }, { if (monitorHd) 1080 else 720 }, { btStream != null || !useH264() })
         if (!m.start(InetAddress.getByName(wifiIp))) {
             toast("Couldn't start the Wi-Fi monitor")
             return
@@ -6620,7 +6639,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
             null
         }
 
+        @Volatile private var lastState = "{}"
+
         override fun stateJson(): String {
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) return buildState()
+            val task = java.util.concurrent.FutureTask { buildState() }
+            ui.post(task)
+            return runCatching { task.get(1, java.util.concurrent.TimeUnit.SECONDS).also { lastState = it } }.getOrDefault(lastState)
+        }
+
+        private fun buildState(): String {
             val manual = manualExposureActive()
             val o = JSONObject()
             o.put("rec", cam.recording)
