@@ -33,6 +33,8 @@ class MonitorServer(private val host: Host, val pin: String, private val tls: ja
         fun page(): ByteArray
         fun asset(name: String): ByteArray?
         fun stateJson(): String
+        fun clips(): ByteArray
+        fun clip(id: Long): Pair<Long, InputStream>?
         fun command(name: String, arg: String): String
         fun clientsChanged(video: Int, audio: Int)
     }
@@ -272,6 +274,11 @@ class MonitorServer(private val host: Host, val pin: String, private val tls: ja
                     sock.soTimeout = 0
                     req.headers["sec-websocket-key"]?.let { h264?.serve(sock, it, out) }
                 }
+                "/clips" -> respond(out, 200, "application/json", host.clips())
+                "/clip" -> {
+                    sock.soTimeout = 0
+                    sendClip(req, out)
+                }
                 "/events" -> {
                     sock.soTimeout = 0
                     req.headers["sec-websocket-key"]?.let { events(sock, it, out) }
@@ -356,6 +363,29 @@ class MonitorServer(private val host: Host, val pin: String, private val tls: ja
                 sock.close()
             } catch (_: Exception) {
             }
+        }
+    }
+
+    /** Sends a clip, or the part of it the video player asks for. */
+    private fun sendClip(req: Request, out: OutputStream) {
+        val (size, input) = req.query["id"]?.toLongOrNull()?.let { host.clip(it) } ?: return respond(out, 404, "text/plain", "Not found".toByteArray())
+        input.use {
+            val range = req.headers["range"]?.removePrefix("bytes=")?.split('-')
+            val start = (range?.getOrNull(0)?.toLongOrNull() ?: 0L).coerceIn(0L, maxOf(0L, size - 1))
+            val end = (range?.getOrNull(1)?.toLongOrNull() ?: (size - 1)).coerceIn(start, maxOf(start, size - 1))
+            var skip = start
+            while (skip > 0) { val n = it.skip(skip); if (n <= 0) return; skip -= n }
+            val status = if (range == null) "200 OK" else "206 Partial Content\r\nContent-Range: bytes $start-$end/$size"
+            out.write("HTTP/1.1 $status\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Length: ${end - start + 1}\r\nConnection: close\r\n\r\n".toByteArray())
+            var left = end - start + 1
+            val buf = ByteArray(64 * 1024)
+            while (left > 0 && running) {
+                val n = it.read(buf, 0, minOf(left, buf.size.toLong()).toInt())
+                if (n < 0) break
+                out.write(buf, 0, n)
+                left -= n
+            }
+            out.flush()
         }
     }
 
