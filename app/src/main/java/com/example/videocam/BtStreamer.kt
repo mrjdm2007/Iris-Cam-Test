@@ -16,8 +16,32 @@ class BtStreamer(
     private val snapshot: (hd: Boolean, quality: Int, done: (ByteArray?) -> Unit) -> Boolean,
     private val h264: () -> Boolean,
     private val grade: () -> PreviewGrade,
-    private val rotation: () -> Int
+    private val rotation: () -> Int,
+    private val clips: () -> ByteArray,
+    private val clip: (Long) -> Pair<Long, java.io.InputStream>?
 ) {
+    @Volatile private var copying = -1L
+
+    /** Sends one clip in small pieces, waiting for the link so the live picture keeps moving. */
+    private fun copy(link: BtLink, id: Long) {
+        copying = id
+        if (id < 0) return
+        Thread {
+            runCatching {
+                clip(id)?.second?.use { input ->
+                    val buf = ByteArray(128 * 1024)
+                    fun piece(n: Int) = java.nio.ByteBuffer.allocate(8 + n).putLong(id).put(buf, 0, n).array()
+                    while (running && link.alive && copying == id) {
+                        if (link.pending() > 1) { Thread.sleep(5); continue }
+                        val n = input.read(buf)
+                        if (n < 0) { link.send(BtLink.CLIP_DATA, piece(0)); break }
+                        if (n > 0) link.send(BtLink.CLIP_DATA, piece(n))
+                    }
+                }
+            }
+        }.start()
+    }
+
     @Volatile private var h264Failed = false
     @Volatile private var running = true
     @Volatile private var video: BtLink? = null
@@ -96,7 +120,9 @@ class BtStreamer(
                 inFlight.set(0)
                 sentTimes.clear()
                 val link = BtLink(sock.getInputStream(), sock.getOutputStream(), sock, control.peer)
-                link.onMessage = { type, data -> if (type == BtLink.ACK) acknowledged() else if (type == BtLink.PING) link.send(BtLink.PING, data) }
+                link.onMessage = { type, data -> if (type == BtLink.ACK) acknowledged() else if (type == BtLink.PING) link.send(BtLink.PING, data)
+                    else if (type == BtLink.CLIPS) Thread { runCatching { link.send(BtLink.CLIPS, clips()) } }.start()
+                    else if (type == BtLink.CLIP_GET && data.size == 8) copy(link, java.nio.ByteBuffer.wrap(data).long) }
                 video = link
                 link.start()
             }

@@ -145,6 +145,15 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         setOnClickListener { scope.mode = (scope.mode + 1) % 4; text = listOf("Tools", "Histogram", "Zebras", "Peaking")[scope.mode] }
     }
     private val info = chipText().apply { text = "Camera" }
+    private val promptButton = chipText().apply { text = "Prompter"; setOnClickListener { Prompter.show(a) } }
+    private val replay = ClipPlayer(a) { type, data -> video?.send(type, data) }
+    private val replayButton = chipText().apply {
+        text = "Playback"
+        setOnClickListener {
+            if (video?.alive != true) Toast.makeText(a, "Wait for the Wi-Fi picture first", Toast.LENGTH_SHORT).show()
+            else { val wasMuted = player.muted; player.muted = true; replay.show { player.muted = wasMuted } }
+        }
+    }
     private val gridButton = chipText().apply { text = "Grid"; setOnClickListener { grid.lines = !grid.lines; grid.invalidate() } }
     private val chatButton = chipText().apply { text = "💬 Chat"; setOnClickListener { seenChat = chatLines.lastOrNull()?.id ?: seenChat; text = "💬 Chat"; chatSheet.show(chatLines) } }
 
@@ -256,6 +265,8 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         stage.addView(view, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         stage.addView(scope, FrameLayout.LayoutParams(-1, -1))
         stage.addView(scopeButton, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(dp(12), dp(68), 0, 0) })
+        stage.addView(promptButton, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(dp(12), dp(124), 0, 0) })
+        stage.addView(replayButton, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(dp(12), dp(180), 0, 0) })
         stage.addView(grid, FrameLayout.LayoutParams(-1, -1))
         stage.addView(live, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(dp(12), dp(12), 0, 0) })
         stage.addView(chatButton, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(12), dp(12), 0) })
@@ -442,7 +453,7 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         shutterText.text = "1/${state.optInt("shutter")} s"
         resText.text = state.optString("res")
         val rec = state.optBoolean("rec")
-        info.text = (if (rec) "● ${state.optString("tc")}   " else "") + "Camera ${state.optInt("battery")}%"
+        info.text = (if (rec) "● ${state.optString("tc")}   " else "") + "Camera ${state.optInt("battery")}%" + (if (state.optBoolean("silent")) "  ⚠ Mic silent" else "")
         info.setTextColor(if (rec) Color.rgb(255, 90, 90) else Color.WHITE)
         tabs.forEachIndexed { i, t -> t.background = shape(if (i == tab) accent else Ui.TILE, 24); t.setTextColor(if (i == tab) Ui.ON_ACCENT else Ui.TEXT) }
         value.text = when (tab) {
@@ -526,6 +537,7 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
                     if (type == BtLink.AUDIO && active) player.play(data)
                     if (type == BtLink.JPEG) showPicture(data, link)
                     if (type == BtLink.PING && data.size == 8) delay = android.os.SystemClock.elapsedRealtime() - java.nio.ByteBuffer.wrap(data).long
+                    if (type == BtLink.CLIPS || type == BtLink.CLIP_DATA) replay.message(type, data)
                     if (type == BtLink.H264_CONFIG) hardware.configure(data)
                     if (type == BtLink.H264 && active && hardware.frame(data)) a.runOnUiThread { shownH264() }
                 }
