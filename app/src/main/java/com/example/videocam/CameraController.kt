@@ -8,6 +8,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.ColorSpace
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
@@ -56,6 +57,7 @@ import android.view.TextureView
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.concurrent.Executors
@@ -144,6 +146,10 @@ class CameraController(
         var logId = 0 // LOG layer applied before the look
         var fast = false // Fast moving objects: skip the extra detail pass
         var eight = false // save at 8 MP, rendered from the full-size capture
+        var file = PhotoEncoders.JPEG // file type of the saved photo
+        var tenBit = false // 10-bit RAW pipeline
+        var p3 = false // picture values are Display P3
+        var dng = false // RAW file type: keep the sensor data as a DNG too
         var fromBuffer = false // taken from the frame buffer: not yet turned upright
         val jpegs = ArrayList<ByteArray>()
         var started = false
@@ -2344,6 +2350,8 @@ class CameraController(
 
     /** 0 = phone JPEG, 1 = RAW develop, 2 = Ultra HDR (three-frame bracket), 3 = native Ultra HDR JPEG_R. */
     fun effMode(): Int = when {
+        // 10-bit and Display P3 are both developed from the sensor's RAW data
+        (tenBit || displayP3) -> 1
         // RAW Monochrome look: always shoot the raw sensor data (the picture is built from it without colour processing)
         cfg.filterId == CineLut.RAW_MONO && rawAvail && cfg.scene == 0 -> 1
         cfg.photoFormat == 1 && rawAvail && cfg.scene == 0 -> 1
@@ -2351,13 +2359,20 @@ class CameraController(
         else -> 0
     }
 
+    /** 10-bit needs a RAW stream and Android 13 (10-bit JPEG XL input and HEVC P010). */
+    val tenBitSupported: Boolean get() = Build.VERSION.SDK_INT >= 33 && rawAvail
+    val tenBit: Boolean get() = cfg.photoTenBit && tenBitSupported && cfg.scene == 0 && cfg.photoFormat == 0 &&
+        cfg.photoFile != PhotoEncoders.JPEG
+    val displayP3: Boolean get() = cfg.photoP3 && rawAvail && cfg.scene == 0 && cfg.photoFormat == 0 &&
+        cfg.photoFile == PhotoEncoders.JPEG && !cfg.photoTenBit
+
     val ultraHdrAvailable: Boolean get() = Build.VERSION.SDK_INT >= 34 && jprSizes.isNotEmpty()
 
     private fun captureFormat(): Int = when {
         effMode() == 1 -> ImageFormat.RAW_SENSOR
         // JPEG_R must be saved byte-for-byte to preserve its gain map. If a pixel filter
         // is selected, use ordinary JPEG so the requested look is actually rendered.
-        cfg.photoFormat == 3 && ultraHdrAvailable && !cfg.fastMovingObjects &&
+        cfg.photoFormat == 3 && ultraHdrAvailable && !cfg.fastMovingObjects && cfg.photoFile == PhotoEncoders.JPEG &&
             (cfg.sensorOutput || (cfg.filterId == 0 && cfg.logId == 0 && !cfg.backgroundColorShiftEnabled &&
                 (cfg.photoContrastByLens[cfg.cameraId] ?: cfg.photoContrast).coerceIn(0, 100) == 0 &&
                 cfg.rgbRed == 100 && cfg.rgbGreen == 100 && cfg.rgbBlue == 100)) &&
@@ -3111,6 +3126,15 @@ class CameraController(
             )
             if (modnetPhoto() && sh.autoPortraitConfirmed && sh.portraitBlurPercent > 0) ModNetMatte.preload() // compile while the shot is taken
             sh.denoiseMode = cfg.denoiseMode
+            sh.file = cfg.photoFile
+            val raw = fmt == ImageFormat.RAW_SENSOR
+            sh.tenBit = raw && tenBit
+            // tone-profile and HDR shots come from the phone's sRGB JPEGs, so only RAW developed shots are P3
+            sh.p3 = raw && (tenBit || displayP3)
+            sh.dng = raw && cfg.photoFormat == 1
+            if (sh.dng) sh.file = PhotoEncoders.JPEG // the developed picture next to the DNG stays a JPEG
+            if (!raw && (cfg.photoTenBit && cfg.photoFile != PhotoEncoders.JPEG || cfg.photoP3 && cfg.photoFile == PhotoEncoders.JPEG && cfg.photoFormat == 0))
+                handler.post { ui.onMessage("10-bit / Display P3 need RAW on this lens and Normal scene: saving 8-bit sRGB") }
             sh.fast = cfg.fastMovingObjects
             sh.eight = tv.context.getSharedPreferences("iris_ui", Context.MODE_PRIVATE).getBoolean("photo8", false)
             sh.logId = if (cfg.sensorOutput) 0 else cfg.logInFile(cfg.filterId)
@@ -3408,7 +3432,7 @@ class CameraController(
             fm.postConcat(ColorMatrix(floatArrayOf(g, 0f, 0f, 0f, 0f, 0f, g, 0f, 0f, 0f, 0f, 0f, g, 0f, 0f, 0f, 0f, 0f, 1f, 0f))); fmUsed = true
         }
         if (fmUsed) {
-            val fin = PhotoGpuProcessor.applyColorMatrix(out, fm.array) ?: Bitmap.createBitmap(out.width, out.height, Bitmap.Config.ARGB_8888).also { bitmap ->
+            val fin = PhotoGpuProcessor.applyColorMatrix(out, fm.array) ?: Deep.like(out).also { bitmap ->
                 Canvas(bitmap).drawBitmap(out, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = ColorMatrixColorFilter(fm) })
             }
             out.recycle()
@@ -3418,7 +3442,7 @@ class CameraController(
     }
 
     /** True when the shot has any look, profile, colour or portrait effect that has to be rendered into the pixels. */
-    private fun needsPixelWork(sh: Shot): Boolean = sh.eight ||
+    private fun needsPixelWork(sh: Shot): Boolean = sh.eight || sh.file != PhotoEncoders.JPEG ||
         sh.logId > 0 || (sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 ||
             sh.rgbRed != 100 || sh.rgbGreen != 100 || sh.rgbBlue != 100 ||
             sh.bw || sh.photoLook != 0 || sh.backgroundColorShift || ToneFx.purk() > 0 || ToneFx.roll() > 0 ||
@@ -3446,7 +3470,12 @@ class CameraController(
             } else if (sh.format == ImageFormat.RAW_SENSOR) {
                 val img = sh.image!!
                 val res = sh.result!!
-                val dev = if (sh.filterId == CineLut.RAW_MONO) RawDeveloper.developMono(img, sh.chars, res) else RawDeveloper.develop(img, sh.chars, res, Trim())
+                // the untouched sensor data first: a failure in processing must not lose it
+                if (sh.dng) runCatching { saveDngFile(img, sh, res, "$base.dng") }
+                    .onFailure { handler.post { ui.onMessage("DNG could not be saved; keeping the developed picture") } }
+                img.planes[0].buffer.rewind()
+                val dev = if (sh.filterId == CineLut.RAW_MONO) RawDeveloper.developMono(img, sh.chars, res, sh.tenBit)
+                    else RawDeveloper.develop(img, sh.chars, res, Trim(), sh.p3, sh.tenBit)
                 img.close()
                 sh.image = null
                 val out = finishLook(rotateBy(dev, sh.rotDeg), sh)
@@ -3657,13 +3686,105 @@ class CameraController(
 
     private fun saveBitmap(bmp: Bitmap, name: String, q: Int, sh: Shot? = null): Uri {
         sh?.let { prog(it, 92) }
-        val uri = newImageUri(name, "image/jpeg")
         val small = if (sh?.eight == true) eightMp(bmp) else bmp
-        ctx.contentResolver.openOutputStream(uri)!!.use { small.compress(Bitmap.CompressFormat.JPEG, q, it) }
-        if (small !== bmp) small.recycle()
-        writeExif(uri, sh)
-        finishImageUri(uri)
+        try {
+            val file = sh?.file ?: PhotoEncoders.JPEG
+            if (sh != null && file != PhotoEncoders.JPEG) {
+                saveEncoded(small, name.substringBeforeLast('.'), q, sh)?.let { return it }
+            }
+            // JPEG is also the fallback when the chosen encoder fails, so the shot is never lost
+            val jpeg = if (Deep.isDeep(small)) small.copy(Bitmap.Config.ARGB_8888, true) else small
+            // the pixel values are P3 already: tag them so the JPEG carries the P3 profile
+            if (sh?.p3 == true) jpeg.setColorSpace(ColorSpace.get(ColorSpace.Named.DISPLAY_P3))
+            val uri = newImageUri(name, "image/jpeg")
+            ctx.contentResolver.openOutputStream(uri)!!.use { jpeg.compress(Bitmap.CompressFormat.JPEG, q, it) }
+            if (jpeg !== small) jpeg.recycle()
+            writeExif(uri, sh)
+            finishImageUri(uri)
+            return uri
+        } finally {
+            if (small !== bmp) small.recycle()
+        }
+    }
+
+    /** HEIF / JPEG XL. Tries the chosen type, then the other one; null (after a message) if both fail. */
+    private fun saveEncoded(bmp: Bitmap, base: String, q: Int, sh: Shot): Uri? {
+        val exif = runCatching { exifBlock(sh, bmp.width, bmp.height) }.getOrNull()
+        val order = if (sh.file == PhotoEncoders.HEIF) listOf(PhotoEncoders.HEIF, PhotoEncoders.JXL)
+            else listOf(PhotoEncoders.JXL, PhotoEncoders.HEIF)
+        for (type in order) {
+            val heif = type == PhotoEncoders.HEIF
+            try {
+                val data = if (heif) PhotoEncoders.heif(bmp, q, sh.p3, exif) else PhotoEncoders.jxl(bmp, q, sh.p3, exif)
+                val uri = saveMedia(data, base + if (heif) ".heic" else ".jxl", if (heif) "image/heic" else "image/jxl")
+                if (type != sh.file) handler.post {
+                    ui.onMessage("This phone couldn't write ${PhotoEncoders.NAMES[sh.file]}: saved as ${PhotoEncoders.NAMES[type]}")
+                }
+                return uri
+            } catch (t: Throwable) {
+                Log.w("IrisCam", "${PhotoEncoders.NAMES[type]} encoding failed", t)
+            }
+        }
+        handler.post { ui.onMessage("HEIF / JPEG XL encoding failed: saved as 8-bit JPEG") }
+        return null
+    }
+
+    /** Writes a finished file to the gallery; phones whose gallery database refuses the type get it in Downloads. */
+    private fun saveMedia(data: ByteArray, name: String, mime: String): Uri {
+        fun write(uri: Uri): Uri = try {
+            ctx.contentResolver.openOutputStream(uri)!!.use { it.write(data) }
+            finishImageUri(uri)
+            uri
+        } catch (t: Throwable) {
+            runCatching { ctx.contentResolver.delete(uri, null, null) }
+            throw t
+        }
+        val image = runCatching { newImageUri(name, mime) }.getOrNull()
+        if (image != null) return write(image)
+        val v = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Iris Cam/")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v)
+            ?: throw IllegalStateException("Can't create file")
+        write(uri)
+        handler.post { ui.onMessage("Saved to Download/Iris Cam (this phone's gallery doesn't accept the type)") }
         return uri
+    }
+
+    private fun saveDngFile(img: Image, sh: Shot, res: TotalCaptureResult, name: String) {
+        val uri = newImageUri(name, "image/x-adobe-dng")
+        try {
+            DngCreator(sh.chars, res).use { dng ->
+                dng.setOrientation(when (sh.rotDeg) { 90 -> 6; 180 -> 3; 270 -> 8; else -> 1 })
+                locationProvider?.invoke()?.let { dng.setLocation(it) }
+                ctx.contentResolver.openOutputStream(uri)!!.use { dng.writeImage(it, img) }
+            }
+            finishImageUri(uri)
+        } catch (t: Throwable) {
+            runCatching { ctx.contentResolver.delete(uri, null, null) }
+            throw t
+        }
+    }
+
+    /** The same metadata a JPEG gets, as a block HEIF and JPEG XL can carry: written to a scratch JPEG and lifted out. */
+    private fun exifBlock(sh: Shot, w: Int, h: Int): ByteArray? {
+        val tmp = File.createTempFile("exif", ".jpg", ctx.cacheDir)
+        try {
+            val dot = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+            tmp.outputStream().use { dot.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            dot.recycle()
+            val ex = androidx.exifinterface.media.ExifInterface(tmp.absolutePath)
+            fillExif(ex, sh)
+            ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_PIXEL_X_DIMENSION, w.toString())
+            ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_PIXEL_Y_DIMENSION, h.toString())
+            ex.saveAttributes()
+            return HeifBox.exifOfJpeg(tmp.readBytes())
+        } finally {
+            tmp.delete()
+        }
     }
 
     /** Where the photo / video was taken (set by the UI when Tools > Location tag is on and permission is granted). */
@@ -3678,6 +3799,15 @@ class CameraController(
         try {
             ctx.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
                 val ex = androidx.exifinterface.media.ExifInterface(pfd.fileDescriptor)
+                fillExif(ex, sh)
+                ex.saveAttributes()
+            }
+        } catch (_: Throwable) {
+            // metadata is best effort: the photo itself is already saved
+        }
+    }
+
+    private fun fillExif(ex: androidx.exifinterface.media.ExifInterface, sh: Shot?) {
                 val now = Date()
                 val stamp = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(now)
                 val tz = java.util.TimeZone.getDefault().getOffset(now.time) / 60000
@@ -3690,7 +3820,7 @@ class CameraController(
                 ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_DIGITIZED, stamp)
                 ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_OFFSET_TIME, offset)
                 ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_OFFSET_TIME_ORIGINAL, offset)
-                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_COLOR_SPACE, "1")
+                ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_COLOR_SPACE, if (sh?.p3 == true) "65535" else "1")
                 if (ex.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION) == null)
                     ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION, "1")
                 if (sh != null) {
@@ -3730,11 +3860,6 @@ class CameraController(
                     ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_USER_COMMENT, "Iris Cam")
                 }
                 locationProvider?.invoke()?.let { ex.setGpsInfo(it) }
-                ex.saveAttributes()
-            }
-        } catch (_: Throwable) {
-            // metadata is best effort: the photo itself is already saved
-        }
     }
 
     /** Sensor details per lens, shown in Phone capabilities while in photo mode. */

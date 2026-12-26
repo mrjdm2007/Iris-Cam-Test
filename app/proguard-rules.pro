@@ -10,3 +10,7 @@
 -dontwarn com.google.ai.edge.litert.**
 -keep class com.example.videocam.MonitorServer$Host { *; }
 -dontobfuscate
+
+# JPEG XL: called from native code
+-keep class com.awxkee.jxlcoder.** { *; }
+-dontwarn com.awxkee.jxlcoder.**

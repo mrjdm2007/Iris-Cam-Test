@@ -74,6 +74,8 @@ dependencies {
     implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
     implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("com.google.ai.edge.litert:litert:2.1.0")
+    // JPEG XL encoder (libjxl). 2.4.0 builds against compileSdk 34; newer releases need 35 / 36.
+    implementation("io.github.awxkee:jxl-coder:2.4.0")
 }
 
 base {

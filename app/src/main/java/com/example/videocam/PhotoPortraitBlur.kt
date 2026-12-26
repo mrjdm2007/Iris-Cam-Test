@@ -42,9 +42,9 @@ object PhotoPortraitBlur {
         val modnet = engine == 1 && ModNetMatte.available()
         val pre = if (modnet) null else preIn // MODNet makes its own matte
         val manual = percent.coerceIn(0, 200) != 40
-        if (source.width < 2 || source.height < 2) return source.copy(Bitmap.Config.ARGB_8888, true)
-        if (manual && percent.coerceIn(0, 200) == 0) return source.copy(Bitmap.Config.ARGB_8888, true)
-        if (!manual && detectedFaceCount <= 0 && !modnet) return source.copy(Bitmap.Config.ARGB_8888, true)
+        if (source.width < 2 || source.height < 2) return Deep.copy(source)
+        if (manual && percent.coerceIn(0, 200) == 0) return Deep.copy(source)
+        if (!manual && detectedFaceCount <= 0 && !modnet) return Deep.copy(source)
         val scale = min(1f, 1024f / max(source.width, source.height))
         // With a ready-made cut-out (from standby or shared with the other effects) the model is not run again.
         val sw = pre?.w ?: if (modnet) 512 else max(1, (source.width * scale).roundToInt())
@@ -62,7 +62,7 @@ object PhotoPortraitBlur {
             } else if (modnet && ((modnetMask != null).also { if (it) mask = modnetMask!! } || ModNetMatte.run(small)?.also { mask = it } != null)) {
                 fromModnet = true // soft alpha from MODNet (model already released)
             } else {
-                val result = Tasks.await(segmenter.process(InputImage.fromBitmap(small, 0)), 60, TimeUnit.SECONDS)
+                val result = Tasks.await(segmenter.process(InputImage.fromBitmap(Deep.to8(small), 0)), 60, TimeUnit.SECONDS)
                 val buf = result.foregroundConfidenceMask?.duplicate() ?: return null
                 mask = FloatArray(sw * sh)
                 if (buf.remaining() < mask.size) return null
@@ -78,7 +78,7 @@ object PhotoPortraitBlur {
                 detectedFaceCount == 1 -> 80
                 else -> if (modnet) (if (foregroundRatio < 0.20f) 40 else 80) else 0 // MODNet needs no face
             }
-            if (amount == 0) return source.copy(Bitmap.Config.ARGB_8888, true)
+            if (amount == 0) return Deep.copy(source)
 
             // Hair-aware refinement at a 1080p-class size (outline + single strands + colour model). A cut-out that was
             // already refined by the caller (shared with the other effects) is used as it is.
@@ -156,6 +156,12 @@ object PhotoPortraitBlur {
                     backdrop.recycle()
                     return gpu
                 }
+            }
+            // the CPU blend below is 8-bit only: never let it flatten a 10-bit picture
+            if (Deep.isDeep(source)) {
+                if (blurUse !== backdrop) blurUse.recycle()
+                backdrop.recycle()
+                return null
             }
             val w = source.width; val h = source.height
             // the GPU blur may be a reduced-size layer: the CPU blend below needs it at full size

@@ -638,6 +638,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         inFront = true
         ui.post { btStream?.pause = null; startBtStreamIfLinked(); startBtResume(); resumeUrlMonitor(); monitor?.let { if (ble == null) startBle(it) }; updateAudioTap() }
         super.onResume()
+        lastSoundAt = SystemClock.elapsedRealtime()
+        ui.removeCallbacks(recordGuard)
+        ui.post(recordGuard)
         hideBars()
         if (hasPerms()) {
             cam.start()
@@ -1063,19 +1066,23 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (cfg.mode == 1) {
             val size = runCatching { cam.captureSize() }.getOrNull()
             val sizeText = size?.let { "%.1f MP".format(it.width * it.height / 1e6) } ?: "Unavailable"
-            val format = when {
-                cam.effMode() == 2 -> "HDR"
-                cfg.photoFormat == 3 && cam.ultraHdrAvailable -> "Ultra HDR"
-                cam.effMode() == 1 -> "RAW develop"
-                else -> "JPEG"
+            val raw = cfg.photoFormat == 1
+            val hdr = cfg.photoFormat == 2
+            val jpeg = !raw && cfg.photoFile == PhotoEncoders.JPEG
+            fun onOff(v: Boolean) = if (v) "On" else "Off"
+            return buildList {
+                add("Photo size: $sizeText" to { pickPhotoRes() })
+                add("File type: ${fileTypeName()}" to { pickFileType() })
+                if (!raw) add("Bit depth: ${if (cfg.photoTenBit && !jpeg) "10-bit" else "8-bit"}" to { pickBitDepth() })
+                if (jpeg && !hdr) {
+                    add("Display P3: ${onOff(cfg.photoP3)}" to { toggleP3() })
+                    if (cam.ultraHdrAvailable) add("Ultra HDR (camera): ${onOff(cfg.photoFormat == 3)}" to { toggleUltraHdr() })
+                }
+                add("HDR: ${onOff(hdr)}" to { toggleHdr() })
+                add("Scene: ${arrayOf("Normal", "Night", "Astro")[cfg.scene.coerceIn(0, 2)]}" to { pickScene() })
+                add("Portrait photo mode: ${if (cfg.portraitPhotoModeEnabled) if (cfg.portraitSmart) "Smart" else "Manual" else "Off"}" to { showPortraitPhotoModeDialog() })
+                add(lens)
             }
-            return listOf(
-                "Photo size: $sizeText" to { pickPhotoRes() },
-                "Capture format: $format" to { pickCaptureMode() },
-                "Scene: ${arrayOf("Normal", "Night", "Astro")[cfg.scene.coerceIn(0, 2)]}" to { pickScene() },
-                "Portrait photo mode: ${if (cfg.portraitPhotoModeEnabled) if (cfg.portraitSmart) "Smart" else "Manual" else "Off"}" to { showPortraitPhotoModeDialog() },
-                lens
-            )
         }
         return listOf(
             "Resolution: ${resLabel()}" to { pickRes() },
@@ -1090,7 +1097,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun showFormatPanel() {
         val photo = cfg.mode == 1
         Menu.show(this, if (photo) "Photo format" else "Video format", listOf(
-            Menu.Section("Picture", listOf("Resolution", "Aspect ratio", "Frame rate", "Photo size", "Capture format", "Scene", "Portrait")),
+            Menu.Section("Picture", listOf("Resolution", "Aspect ratio", "Frame rate", "Photo size", "File type", "Bit depth", "Display P3", "Ultra HDR", "HDR", "Scene", "Portrait")),
             Menu.Section("Encoding", listOf("Bitrate", "Codec")),
             Menu.Section("Camera", listOf("Lens"))
         ), fullScreen = false, searchable = false, closesMenu = { false }) { formatItems() }
@@ -1612,6 +1619,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 toast("HDR needs manual exposure, which this lens doesn't offer")
                 return
             }
+            if (cfg.photoTenBit && cfg.photoFile != PhotoEncoders.JPEG) toast("HDR is 8-bit: 10-bit turned off")
+            cfg.photoTenBit = false
+            cfg.photoP3 = false
             prefs.edit().putInt("format_backup", cfg.photoFormat).apply()
             cfg.photoFormat = 2
             cfg.scene = 0
@@ -4284,13 +4294,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val sz = runCatching { cam.captureSize() }.getOrNull()
         val mp = if (sz != null) "%.1fMP".format(sz.width * sz.height / 1e6) else "--"
         val m = when {
-            cam.effMode() == 2 -> "ULTRA HDR"
+            cam.effMode() == 2 -> if (cfg.photoFile == PhotoEncoders.JPEG) "ULTRA HDR" else "HDR ${fileTypeName()}"
             cfg.photoFormat == 3 && cam.ultraHdrAvailable && cfg.filterId == 0 && !cfg.upscale -> "ULTRA HDR"
             cfg.scene == 1 -> "NIGHT"
             cfg.scene == 2 -> "ASTRO"
             cfg.scene == 3 -> "HDR"
-            cam.effMode() == 1 -> "RAW"
-            else -> "JPEG"
+            cam.tenBit -> "${fileTypeName()} 10-bit"
+            cam.displayP3 -> "JPEG P3"
+            else -> fileTypeName()
         }
         val up = if (cfg.upscale) "\u2192 12.6MP" else ""
         return "$mp$up \u00B7 $m \u00B7 Q${cfg.photoQuality} \u25BE"
@@ -4315,7 +4326,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val lens = runCatching { cam.cameraLabel(cfg.cameraId) }.getOrDefault("?")
         return listOf(
             "Photo size: $mp" to { pickPhotoRes() },
-            "Capture mode: $mode" to { pickCaptureMode() },
+            "Format: ${fileTypeName()} · $mode" to { pickCaptureMode() },
             "JPEG quality: ${cfg.photoQuality}" to { pickQuality() },
             "Scene: ${arrayOf("Normal", "Night (1 s, ISO 1000)", "Astro (5 min, ISO 100)")[cfg.scene.coerceIn(0, 2)]}" to { pickScene() },
             "Lens: $lens" to { pickLens() }
@@ -5126,28 +5137,96 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
+    /** The capture choices live in the format panel now (HDR chip long press, menu entry). */
     private fun pickCaptureMode() {
         if (!idle()) return
-        val modes = buildList {
-            add("Phone JPEG (+ lens colour trim)" to 0)
-            add("RAW develop — true colour (lenses with RAW)" to 1)
-            add("HDR — 3-frame Mertens fusion + Ultra HDR (needs manual exposure on the lens)" to 2)
-            if (cam.ultraHdrAvailable) add("Ultra HDR — native JPEG_R with HDR gain map" to 3)
-        }
-        choose("Capture mode", modes.map { it.first }) {
-            val wasHdr = cfg.photoFormat == 2
-            cfg.photoFormat = if (cfg.fastMovingObjects && modes[it].second >= 2) { toast("HDR is off while Fast moving objects is on"); 0 } else modes[it].second
-            val isHdr = cfg.photoFormat == 2
-            if (cfg.photoFormat >= 2 && cfg.flashMode != 0) { cfg.flashMode = 0; applyLive(); toast("Flash turned off while HDR is on") }
-            if (isHdr != wasHdr) {
-                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce3", if (isHdr) ZeroDce.DEFAULT_PCT else 0).apply()
-                if (isHdr) ZeroDce.warmUp()
+        showFormatPanel()
+    }
+
+    private fun fileTypeName() = if (cfg.photoFormat == 1) "RAW" else PhotoEncoders.NAMES[cfg.photoFile.coerceIn(0, 2)]
+
+    /** Restarts the photo stream after a format change (RAW and JPEG use different camera outputs). */
+    private fun photoFormatChanged() {
+        cfg.photoW = 0
+        cfg.photoH = 0
+        cfgDirty = true
+        streamChanged()
+    }
+
+    /** HDR off through the same switch the chip uses, so shadow lift follows. */
+    private fun dropHdr() {
+        if (cfg.photoFormat != 2) return
+        cfg.photoFormat = 0
+        getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce3", 0).apply()
+    }
+
+    private fun pickFileType() {
+        if (!idle()) return
+        val types = listOf("JPEG" to PhotoEncoders.JPEG, "JPEG XL" to PhotoEncoders.JXL, "HEIF" to PhotoEncoders.HEIF, "RAW (DNG + developed JPEG)" to -1)
+        choose("File type", types.map { it.first }) {
+            val type = types[it].second
+            if (type < 0) {
+                if (!cam.rawAvail) { toast("This lens has no RAW"); return@choose }
+                dropHdr()
+                cfg.photoFormat = 1
+                cfg.photoTenBit = false
+                cfg.scene = 0
+            } else {
+                if (type == PhotoEncoders.HEIF && !PhotoEncoders.heifSupported(false)) { toast("This phone has no HEIF (HEVC) encoder"); return@choose }
+                if (cfg.photoFormat == 1 || cfg.photoFormat == 3 && type != PhotoEncoders.JPEG) cfg.photoFormat = 0
+                cfg.photoFile = type
+                if (type == PhotoEncoders.JPEG) cfg.photoTenBit = false
             }
-            if (cfg.photoFormat == 2 || cfg.photoFormat == 3) cfg.scene = 0
-            cfg.photoW = 0
-            cfg.photoH = 0
-            streamChanged()
+            photoFormatChanged()
         }
+    }
+
+    private fun pickBitDepth() {
+        if (!idle()) return
+        choose("Bit depth", listOf("8-bit", "10-bit (from RAW, Display P3, HEIF or JPEG XL)")) {
+            if (it == 0) cfg.photoTenBit = false
+            else {
+                if (!cam.tenBitSupported) { toast("10-bit needs Android 13 and a lens with RAW"); return@choose }
+                if (cfg.fastMovingObjects) toast("10-bit uses the normal shutter, not the frame buffer")
+                dropHdr()
+                cfg.photoFormat = 0
+                cfg.scene = 0
+                cfg.photoTenBit = true
+                if (cfg.photoFile == PhotoEncoders.JPEG) {
+                    cfg.photoFile = if (PhotoEncoders.heifSupported(true)) PhotoEncoders.HEIF else PhotoEncoders.JXL
+                    toast("JPEG is 8-bit only: file type set to ${PhotoEncoders.NAMES[cfg.photoFile]}")
+                } else if (cfg.photoFile == PhotoEncoders.HEIF && !PhotoEncoders.heifSupported(true)) {
+                    cfg.photoFile = PhotoEncoders.JXL
+                    toast("This phone can't encode 10-bit HEIF: file type set to JPEG XL")
+                }
+            }
+            photoFormatChanged()
+        }
+    }
+
+    private fun toggleP3() {
+        if (!idle()) return
+        if (!cfg.photoP3) {
+            if (!cam.rawAvail) { toast("Display P3 needs a lens with RAW"); return }
+            cfg.photoFormat = 0 // native Ultra HDR is sRGB only
+            cfg.photoTenBit = false
+            cfg.scene = 0
+        }
+        cfg.photoP3 = !cfg.photoP3
+        photoFormatChanged()
+    }
+
+    private fun toggleUltraHdr() {
+        if (!idle()) return
+        if (cfg.photoFormat == 3) cfg.photoFormat = 0
+        else {
+            if (cfg.fastMovingObjects) { toast("HDR is off while Fast moving objects is on"); return }
+            cfg.photoFormat = 3
+            cfg.photoP3 = false
+            cfg.scene = 0
+            if (cfg.flashMode != 0) { cfg.flashMode = 0; toast("Flash turned off while HDR is on") }
+        }
+        photoFormatChanged()
     }
 
     private fun pickQuality() {
@@ -5277,7 +5356,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun updateAudioAlert() {
         if (!::audioAlert.isInitialized) return
         val why = when {
+            lowStorage -> "STORAGE LOW: STOPS AT 700 MB"
             cfg.mode != 0 -> null
+            silentMic -> "NO SOUND FROM THE MICROPHONE"
             cfg.micId == NO_MIC -> "NO AUDIO INPUT SELECTED"
             cfg.fps > 60 -> "NO SOUND AT ${cfg.fps} FPS"
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED -> "MICROPHONE PERMISSION IS OFF"
@@ -5819,8 +5900,33 @@ class MainActivity : Activity(), CameraController.Callbacks {
         return "%.0f GB \u00B7 %s \u00B7 %d%%".format(free / 1e9, t, batteryPct)
     }
 
+    private var lastSoundAt = 0L
+    private var silentMic = false
+    private var lowStorage = false
+
+    /** While recording: stops at 700 MB free, and warns after 5 seconds without sound. */
+    private val recordGuard = object : Runnable {
+        override fun run() {
+            val now = SystemClock.elapsedRealtime()
+            var silent = false
+            if (::cam.isInitialized && cam.recording) {
+                if (StatFs(Environment.getExternalStorageDirectory().path).availableBytes <= 700_000_000L) {
+                    cam.stopRecording()
+                    toast("Recording stopped: only 700 MB of storage left")
+                } else if (cfg.mode == 0 && cfg.micId != NO_MIC && cfg.fps <= 60) {
+                    levelPct()
+                    silent = now - lastSoundAt > 5000
+                }
+            } else lastSoundAt = now
+            val low = ::cam.isInitialized && cam.recording && StatFs(Environment.getExternalStorageDirectory().path).availableBytes <= 1_500_000_000L
+            if (silent != silentMic || low != lowStorage) { silentMic = silent; lowStorage = low; updateAudioAlert() }
+            ui.postDelayed(this, 500)
+        }
+    }
+
     private fun levelPct(): Int {
         val a = cam.level()
+        if (a > 100) lastSoundAt = SystemClock.elapsedRealtime()
         if (a <= 0) return 0
         val db = 20 * log10(a / 32767.0)
         return ((db + 60) / 60 * 100).roundToInt().coerceIn(0, 100)
@@ -6442,6 +6548,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             h264 = { useH264() },
             grade = { cam.grade },
             rotation = { when (tv.display?.rotation) { Surface.ROTATION_90 -> 270; Surface.ROTATION_270 -> 90; Surface.ROTATION_180 -> 180; else -> 0 } },
+            clips = { monitorHost.clips() },
+            clip = { monitorHost.clip(it) },
             state = { send -> ui.post { if (btStream != null) send(monitorHost.stateJson()) } },
             onCommand = { n, arg -> ui.post { if (n == "chat") ChatLog.add("Monitor", arg) else runRemote(n, arg) } },
             onClosed = {
@@ -6691,8 +6799,25 @@ class MainActivity : Activity(), CameraController.Callbacks {
             o.put("expToB", expToB)
             o.put("squeeze", 1.0)
             o.put("battery", batteryPct)
+            o.put("silent", silentMic)
             return o.toString()
         }
+
+        override fun clips(): ByteArray {
+            val list = org.json.JSONArray()
+            contentResolver.query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, arrayOf("_id", "_display_name", "_size"),
+                "relative_path = ?", arrayOf("DCIM/Iris Cam/"), "date_added DESC")?.use { c ->
+                while (c.moveToNext() && list.length() < 50) list.put(JSONObject().put("id", c.getLong(0)).put("name", c.getString(1)).put("size", c.getLong(2)))
+            }
+            return list.toString().toByteArray()
+        }
+
+        override fun clip(id: Long): Pair<Long, java.io.InputStream>? = runCatching {
+            val uri = android.content.ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
+            val inApp = contentResolver.query(uri, arrayOf("relative_path"), null, null, null)?.use { it.moveToFirst() && it.getString(0) == "DCIM/Iris Cam/" } == true
+            val f = if (inApp) contentResolver.openAssetFileDescriptor(uri, "r") else null
+            f?.let { it.length to (it.createInputStream() as java.io.InputStream) }
+        }.getOrNull()
 
         override fun command(name: String, arg: String): String {
             ui.post { if (name == "chat") ChatLog.add("Browser", arg) else runRemote(name, arg) }

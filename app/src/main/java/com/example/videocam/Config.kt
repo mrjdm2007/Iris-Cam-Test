@@ -80,6 +80,9 @@ data class Config(
     var mode: Int = 0,               // 0 = video, 1 = photo
     var photoFormat: Int = 0,        // 0 = phone JPEG, 1 = RAW develop, 2 = Ultra HDR 3-frame bracket, 3 = native Ultra HDR JPEG_R
     var saveDng: Boolean = false,
+    var photoFile: Int = 0,          // photo file type: 0 JPEG, 1 JPEG XL, 2 HEIF (RAW is photoFormat 1)
+    var photoP3: Boolean = false,    // 8-bit JPEG in Display P3, developed from RAW
+    var photoTenBit: Boolean = false, // 10-bit RAW pipeline, saved as HEIF or JPEG XL
     var photoQuality: Int = 95,
     var photoW: Int = 0,             // 0 = default ~8 MP capture
     var photoH: Int = 0,
@@ -186,7 +189,7 @@ data class Config(
     fun resetPhoto() {
         val d = Config()
         photoExposureMode = d.photoExposureMode; iso = d.iso; ev = d.ev; evExtra = d.evExtra
-        previewPhotoP = d.previewPhotoP; photoFormat = d.photoFormat; saveDng = d.saveDng; photoQuality = d.photoQuality
+        previewPhotoP = d.previewPhotoP; photoFormat = d.photoFormat; saveDng = d.saveDng; photoFile = d.photoFile; photoP3 = d.photoP3; photoTenBit = d.photoTenBit; photoQuality = d.photoQuality
         photoW = d.photoW; photoH = d.photoH; flashMode = d.flashMode; timer = d.timer; zsl = d.zsl
         photoNr = d.photoNr; photoNrOff = d.photoNrOff; denoiseMode = d.denoiseMode; photoEdgeLevel = d.photoEdgeLevel
         photoFilterIntensity = d.photoFilterIntensity; photoContrast = d.photoContrast; photoContrastByLens = mutableMapOf()
@@ -238,6 +241,9 @@ data class Config(
         mode = o.mode
         photoFormat = o.photoFormat
         saveDng = o.saveDng
+        photoFile = o.photoFile
+        photoP3 = o.photoP3
+        photoTenBit = o.photoTenBit
         photoQuality = o.photoQuality
         photoW = o.photoW
         photoH = o.photoH
@@ -351,6 +357,9 @@ data class Config(
         .put("mode", mode)
         .put("photoFormat", photoFormat)
         .put("saveDng", saveDng)
+        .put("photoFile", photoFile)
+        .put("photoP3", photoP3)
+        .put("photoTenBit", photoTenBit)
         .put("photoQuality", photoQuality)
         .put("photoW", photoW)
         .put("photoH", photoH)
@@ -525,6 +534,9 @@ data class Config(
                 mode = o.optInt("mode", d.mode),
                 photoFormat = o.optInt("photoFormat", d.photoFormat),
                 saveDng = o.optBoolean("saveDng", d.saveDng),
+                photoFile = o.optInt("photoFile", d.photoFile).coerceIn(0, 2),
+                photoP3 = o.optBoolean("photoP3", d.photoP3),
+                photoTenBit = o.optBoolean("photoTenBit", d.photoTenBit),
                 photoQuality = o.optInt("photoQuality", d.photoQuality),
                 photoW = if (oldVersion < 7) 0 else o.optInt("photoW", d.photoW),
                 photoH = if (oldVersion < 7) 0 else o.optInt("photoH", d.photoH),
