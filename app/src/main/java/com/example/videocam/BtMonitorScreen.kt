@@ -30,6 +30,8 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         thumbTintList = android.content.res.ColorStateList.valueOf(Ui.ACCENT)
     }
     private val tools = LinearLayout(a)
+    private val smart = LinearLayout(a) // smart focus targets, on their own scrolling row
+    private val smartScroll = android.widget.HorizontalScrollView(a).apply { isHorizontalScrollBarEnabled = false; addView(smart) }
     private val shutter = View(a)
 
     private var tab = 0 // 0 focus, 1 exposure, 2 zoom
@@ -80,6 +82,7 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         }
     }
     @Volatile private var pictureAt = 0L
+    private val fastWifi = LanCameras.fastWifi(a)
     private var lostAt = 0L
 
     /** Keeps the last picture on screen, dimmed, while the link comes back. */
@@ -219,6 +222,8 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         panel.addView(value, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         panel.addView(bar, LinearLayout.LayoutParams(-1, dp(48)))
         panel.addView(tools, LinearLayout.LayoutParams(-1, -2))
+        (smartScroll.parent as? android.view.ViewGroup)?.removeView(smartScroll)
+        panel.addView(smartScroll)
 
         shutter.setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
@@ -378,7 +383,8 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         if (!dragging && hi > lo) bar.progress = ((now - lo) / (hi - lo) * 1000).toInt()
         val photo = state.optString("mode") == "photo"
         shutter.background = shape(if (photo) Color.WHITE else Color.rgb(235, 60, 60), if (state.optBoolean("rec")) 12 else 34)
-        val key = "$tab"
+        val targets = state.optJSONArray("targets")
+        val key = "$tab ${state.optBoolean("smartOn")} $targets"
         if (key == toolsKey) return
         toolsKey = key
         tools.removeAllViews()
@@ -387,8 +393,19 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
             "Set A" to { cmd("${p}A") }, "Set B" to { cmd("${p}B") },
             "Pull A⇄B" to { cmd(listOf("focusRack", "expPull", "zoomPull")[tab]) }
         )
-        if (tab == 0) buttons.add("AF" to { cmd("af") })
+        if (tab == 0) {
+            buttons.add("AF" to { cmd("af") })
+        }
         if (tab == 1) buttons.add("Auto/Manual" to { cmd("manual") })
+        smart.removeAllViews()
+        if (tab == 0) {
+            fun add(label: String, tap: () -> Unit) = smart.addView(pill(label, tap), LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(3), dp(6), dp(3), 0) })
+            add(if (state.optBoolean("smartOn")) "Smart focus ✓" else "Smart focus") { cmd("smart") }
+            if (targets != null) for (i in 0 until targets.length()) {
+                val t = targets.getJSONObject(i)
+                add((if (t.optBoolean("on")) "◉ " else "○ ") + t.getString("label")) { cmd("smartPick", t.getInt("id").toString()) }
+            }
+        }
         for ((n, f) in buttons) { val b = pill(n) { f() }; row(b); tools.addView(b) }
     }
 
@@ -454,6 +471,7 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         video?.onClosed = {}
         video?.close()
         chatSheet.dismiss()
+        runCatching { fastWifi?.release() }
         decode.shutdown()
     }
 }

@@ -37,61 +37,33 @@ class ColourCheckerActivity : Activity() {
         }
 
         override fun onDraw(canvas: Canvas) {
-            canvas.drawColor(Color.rgb(12, 12, 12))
+            canvas.drawColor(Color.WHITE) // the whole surround is the white reference
             val wide = width > height
-            val m = minOf(width, height) * 0.03f
-            val case = android.graphics.RectF(m, m * 2.6f, width - m, height - m * 2.6f)
-            fun box(r: android.graphics.RectF, colour: Int, radius: Float) { paint.style = Paint.Style.FILL; paint.color = colour; canvas.drawRoundRect(r, radius, radius, paint) }
-            box(case, Color.rgb(30, 30, 32), m * 1.5f)
-            // white-balance leaf and patch leaf, joined by a hinge
-            val split = if (wide) case.left + case.width() * 0.36f else case.top + case.height() * 0.30f
-            val white = android.graphics.RectF(case.left + m, case.top + m, if (wide) split - m else case.right - m, if (wide) case.bottom - m else split - m)
-            val panel = android.graphics.RectF(if (wide) split + m else case.left + m, if (wide) case.top + m else split + m, case.right - m, case.bottom - m)
-            paint.color = Color.rgb(55, 55, 58)
-            paint.strokeWidth = m * 0.4f
-            if (wide) canvas.drawLine(split, case.top, split, case.bottom, paint) else canvas.drawLine(case.left, split, case.right, split, paint)
-
-            box(white, Color.BLACK, m * 0.6f)
-            val field = android.graphics.RectF(white).apply { inset(m * 1.2f, m * 1.2f) }
-            box(field, Color.WHITE, m * 0.2f)
-            box(android.graphics.RectF(field.left, field.bottom - field.height() * 0.28f, field.right, field.bottom), Color.rgb(128, 128, 128), 0f)
-            paint.color = Color.WHITE // corner marks
-            paint.strokeWidth = m * 0.14f
-            val k = m * 0.8f
-            for (x in listOf(white.left + m * 0.5f, white.right - m * 0.5f)) for (y in listOf(white.top + m * 0.5f, white.bottom - m * 0.5f)) {
-                canvas.drawLine(x, y, x + if (x < white.centerX()) k else -k, y, paint)
-                canvas.drawLine(x, y, x, y + if (y < white.centerY()) k else -k, paint)
-            }
-
-            box(panel, Color.BLACK, m * 0.6f)
-            paint.textSize = m * 0.85f
-            paint.textAlign = Paint.Align.CENTER
-            paint.color = Color.WHITE
-            canvas.drawText("IRIS CAM · colour checker", panel.centerX(), panel.top + m * 1.2f, paint)
-            val cols = if (wide) 8 else 6
+            val cols = if (wide) 9 else 6
             val rows = (colours.size + cols - 1) / cols
-            val grid = android.graphics.RectF(panel.left + m * 0.6f, panel.top + m * 1.9f, panel.right - m * 0.6f, panel.bottom - m * 0.6f)
-            val cw = grid.width() / cols
-            val ch = grid.height() / (rows + 1) // the last row is the grey steps
-            val gap = minOf(cw, ch) * 0.09f
-            fun patch(col: Float, row: Int, w: Float, colour: Int, order: Float) {
+            val m = minOf(width, height) * 0.035f
+            val cw = (width - 2 * m) / cols
+            val ch = (height - 2 * m) / (rows + 1) // one row of grey steps, in the middle
+            val gap = minOf(cw, ch) * 0.16f
+            fun patch(x: Float, row: Int, w: Float, colour: Int, order: Float) {
                 val p = (shown * 2 - order).coerceIn(0f, 1f) // one after another
-                val cx = grid.left + col * cw + w / 2
-                val cy = grid.top + row * ch + ch / 2
+                val cx = m + x + w / 2
+                val cy = m + row * ch + ch / 2
                 val hw = (w - gap) / 2 * p
                 val hh = (ch - gap) / 2 * p
-                box(android.graphics.RectF(cx - hw, cy - hh, cx + hw, cy + hh), colour, gap)
+                paint.color = colour
+                canvas.drawRoundRect(cx - hw, cy - hh, cx + hw, cy + hh, gap / 2, gap / 2, paint)
             }
-            colours.forEachIndexed { i, c -> patch((i % cols).toFloat() , i / cols, cw, c, i.toFloat() / colours.size) }
-            val steps = 12
-            val sw = grid.width() / steps
-            for (i in 0 until steps) {
-                val v = 255 - i * 255 / (steps - 1)
-                patch(i * sw / cw, rows, sw, Color.rgb(v, v, v), i.toFloat() / steps)
+            val middle = rows / 2
+            colours.forEachIndexed { i, c ->
+                val row = i / cols
+                patch(i % cols * cw, if (row >= middle) row + 1 else row, cw, c, i.toFloat() / colours.size)
             }
-            paint.color = Color.GRAY
-            paint.textSize = m * 0.8f
-            canvas.drawText("Turn off night light · tap to close", width / 2f, height - m, paint)
+            val sw = (width - 2 * m) / 10
+            for (i in 0 until 10) {
+                val v = 230 - i * 230 / 9
+                patch(i * sw, middle, sw, Color.rgb(v, v, v), i / 10f)
+            }
         }
     }
 }

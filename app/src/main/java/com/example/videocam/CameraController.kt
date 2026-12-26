@@ -143,6 +143,8 @@ class CameraController(
         var result: TotalCaptureResult? = null
         var logId = 0 // LOG layer applied before the look
         var fast = false // Fast moving objects: skip the extra detail pass
+        var eight = false // save at 8 MP, rendered from the full-size capture
+        var plates: List<android.graphics.Bitmap>? = null // out-of-focus frames for lens-blur portraits
         var fromBuffer = false // taken from the frame buffer: not yet turned upright
         val jpegs = ArrayList<ByteArray>()
         var started = false
@@ -515,7 +517,10 @@ class CameraController(
         val c = charsOf(id)
         chars = c
         map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-        minFocusDiopters = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        val reported = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        // some phones leave this blank for lenses that do focus: assume about 10 cm for those
+        minFocusDiopters = if (reported > 0f) reported
+            else if (c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)?.contains(CameraMetadata.CONTROL_AF_MODE_AUTO) == true) 10f else 0f
         isoRange = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: Range(100, 800)
         aeLockAvail = c.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true
         awbLockAvail = c.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true
@@ -2334,7 +2339,7 @@ class CameraController(
         // RAW Monochrome look: always shoot the raw sensor data (the picture is built from it without colour processing)
         cfg.filterId == CineLut.RAW_MONO && rawAvail && cfg.scene == 0 -> 1
         cfg.photoFormat == 1 && rawAvail && cfg.scene == 0 -> 1
-        cfg.photoFormat == 2 && fourFrameHdrAvailable && cfg.scene == 0 -> 2
+        cfg.photoFormat == 2 && fourFrameHdrAvailable && cfg.scene == 0 && !cfg.fastMovingObjects -> 2
         else -> 0
     }
 
@@ -2344,7 +2349,7 @@ class CameraController(
         effMode() == 1 -> ImageFormat.RAW_SENSOR
         // JPEG_R must be saved byte-for-byte to preserve its gain map. If a pixel filter
         // is selected, use ordinary JPEG so the requested look is actually rendered.
-        cfg.photoFormat == 3 && ultraHdrAvailable &&
+        cfg.photoFormat == 3 && ultraHdrAvailable && !cfg.fastMovingObjects &&
             (cfg.sensorOutput || (cfg.filterId == 0 && cfg.logId == 0 && !cfg.backgroundColorShiftEnabled &&
                 (cfg.photoContrastByLens[cfg.cameraId] ?: cfg.photoContrast).coerceIn(0, 100) == 0 &&
                 cfg.rgbRed == 100 && cfg.rgbGreen == 100 && cfg.rgbBlue == 100)) &&
@@ -2974,7 +2979,7 @@ class CameraController(
         }
         try {
             val fmt = if (buffered != null) ImageFormat.JPEG else captureFormat()
-            if (buffered == null && cfg.photoFormat == 3 && ultraHdrAvailable && fmt != ImageFormat.JPEG_R) {
+            if (buffered == null && cfg.photoFormat == 3 && ultraHdrAvailable && !cfg.fastMovingObjects && fmt != ImageFormat.JPEG_R) {
                 handler.post { ui.onMessage("Photo processing is active; using standard JPEG for this shot instead of native Ultra HDR.") }
             }
             val plan = scenePlan()
@@ -3042,6 +3047,8 @@ class CameraController(
             if (modnetPhoto() && sh.autoPortraitConfirmed && sh.portraitBlurPercent > 0) ModNetMatte.preload() // compile while the shot is taken
             sh.denoiseMode = cfg.denoiseMode
             sh.fast = cfg.fastMovingObjects
+            sh.eight = tv.context.getSharedPreferences("iris_ui", Context.MODE_PRIVATE).getBoolean("photo8", false)
+            sh.plates = OpticalPortrait.take()
             sh.logId = if (cfg.sensorOutput) 0 else cfg.logInFile(cfg.filterId)
             sh.iso = if (bracket != null) bracket.iso[hdrRefIndex(bracket.exp.size)] else if (photoManualExposure()) cfg.iso else liveIso
             if (cfg.eyeRadialBlur && cfg.mode == 1 && eyeNx >= 0f && SystemClock.elapsedRealtime() - eyeAtMs < 4_000L) sh.eye = floatArrayOf(eyeNx, eyeNy)
@@ -3287,7 +3294,8 @@ class CameraController(
         if (portraitBlurSubject(sh) && sh.portraitBlurPercent > 0) {
             val blurPercent = sh.portraitBlurPercent
             val mm = runCatching { modnetFuture?.get(60, TimeUnit.SECONDS) }.getOrNull()
-            val blurred = runCatching { PhotoPortraitBlur.apply(out, blurPercent, sh.detectedFaceCount, cut, cfg.portraitPhotoModel, mm, cfg.bgToneLevel) }.getOrNull()
+            val lens = sh.plates?.let { p -> cut?.let { c -> runCatching { OpticalPortrait.composite(out, p, c.mask, c.w, c.h) }.getOrNull() } }
+            val blurred = lens ?: runCatching { PhotoPortraitBlur.apply(out, blurPercent, sh.detectedFaceCount, cut, cfg.portraitPhotoModel, mm, cfg.bgToneLevel) }.getOrNull()
             if (blurred != null) { out.recycle(); out = blurred }
             else handler.post { ui.onMessage("Portrait Photo Mode could not detect a clear subject; saved without blur.") }
         }
@@ -3345,7 +3353,7 @@ class CameraController(
     }
 
     /** True when the shot has any look, profile, colour or portrait effect that has to be rendered into the pixels. */
-    private fun needsPixelWork(sh: Shot): Boolean =
+    private fun needsPixelWork(sh: Shot): Boolean = sh.eight ||
         sh.logId > 0 || (sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 ||
             sh.rgbRed != 100 || sh.rgbGreen != 100 || sh.rgbBlue != 100 ||
             sh.bw || sh.photoLook != 0 || sh.backgroundColorShift || ToneFx.purk() > 0 || ToneFx.roll() > 0 ||
@@ -3565,10 +3573,29 @@ class CameraController(
         return uri
     }
 
+    /** Area-friendly downscale (halving first) so 8 MP keeps the detail and averages out noise. */
+    private fun eightMp(src: Bitmap): Bitmap {
+        val k = kotlin.math.sqrt(8_000_000.0 / (src.width.toLong() * src.height))
+        if (k >= 0.99) return src
+        val w = (src.width * k).roundToInt()
+        val h = (src.height * k).roundToInt()
+        var big = src
+        while (big.width / 2 >= w) {
+            val half = Bitmap.createScaledBitmap(big, big.width / 2, big.height / 2, true)
+            if (big !== src) big.recycle()
+            big = half
+        }
+        val out = Bitmap.createScaledBitmap(big, w, h, true)
+        if (big !== src && big !== out) big.recycle()
+        return out
+    }
+
     private fun saveBitmap(bmp: Bitmap, name: String, q: Int, sh: Shot? = null): Uri {
         sh?.let { prog(it, 92) }
         val uri = newImageUri(name, "image/jpeg")
-        ctx.contentResolver.openOutputStream(uri)!!.use { bmp.compress(Bitmap.CompressFormat.JPEG, q, it) }
+        val small = if (sh?.eight == true) eightMp(bmp) else bmp
+        ctx.contentResolver.openOutputStream(uri)!!.use { small.compress(Bitmap.CompressFormat.JPEG, q, it) }
+        if (small !== bmp) small.recycle()
         writeExif(uri, sh)
         finishImageUri(uri)
         return uri

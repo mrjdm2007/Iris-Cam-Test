@@ -32,9 +32,6 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.objects.ObjectDetection
-import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
 import kotlin.math.abs
 import kotlin.math.pow
 
@@ -66,15 +63,11 @@ class CalibrateActivity : Activity() {
     private var heldSince = 0L
     private var lostBoxSince = 0L
     private var steps = 0
-    private var looking = false
+    private var paper = false // white paper lit by the room, instead of the checker screen
+    private var misses = 0
     private lateinit var chips: LinearLayout
     private lateinit var done: android.widget.TextView
     private val calibrated = HashSet<Int>()
-
-    private val detector by lazy {
-        ObjectDetection.getClient(ObjectDetectorOptions.Builder()
-            .setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE).enableMultipleObjects().build())
-    }
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
@@ -118,10 +111,15 @@ class CalibrateActivity : Activity() {
             setPadding(pad, pad, pad, pad)
         }
         page.addView(title)
+        val target = button("") {}
+        fun label() { target.text = if (paper) "Target: white paper (true room colours)  ⇄" else "Target: checker screen  ⇄" }
+        label()
+        target.setOnClickListener { paper = !paper; label(); close(); openLens() }
+        page.addView(target, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@CalibrateActivity, 8) })
         chips = LinearLayout(this).apply { gravity = Gravity.CENTER }
         page.addView(chips, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@CalibrateActivity, 8) })
         // 3:4 like the sensor picture, but never so tall that the buttons leave the screen
-        val h = minOf((width - Ui.dp(this, 32)) * 4 / 3, resources.displayMetrics.heightPixels * 6 / 10)
+        val h = minOf((width - Ui.dp(this, 32)) * 4 / 3, resources.displayMetrics.heightPixels * 52 / 100)
         page.addView(preview, LinearLayout.LayoutParams(h * 3 / 4, h).apply { topMargin = Ui.dp(this@CalibrateActivity, 12) })
         page.addView(bar, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@CalibrateActivity, 8) })
         page.addView(hint, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -151,11 +149,6 @@ class CalibrateActivity : Activity() {
     override fun onPause() {
         close()
         super.onPause()
-    }
-
-    override fun onDestroy() {
-        runCatching { detector.close() }
-        super.onDestroy()
     }
 
     private fun name(id: String) = WhiteBalanceActivity.lensName(this, id)
@@ -188,11 +181,13 @@ class CalibrateActivity : Activity() {
         }
         val id = lenses[index]
         title.text = "${name(id)}  (${index + 1} of ${lenses.size})"
-        hint.text = "Point this lens at the colour checker on the other screen, so it fills the frame. Hold still for 3 seconds.\n\nThis matches the camera to the checker's white. For the truest colours in other lighting, use a printed checker under that light."
+        hint.text = if (paper) "Fill the frame with plain white paper, lit by the same light as your subject. Hold still."
+            else "Fill the frame with the colour checker and hold still.\n\nThis matches the camera to that screen, not to your room light. For true room colours, switch the target to white paper."
+        misses = 0
         bar.setProgress(0, true)
         drawChips()
         done.animate().alpha(0f).setDuration(200).start()
-        gains = null; matrix = null; manual = null; heldSince = 0; lostBoxSince = 0; steps = 0; looking = false
+        gains = null; matrix = null; manual = null; heldSince = 0; lostBoxSince = 0; steps = 0
         val mine = ++generation
         try {
             val chars = manager.getCameraCharacteristics(id)
@@ -225,7 +220,7 @@ class CalibrateActivity : Activity() {
                                 if (mine != generation) return
                                 session = cs
                                 repeat()
-                                ui.postDelayed(::look, 800)
+                                ui.postDelayed(::look, 500)
                             }
                             override fun onConfigureFailed(cs: CameraCaptureSession) { hint.text = "This lens didn't start. Tap Skip." }
                         }, ui)
@@ -290,6 +285,10 @@ class CalibrateActivity : Activity() {
 
     private fun read(bmp: Bitmap, area: Rect): Reading {
         var r = 0.0; var g = 0.0; var b = 0.0; var n = 0; var c = 0; var all = 0
+        var bright = 0
+        for (y in area.top until area.bottom step 6) for (x in area.left until area.right step 6)
+            bmp.getPixel(x, y).let { bright = maxOf(bright, Color.red(it), Color.green(it), Color.blue(it)) }
+        val floor = maxOf(60, bright * 45 / 100) // dim surroundings are not the target
         for (y in area.top until area.bottom step 3) for (x in area.left until area.right step 3) {
             val p = bmp.getPixel(x, y)
             val pr = Color.red(p); val pg = Color.green(p); val pb = Color.blue(p)
@@ -297,65 +296,104 @@ class CalibrateActivity : Activity() {
             val chroma = if (top == 0) 0f else (top - minOf(pr, pg, pb)).toFloat() / top
             all++
             if (top > 40 && chroma > 0.45f) c++
-            if (top in 60..248 && chroma < 0.22f) { r += linear(pr); g += linear(pg); b += linear(pb); n++ }
+            if (top in floor..248 && chroma < 0.22f) { r += linear(pr); g += linear(pg); b += linear(pb); n++ }
         }
         val k = n.coerceAtLeast(1)
         return Reading(r / k, g / k, b / k, n.toDouble() / all.coerceAtLeast(1), c.toDouble() / all.coerceAtLeast(1))
     }
 
     private fun look() {
-        if (session == null || looking || !tv.isAvailable) return
+        if (session == null || !tv.isAvailable) return
         val bmp = tv.getBitmap(360, 480) ?: return
-        looking = true
-        val mine = generation
-        val frame = Rect(36, 72, 324, 408) // matches the guide drawn on screen
-        detector.process(InputImage.fromBitmap(bmp, 0)).addOnCompleteListener { task ->
-            if (mine != generation) return@addOnCompleteListener
-            looking = false
-            // ML Kit's cut-out: the largest object lying mostly inside the frame, so surroundings aren't measured
-            val found = if (task.isSuccessful) task.result.map { it.boundingBox }.mapNotNull { box ->
-                val part = Rect(box)
-                if (part.intersect(frame) && part.width() * part.height() > box.width() * box.height() / 2 &&
-                    part.width() * part.height() > frame.width() * frame.height() / 5) part else null
-            }.maxByOrNull { it.width() * it.height() } else null
-            val now = SystemClock.elapsedRealtime()
-            if (found != null) lostBoxSince = 0 else if (lostBoxSince == 0L) lostBoxSince = now
-            // if the detector can't outline it for a while, the frame is used; the colour test still applies
-            val area = found ?: if (manual != null || now - lostBoxSince > 6000) Rect(frame) else null
-            guide.found(area)
-            var reading: Reading? = null
-            if (area != null) {
-                area.inset(area.width() / 16, area.height() / 16)
-                reading = read(bmp, area).takeIf { it.neutral > 0.08 && it.colour > 0.07 }
-            }
-            judge(reading)
+        if (paper) {
+            judge(measure(bmp, Rect(90, 140, 270, 340)))
+            return
         }
+        judge(cutOut(bmp)?.let { measure(bmp, it) } ?: run { guide.found(null); null })
+    }
+
+    /**
+     * The checker, edge to edge: the biggest cluster of strong colours that has many different hues.
+     * A curtain or wooden wall has one or two hues, so the surroundings are left out.
+     */
+    private fun cutOut(bmp: Bitmap): Rect? {
+        val step = 8
+        val cols = bmp.width / step
+        val rows = bmp.height / step
+        val hsv = FloatArray(3)
+        val hue = IntArray(cols * rows) { -1 }
+        for (y in 0 until rows) for (x in 0 until cols) {
+            Color.colorToHSV(bmp.getPixel(x * step + step / 2, y * step + step / 2), hsv)
+            if (hsv[1] > 0.45f && hsv[2] > 0.25f) hue[y * cols + x] = (hsv[0] / 60f).toInt() % 6
+        }
+        val seen = BooleanArray(cols * rows)
+        var best: Rect? = null
+        var bestSize = 0
+        for (start in hue.indices) {
+            if (hue[start] < 0 || seen[start]) continue
+            val todo = ArrayDeque<Int>()
+            todo.add(start)
+            seen[start] = true
+            val box = Rect(cols, rows, 0, 0)
+            var count = 0
+            var hues = 0
+            while (todo.isNotEmpty()) {
+                val at = todo.removeLast()
+                val x = at % cols
+                val y = at / cols
+                count++
+                hues = hues or (1 shl hue[at])
+                box.set(minOf(box.left, x), minOf(box.top, y), maxOf(box.right, x + 1), maxOf(box.bottom, y + 1))
+                // patches have gaps between them, so look a few cells across
+                for (dy in -3..3) for (dx in -3..3) {
+                    val nx = x + dx
+                    val ny = y + dy
+                    if (nx in 0 until cols && ny in 0 until rows) {
+                        val next = ny * cols + nx
+                        if (!seen[next] && hue[next] >= 0) { seen[next] = true; todo.add(next) }
+                    }
+                }
+            }
+            if (Integer.bitCount(hues) >= 4 && count > bestSize && box.width() > cols / 4 && box.height() > rows / 6) {
+                bestSize = count
+                best = Rect(box.left * step, box.top * step, box.right * step, box.bottom * step)
+            }
+        }
+        return best
+    }
+
+    private fun measure(bmp: Bitmap, area: Rect): Reading? {
+        guide.found(area)
+        area.inset(area.width() / 50, area.height() / 50) // stay just inside the checker's edges
+        return read(bmp, area).takeIf { if (paper) it.neutral > 0.6 else it.neutral > 0.06 && it.colour > 0.1 }
     }
 
     private fun judge(m: Reading?) {
         val now = SystemClock.elapsedRealtime()
         if (manual == null) {
             if (m == null) {
+                if (heldSince != 0L && ++misses < 4) { ui.postDelayed(::look, 150); return } // one bad frame isn't a restart
                 heldSince = 0
                 bar.setProgress(0, true)
             } else {
+                misses = 0
                 if (heldSince == 0L) heldSince = now
-                bar.setProgress(((now - heldSince) * 70 / if (calibrated.isEmpty()) 3000 else 1500).toInt().coerceAtMost(70), true)
+                bar.setProgress(((now - heldSince) * 70 / 1000).toInt().coerceAtMost(70), true)
                 val start = gains
-                // 3 seconds for the first lens; the phone is already in place for the others
-                val hold = if (calibrated.isEmpty()) 3000L else 1500L
+                val hold = 1000L
                 if (now - heldSince >= hold && start != null && matrix != null) {
                     manual = start
                     hint.text = "Calibrating, keep holding still…"
                     repeat()
-                    ui.postDelayed(::look, 600)
+                    ui.postDelayed(::look, 350)
                     return
                 }
             }
-            ui.postDelayed(::look, 250)
+            ui.postDelayed(::look, 150)
             return
         }
         if (m == null) { // checker lost while tuning: start this lens again
+            if (++misses < 4) { ui.postDelayed(::look, 200); return }
             val again = index
             close(); index = again; openLens()
             return
@@ -365,7 +403,7 @@ class CalibrateActivity : Activity() {
         val blue = m.g / m.b.coerceAtLeast(1e-4)
         steps++
         bar.setProgress(70 + steps * 3, true)
-        if ((abs(red - 1) < 0.02 && abs(blue - 1) < 0.02) || steps >= 10) {
+        if ((abs(red - 1) < 0.025 && abs(blue - 1) < 0.025) || steps >= 8) {
             if (abs(red - 1) > 0.08 || abs(blue - 1) > 0.08) {
                 hint.text = "Couldn't get a neutral result. Reduce reflections, then tap Skip or Close and try again."
                 return
@@ -381,15 +419,15 @@ class CalibrateActivity : Activity() {
             ui.postDelayed(::next, 900)
             return
         }
-        var r = g.red * red.coerceIn(0.7, 1.4).pow(0.8).toFloat()
-        var b = g.blue * blue.coerceIn(0.7, 1.4).pow(0.8).toFloat()
+        var r = g.red * red.coerceIn(0.7, 1.4).pow(0.95).toFloat()
+        var b = g.blue * blue.coerceIn(0.7, 1.4).pow(0.95).toFloat()
         var even = g.greenEven
         var odd = g.greenOdd
         val low = minOf(r, even, odd, b) // keep the smallest gain at 1
         r /= low; even /= low; odd /= low; b /= low
         manual = RggbChannelVector(r, even, odd, b)
         repeat()
-        ui.postDelayed(::look, 500)
+        ui.postDelayed(::look, 350)
     }
 
     /** The frame to fill, turning green around what ML Kit cut out. */

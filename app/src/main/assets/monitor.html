@@ -2,7 +2,7 @@
 <html>
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Iris Cam · Monitor</title>
 <style>
   :root { color-scheme: dark; --bg:#0F0D13; --surface:#1C1A22; --surface2:#26232C; --outline:#2F2C36; --text:#E6E0E9; --muted:#9A94A3; --amber:#D0BCFF; }
@@ -63,7 +63,7 @@
   #v { max-height:72vh; object-fit:contain; margin:auto; }
   #wait { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:#0F0D13ee; border-radius:14px; opacity:0; pointer-events:none; transition:opacity .2s; z-index:3; }
   #wait.on { opacity:1; }
-  #checker { position:fixed; inset:0; z-index:50; background:#000; display:none; flex-direction:column; align-items:center; justify-content:center; gap:2vmin; }
+  #checker { position:fixed; inset:0; z-index:50; background:#fff; display:none; flex-direction:column; align-items:center; justify-content:center; gap:2vmin; }
   #checker.on { display:flex; }
   #checker .grid { display:grid; grid-template-columns:repeat(6, 13vmin); grid-auto-rows:11vmin; gap:1.2vmin; }
   #checker .ramp { display:flex; } #checker .ramp i { width:7.6vmin; height:9vmin; }
@@ -89,6 +89,15 @@
   #checker .grid div { border-radius:8px; animation:patch .35s ease backwards; }
   #checker .grid div:nth-child(2n) { animation-delay:.08s; } #checker .grid div:nth-child(3n) { animation-delay:.16s; }
   @keyframes patch { from { opacity:0; transform:scale(.4); } }
+  #lock { position:fixed; inset:0; z-index:100; background:#0F0D13; display:none; align-items:center; justify-content:center; text-align:center; }
+  #lock.on { display:flex; }
+  #pinIn { display:block; margin:12px auto; width:6em; font-size:28px; letter-spacing:.4em; text-align:center; background:#26232C; color:#eee; border:0; border-radius:16px; padding:10px; }
+  body { padding-left:env(safe-area-inset-left); padding-right:env(safe-area-inset-right); padding-bottom:env(safe-area-inset-bottom); }
+  button, input[type=range] { touch-action:manipulation; }
+  @media (pointer:coarse) { button { min-height:44px; } input[type=range] { height:36px; } }
+  @media (min-width:1500px) { body { font-size:17px; } }
+  #stage.full { position:fixed; inset:0; z-index:60; width:100% !important; height:100% !important; max-height:none !important; background:#000; }
+  #stage.full #v { max-height:100%; height:100%; }
 </style>
 </head>
 <body>
@@ -103,9 +112,11 @@
   <button id="chk">Colour checker</button>
   <button id="gridBtn">Grid</button>
   <button id="chatBtn">💬 Chat</button>
+  <button id="bleBtn">Bluetooth controls</button>
 </div>
 <div id="checker"><div class="grid"></div><div class="ramp"></div><small>Turn this screen to full brightness and switch off night light. Tap to close.</small></div>
 <div id="chat"><h3>Crew chat <button id="chatClose">Close</button></h3><div id="msgs"></div><div id="quick"></div><form id="chatForm"><input id="msg" maxlength="300" placeholder="Message" autocomplete="off"><button>Send</button></form></div>
+<div id="lock"><form id="lockForm"><h2>Iris Cam monitor</h2><p id="lockMsg">Enter the 4-digit PIN</p><input id="pinIn" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required autocomplete="off"><button>Open</button></form></div>
 <div id="wrap">
   <div id="stage">
     <img id="v" alt="">
@@ -126,6 +137,7 @@
     <h3>Focus pull</h3>
     <div class="sliderrow"><input id="focus" type="range" min="0" max="100" value="0"><span id="focusV" class="val">AF</span></div>
     <div class="rack"><button id="focusA" class="mark">Set A</button><button id="focusB" class="mark">Set B</button><select id="focusTime"><option>1</option><option>2</option><option selected>3</option><option>5</option><option>8</option><option>12</option></select><button id="focusRack">Rack A → B</button></div>
+    <div class="row" id="smartRow" style="flex-wrap:wrap"></div>
     <div class="row"><button id="bAf">Autofocus</button><button id="fNear">Near</button><button id="fFar">Far</button></div>
   </div>
   <div class="grp">
@@ -146,15 +158,77 @@
 <script>
 (function () {
   var q = new URLSearchParams(location.search);
-  var pin = q.get('pin') || '';
+  var pin = '';
+  try { pin = localStorage.getItem('irisPin') || ''; } catch (e) {}
+  function askPin(msg) {
+    document.getElementById('lock').classList.add('on');
+    document.getElementById('lockMsg').textContent = msg || 'Enter the 4-digit PIN';
+  }
+  document.getElementById('lockForm').onsubmit = function (e) {
+    e.preventDefault();
+    var p = document.getElementById('pinIn').value;
+    fetch('/state?pin=' + encodeURIComponent(p)).then(function (r) {
+      if (r.status === 429) return askPin('Too many tries. Wait a minute.');
+      if (!r.ok) return askPin('Wrong PIN, try again');
+      try { localStorage.setItem('irisPin', p); } catch (x) {}
+      location.reload();
+    }).catch(function () { askPin('Camera phone not reachable'); });
+  };
+  if (!pin) askPin();
   function api(path, opts) { return fetch(path + (path.indexOf('?') >= 0 ? '&' : '?') + 'pin=' + encodeURIComponent(pin), opts); }
-  function cmd(c, a) { return api('/cmd?c=' + c + '&a=' + encodeURIComponent(a === undefined ? '' : a)); }
+  var bleChar = null, bleQueue = [], bleBusy = false;
+  function web(c, a) { return api('/cmd?c=' + c + '&a=' + encodeURIComponent(a)).then(function (r) { setTimeout(poll, 60); return r; }); }
+  function cmd(c, a) {
+    a = a === undefined ? '' : String(a);
+    var bytes = new TextEncoder().encode(c + '\n' + a);
+    if (!bleChar || bytes.length > 180) return web(c, a);
+    // a dragged slider only needs its newest value
+    if (/^(focus|zoom|exposure)$/.test(c)) bleQueue = bleQueue.filter(function (q) { return q.c !== c; });
+    bleQueue.push({ c: c, a: a, bytes: bytes }); pump();
+    return Promise.resolve();
+  }
+  function pump() {
+    if (bleBusy || !bleChar || !bleQueue.length) return;
+    bleBusy = true;
+    var q = bleQueue.shift();
+    bleChar.writeValueWithResponse(q.bytes).then(function () { setTimeout(poll, 60); })
+      .catch(function () { return web(q.c, q.a); })
+      .then(function () { bleBusy = false; pump(); });
+  }
+  function bleSay(t) { document.getElementById('bleBtn').textContent = t; }
+  function bleConnect() {
+    if (!navigator.bluetooth) return bleSay('Bluetooth needs Chrome or Edge');
+    var service = '7a1e0001-52c4-4f0b-9a57-1c15ca300001';
+    bleSay('Connecting…');
+    navigator.bluetooth.requestDevice({ filters: [{ services: [service] }] }).then(function (d) {
+      d.addEventListener('gattserverdisconnected', function () { bleChar = null; bleQueue = []; bleBusy = false; bleSay('Reconnect Bluetooth'); });
+      return d.gatt.connect();
+    }).then(function (g) { return g.getPrimaryService(service); })
+      .then(function (s) { return s.getCharacteristic('7a1e0002-52c4-4f0b-9a57-1c15ca300001'); })
+      .then(function (ch) { return ch.writeValueWithResponse(new TextEncoder().encode('pin\n' + pin)).then(function () { bleChar = ch; bleSay('Bluetooth controls ✓'); }); })
+      .catch(function () { bleSay('Bluetooth controls'); });
+  }
   var $ = function (id) { return document.getElementById(id); };
   var img = $('v');
   var st = {};
 
   function connect() { img.src = '/stream?pin=' + encodeURIComponent(pin) + '&t=' + Date.now(); }
-  img.onerror = function () { if (mjpeg) setTimeout(connect, 1500); };
+  img.onerror = function () { if (mjpeg && !away) setTimeout(connect, 1500); };
+  // a hidden tab stops the picture (saves both batteries) and picks it up again on return
+  function rest(on) {
+    if (on === away) return;
+    away = on;
+    if (on) { if (videoSocket) videoSocket.close(); img.removeAttribute('src'); }
+    else { if (mjpeg) connect(); else h264(); poll(); }
+  }
+  document.addEventListener('visibilitychange', function () { rest(document.hidden); });
+  window.addEventListener('online', function () { if (!document.hidden) { rest(true); rest(false); } });
+  $('stage').addEventListener('dblclick', function () {
+    var s = $('stage');
+    if (document.fullscreenElement) return document.exitFullscreen();
+    if (s.requestFullscreen) s.requestFullscreen(); else s.classList.toggle('full');
+    setTimeout(place, 100);
+  });
   // ---- hardware H.264 (MP4 fragments through MediaSource); the JPEG stream is the fallback ----
   var MS = window.ManagedMediaSource || window.MediaSource, hv = null, mjpeg = false;
   function bytes() { var a = [], n = 0; for (var i = 0; i < arguments.length; i++) { var x = arguments[i]; if (typeof x === 'number') x = [x >>> 24 & 255, x >>> 16 & 255, x >>> 8 & 255, x & 255]; if (typeof x === 'string') x = Array.prototype.map.call(x, function (c) { return c.charCodeAt(0); }); a.push(x); n += x.length; } var o = new Uint8Array(n), p = 0; a.forEach(function (x) { o.set(x, p); p += x.length; }); return o; }
@@ -200,9 +274,12 @@
   window.addEventListener('resize', place);
   function drop() { if (!hv) return; var u = hv.src; hv.removeAttribute('src'); hv.load(); URL.revokeObjectURL(u); hv.remove(); hv = null; }
   function useJpeg() { if (mjpeg) return; mjpeg = true; drop(); $('stage').style.width = ''; $('stage').style.height = ''; img.style.display = ''; connect(); }
+  var away = false, videoSocket = null;
   function h264() {
+    if (away) return;
     if (!MS) return useJpeg();
-    var ws = new WebSocket('ws://' + location.host + '/h264?pin=' + encodeURIComponent(pin)), sb = null, queue = [], seq = 0, got = false;
+    var ws = new WebSocket('wss://' + location.host + '/h264?pin=' + encodeURIComponent(pin)), sb = null, queue = [], seq = 0, got = false;
+    videoSocket = ws;
     ws.binaryType = 'arraybuffer';
     var timer = setTimeout(function () { if (!got) ws.close(); }, 4000);
     function feed() { if (sb && !sb.updating && queue.length) try { sb.appendBuffer(queue.shift()); } catch (e) { ws.close(); } }
@@ -238,7 +315,7 @@
         if (queue.length > 30) ws.close();
       }
     };
-    ws.onclose = function () { clearTimeout(timer); if (got) setTimeout(h264, 800); else useJpeg(); };
+    ws.onclose = function () { clearTimeout(timer); if (away || ws !== videoSocket) return; if (got) setTimeout(h264, 800); else useJpeg(); };
   }
   h264();
 
@@ -265,6 +342,7 @@
     ['focusA','focusB','zoomA','zoomB','expA','expB'].forEach(function(k){ $(k).classList.toggle('on', s[k] !== null && s[k] !== undefined); });
     $('focusRack').textContent = s.focusToB === false ? 'Rack B → A' : 'Rack A → B'; $('zoomPull').textContent = s.zoomToB === false ? 'Pull B → A' : 'Pull A → B'; $('expPull').textContent = s.expToB === false ? 'Pull B → A' : 'Pull A → B';
     $('focus').disabled = !s.focusSupported; $('focusRack').disabled = !s.focusSupported;
+    smart(s);
     var sq = s.squeeze || 1;
     if (img.naturalWidth > 0) {
       $('stage').style.aspectRatio = (img.naturalWidth * sq) + ' / ' + img.naturalHeight;
@@ -288,14 +366,31 @@
   $('chatClose').onclick = function () { $('chat').classList.remove('on'); };
   $('chatForm').onsubmit = function (e) { e.preventDefault(); if ($('msg').value.trim()) cmd('chat', $('msg').value); $('msg').value = ''; };
   ['Stand by', 'Action', 'Cut', 'One more', 'Check focus', 'OK 👍'].forEach(function (q) { var b = document.createElement('button'); b.type = 'button'; b.textContent = q; b.onclick = function () { cmd('chat', q); }; $('quick').appendChild(b); });
+  $('bleBtn').onclick = bleConnect;
   $('gridBtn').onclick = function () { $('lines').classList.toggle('on'); };
+  var smartKey = '';
+  function smart(s) {
+    var list = s.targets || [], key = String(s.smartOn) + JSON.stringify(list);
+    if (key === smartKey) return;
+    smartKey = key;
+    var row = $('smartRow'); row.textContent = '';
+    function add(label, c, a) { var b = document.createElement('button'); b.textContent = label; b.onclick = function () { cmd(c, a); }; row.appendChild(b); }
+    add(s.smartOn ? 'Smart focus ✓' : 'Smart focus', 'smart');
+    list.forEach(function (t) { add((t.on ? '◉ ' : '○ ') + t.label, 'smartPick', t.id); });
+  }
   var polling = false, fails = 0;
   function poll() {
+    if (away) return;
     if (polling) return;
     polling = true;
     var stop = window.AbortController ? new AbortController() : null;
     var timer = setTimeout(function () { if (stop) stop.abort(); }, 3000);
-    api('/state', stop ? { signal: stop.signal } : undefined).then(function (r) { return r.json(); }).then(function (s) {
+    if (!pin) { polling = false; clearTimeout(timer); return; }
+    api('/state', stop ? { signal: stop.signal } : undefined).then(function (r) {
+      if (r.status === 403) $('info').textContent = 'All monitor seats are taken';
+      if (r.status === 401) { try { localStorage.removeItem('irisPin'); } catch (e) {} pin = ''; askPin(); }
+      return r.json();
+    }).then(function (s) {
       if (fails >= 3) { $('wait').classList.remove('on'); $('wait').textContent = 'Please wait…'; if (mjpeg) connect(); }
       fails = 0;
       update(s);
@@ -303,7 +398,7 @@
       if (++fails >= 3) { $('info').textContent = 'no connection'; $('wait').textContent = 'Reconnecting…'; $('wait').classList.add('on'); }
     }).then(function () { clearTimeout(timer); polling = false; });
   }
-  setInterval(poll, 500); poll();
+  setInterval(poll, 350); poll();
 
   var patches = '735244 c29682 627a9d 576c43 8580b1 67bdaa d67e2c 505ba6 c15a63 5e3c6c 9dbc40 e0a32e 383d96 469449 af363c e7c71f bb5695 0885a1 ff0000 00ff00 0000ff 00ffff ff00ff ffff00 f6d7c3 e8b89a d29b7a b97c5c 9a6246 7c4a33 5c3524 3d2218 ff8000 80ff00 00ff80 0080ff 8000ff ff0080 800000 008000 000080 808000 800080 008080 f4b6c2 b6e3f4 c6efc0 fff1a8'.split(' ');
   patches.forEach(function (c) { var d = document.createElement('div'); d.style.background = '#' + c; $('checker').firstChild.appendChild(d); });
@@ -345,7 +440,7 @@
   $('bSound').onclick = function () {
     if (ws) { ws.close(); ws = null; if (ac) { ac.close(); ac = null; } $('bSound').textContent = 'Enable sound'; $('sndInfo').textContent = ''; return; }
     ac = new (window.AudioContext || window.webkitAudioContext)();
-    ws = new WebSocket('ws://' + location.host + '/ws?pin=' + encodeURIComponent(pin));
+    ws = new WebSocket('wss://' + location.host + '/ws?pin=' + encodeURIComponent(pin));
     ws.binaryType = 'arraybuffer';
     ws.onopen = function () { $('bSound').textContent = 'Mute'; $('sndInfo').textContent = 'live'; };
     ws.onclose = function () { $('sndInfo').textContent = 'off'; };
@@ -886,7 +981,7 @@ var IrisLighting = (function () {
 })();
 
 (function () {
-  var pin = new URLSearchParams(location.search).get('pin') || '';
+  var pin = (function () { try { return localStorage.getItem('irisPin') || ''; } catch (e) { return ''; } })();
   var box = document.getElementById('ltBox'), cv = document.getElementById('ltCanvas'), ctx = cv.getContext('2d');
   var pick = document.getElementById('ltPick'), grid = document.getElementById('ltGrid'), panel = document.getElementById('ltPanel');
   var nameEl = document.getElementById('ltName'), eng = null, cur = 0, raf = 0, wake = null;

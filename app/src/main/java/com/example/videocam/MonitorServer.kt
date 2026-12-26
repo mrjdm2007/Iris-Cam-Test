@@ -15,7 +15,18 @@ import java.util.concurrent.Executors
  * Small web server for the Wi-Fi monitor. Serves the monitor page, a live MJPEG picture, live audio (WebSocket)
  * and a few remote-control commands. Everything needs the PIN.
  */
-class MonitorServer(private val host: Host, val pin: String) {
+class MonitorServer(private val host: Host, val pin: String, private val tls: javax.net.ssl.SSLContext, private val seats: Int) {
+    private val viewers = HashMap<String, Long>()
+
+    @Synchronized
+    private fun seat(who: String): Boolean {
+        val now = System.currentTimeMillis()
+        viewers.values.removeAll { now - it > 6000 }
+        if (who !in viewers && viewers.size >= seats) return false
+        viewers[who] = now
+        return true
+    }
+
     @Volatile var h264: WebH264? = null
 
     interface Host {
@@ -63,7 +74,8 @@ class MonitorServer(private val host: Host, val pin: String) {
         // reuse and retry a few times before giving up.
         for (attempt in 0 until 4) {
             try {
-                val sock = ServerSocket()
+                val sock = tls.serverSocketFactory.createServerSocket() as javax.net.ssl.SSLServerSocket
+                sock.enabledProtocols = arrayOf("TLSv1.2") // the keystore key is reliable with this on all phones
                 sock.reuseAddress = true
                 sock.bind(java.net.InetSocketAddress(bindAddress, PORT), 50)
                 ss = sock
@@ -161,12 +173,29 @@ class MonitorServer(private val host: Host, val pin: String) {
         return Request(parts[0], path, query, headers)
     }
 
-    private fun respond(out: OutputStream, code: Int, type: String, body: ByteArray) {
+    private fun respond(out: OutputStream, code: Int, type: String, body: ByteArray, keep: Boolean = false, gzip: Boolean = false) {
         val head = "HTTP/1.1 $code ${if (code == 200) "OK" else "Error"}\r\nContent-Type: $type\r\n" +
-            "Content-Length: ${body.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+            "Content-Length: ${body.size}\r\nCache-Control: no-store\r\n${if (gzip) "Content-Encoding: gzip\r\n" else ""}Connection: ${if (keep) "keep-alive" else "close"}\r\n\r\n"
         out.write(head.toByteArray())
         out.write(body)
         out.flush()
+    }
+
+    private var wrong = 0
+    private var lastWrong = ""
+    private var lockedUntil = 0L
+
+    /** 200 to let in, 401 for a wrong PIN, 429 after five different wrong guesses. */
+    @Synchronized
+    fun admit(given: String): Int {
+        val now = System.currentTimeMillis()
+        if (now < lockedUntil) return 429
+        if (given == pin) { wrong = 0; return 200 }
+        if (given.isNotEmpty() && given != lastWrong) {
+            lastWrong = given
+            if (++wrong >= 5) { wrong = 0; lockedUntil = now + 60_000; return 429 }
+        }
+        return 401
     }
 
     private fun handle(sock: Socket) {
@@ -175,9 +204,28 @@ class MonitorServer(private val host: Host, val pin: String) {
             sock.soTimeout = 15000
             val input = BufferedInputStream(sock.getInputStream())
             val out = sock.getOutputStream()
-            val req = readRequest(input) ?: return
+            var req = readRequest(input) ?: return
+            // status and commands share one connection, so an action costs no new https handshake
+            while (req.path == "/state" || req.path == "/cmd") {
+                val code = admit(req.query["pin"] ?: "")
+                if (code != 200) { respond(out, code, "text/plain", "PIN needed".toByteArray()); return }
+                if (!seat(sock.inetAddress.hostAddress ?: "")) { respond(out, 403, "text/plain", "Monitor seats are full".toByteArray()); return }
+                if (req.path == "/state") respond(out, 200, "application/json", host.stateJson().toByteArray(), keep = true)
+                else respond(out, 200, "text/plain", host.command(req.query["c"] ?: "", req.query["a"] ?: "").toByteArray(), keep = true)
+                req = readRequest(input) ?: return
+            }
+            if (req.path != "/" && req.path != "/index.html" && req.path != "/lighting") {
+                val code = admit(req.query["pin"] ?: "")
+                if (code != 200) { respond(out, code, "text/plain", "PIN needed".toByteArray()); return }
+                if (!seat(sock.inetAddress.hostAddress ?: "")) { respond(out, 403, "text/plain", "Monitor seats are full".toByteArray()); return }
+            }
             when (req.path) {
-                "/", "/index.html" -> respond(out, 200, "text/html; charset=utf-8", host.page())
+                "/", "/index.html" -> {
+                    val zip = req.headers["accept-encoding"]?.contains("gzip") == true
+                    val page = host.page()
+                    val body = if (!zip) page else java.io.ByteArrayOutputStream().also { o -> java.util.zip.GZIPOutputStream(o).use { it.write(page) } }.toByteArray()
+                    respond(out, 200, "text/html; charset=utf-8", body, gzip = zip)
+                }
                 "/lighting" -> {
                     val name = "lighting/" + (req.query["f"] ?: "")
                     val data = host.asset(name)
