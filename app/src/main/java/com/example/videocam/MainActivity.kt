@@ -6311,7 +6311,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setPadding(dp(20), dp(8), dp(20), dp(4))
         }
         TextView(this).apply {
-            text = "Laptop camera monitor\n\nViewers need your PIN. The first time, the browser warns about the certificate because this phone made it itself: choose Advanced, then Proceed. In Chrome or Edge, \"Bluetooth controls\" sends actions over Bluetooth. Connect your Mac and phone to the same Wi-Fi network, then open the URL below in your browser (the permanent link works on the same network even when the IP changes). The monitor page also has the Screen light and Lighting conditions."
+            text = "Open the link on a device on the same Wi-Fi and enter your PIN. If the browser warns about the certificate, choose Advanced, then Proceed."
             setTextColor(Color.WHITE)
             textSize = 13f
         }.also { content.addView(it) }
@@ -6324,7 +6324,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     img.setPixel(x, y, if (on) Color.BLACK else Color.WHITE)
                 }
                 content.addView(ImageView(this).apply { setImageBitmap(img); adjustViewBounds = true; Fx.pop(this) },
-                    LinearLayout.LayoutParams(Ui.dp(this, 200), Ui.dp(this, 200)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = Ui.dp(this@MainActivity, 10) })
+                    LinearLayout.LayoutParams(Ui.dp(this, 160), Ui.dp(this, 160)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = Ui.dp(this@MainActivity, 10) })
                 content.addView(TextView(this).apply { text = "Scan with any phone or tablet camera"; setTextColor(Color.WHITE); textSize = 12f; gravity = Gravity.CENTER })
                 content.addView(com.google.android.material.button.MaterialButton(this).apply {
                     text = "Copy URL"
@@ -6355,7 +6355,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         MaterialAlertDialogBuilder(this)
             .setTitle("Laptop camera monitor")
-            .setView(content)
+            .setView(android.widget.ScrollView(this).apply { addView(content) })
             .setNegativeButton("Turn off") { _, _ -> stopMonitor() }
             .setNeutralButton("Change PIN") { _, _ -> askMonitorPin { stopMonitor(); localIp()?.let { startMonitorNow(it) } } }
             .setPositiveButton("Done", null)

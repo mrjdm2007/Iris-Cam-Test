@@ -155,7 +155,7 @@ class MonitorServer(private val host: Host, val pin: String, private val tls: ja
 
     fun pushAudio(buf: ByteArray, n: Int) {
         if (audioClients.isEmpty()) return
-        val data = buf.copyOf(n)
+        val data = Adpcm.encode(buf, n) // 24 kHz, a quarter of a byte per sample
         for (c in audioClients) c.send(data)
     }
 
@@ -272,6 +272,10 @@ class MonitorServer(private val host: Host, val pin: String, private val tls: ja
                     sock.soTimeout = 0
                     req.headers["sec-websocket-key"]?.let { h264?.serve(sock, it, out) }
                 }
+                "/events" -> {
+                    sock.soTimeout = 0
+                    req.headers["sec-websocket-key"]?.let { events(sock, it, out) }
+                }
                 "/ws" -> {
                     sock.soTimeout = 0
                     websocket(sock, req, out)
@@ -352,6 +356,23 @@ class MonitorServer(private val host: Host, val pin: String, private val tls: ja
                 sock.close()
             } catch (_: Exception) {
             }
+        }
+    }
+
+    /** Pushes the camera state to one browser, so it doesn't have to keep asking. */
+    private fun events(sock: Socket, key: String, out: OutputStream) {
+        val acc = android.util.Base64.encodeToString(MessageDigest.getInstance("SHA-1").digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray()), android.util.Base64.NO_WRAP)
+        out.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $acc\r\n\r\n".toByteArray())
+        val data = java.io.DataOutputStream(out.buffered())
+        while (running && seat(sock.inetAddress.hostAddress ?: "")) {
+            val body = host.stateJson().toByteArray()
+            data.write(0x81)
+            if (body.size < 126) data.write(body.size)
+            else if (body.size < 65536) { data.write(126); data.writeShort(body.size) }
+            else { data.write(127); data.writeLong(body.size.toLong()) }
+            data.write(body)
+            data.flush()
+            Thread.sleep(350)
         }
     }
 

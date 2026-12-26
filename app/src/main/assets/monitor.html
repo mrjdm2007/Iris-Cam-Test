@@ -417,6 +417,7 @@
   function poll() {
     if (away) return;
     if (polling) return;
+    if (Date.now() - fedAt < 1500) return;
     polling = true;
     var stop = window.AbortController ? new AbortController() : null;
     var timer = setTimeout(function () { if (stop) stop.abort(); }, 3000);
@@ -433,6 +434,21 @@
       if (++fails >= 3) { $('info').textContent = 'no connection'; $('wait').textContent = 'Reconnecting…'; $('wait').classList.add('on'); }
     }).then(function () { clearTimeout(timer); polling = false; });
   }
+  function listen() {
+    if (!pin) return;
+    var ws = new WebSocket('wss://' + location.host + '/events?pin=' + encodeURIComponent(pin));
+    ws.onmessage = function (e) {
+      var s = JSON.parse(e.data);
+      if (away || s.mode === undefined) return;
+      fedAt = Date.now();
+      if (fails >= 3) { $('wait').classList.remove('on'); $('wait').textContent = 'Please wait…'; if (mjpeg) connect(); }
+      fails = 0;
+      update(s);
+    };
+    ws.onclose = function () { setTimeout(listen, 1500); };
+  }
+  var fedAt = 0;
+  listen();
   setInterval(poll, 350); poll();
 
   var patches = '735244 c29682 627a9d 576c43 8580b1 67bdaa d67e2c 505ba6 c15a63 5e3c6c 9dbc40 e0a32e 383d96 469449 af363c e7c71f bb5695 0885a1 ff0000 00ff00 0000ff 00ffff ff00ff ffff00 f6d7c3 e8b89a d29b7a b97c5c 9a6246 7c4a33 5c3524 3d2218 ff8000 80ff00 00ff80 0080ff 8000ff ff0080 800000 008000 000080 808000 800080 008080 f4b6c2 b6e3f4 c6efc0 fff1a8'.split(' ');
@@ -485,6 +501,22 @@
   };
 
   // ---- live audio ----
+  var steps = [], moves = [-1, -1, -1, -1, 2, 4, 6, 8];
+  for (var k = 0, x = 7; k < 89; k++) { steps.push(Math.floor(x)); x = x * 1.1 + 0.5; }
+  function unpack(d) {
+    if (d.length < 4) return new Float32Array(0);
+    var pred = (d[0] << 8 | d[1]) << 16 >> 16, index = Math.min(88, d[2]), out = new Float32Array((d.length - 3) * 2);
+    for (var i = 0; i < out.length; i++) {
+      var code = d[3 + (i >> 1)] >> (i % 2 ? 4 : 0) & 15, s = steps[index], diff = s >> 3;
+      if (code & 4) diff += s;
+      if (code & 2) diff += s >> 1;
+      if (code & 1) diff += s >> 2;
+      pred = Math.max(-32768, Math.min(32767, code & 8 ? pred - diff : pred + diff));
+      index = Math.max(0, Math.min(88, index + moves[code & 7]));
+      out[i] = pred / 32768;
+    }
+    return out;
+  }
   var ac = null, ws = null, nextT = 0, level = 0;
   $('bSound').onclick = function () {
     if (ws) { ws.close(); ws = null; if (ac) { ac.close(); ac = null; } $('bSound').textContent = 'Enable sound'; $('sndInfo').textContent = ''; return; }
@@ -495,12 +527,12 @@
     ws.onclose = function () { $('sndInfo').textContent = 'off'; };
     ws.onmessage = function (e) {
       if (!ac) return;
-      var i16 = new Int16Array(e.data);
-      var f = new Float32Array(i16.length);
+      var f = unpack(new Uint8Array(e.data));
+      if (!f.length) return;
       var pk = 0;
-      for (var i = 0; i < i16.length; i++) { f[i] = i16[i] / 32768; var a = Math.abs(f[i]); if (a > pk) pk = a; }
+      for (var i = 0; i < f.length; i++) { var a = Math.abs(f[i]); if (a > pk) pk = a; }
       level = Math.max(level * 0.85, pk);
-      var buf = ac.createBuffer(1, f.length, 48000);
+      var buf = ac.createBuffer(1, f.length, 24000);
       buf.copyToChannel(f, 0);
       var s = ac.createBufferSource();
       s.buffer = buf; s.connect(ac.destination);
