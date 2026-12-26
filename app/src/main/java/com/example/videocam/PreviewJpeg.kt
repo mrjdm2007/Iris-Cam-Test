@@ -16,12 +16,12 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The camera preview as JPEG pictures, the same method as the URL monitor. The picture keeps the preview's own
- * shape, so nothing is stretched. Two pictures are compressed at once to keep the frame rate up.
+ * shape, so nothing is stretched. Three pictures are compressed at once to keep the frame rate up.
  */
 class PreviewJpeg(private val tv: TextureView, private val shape: () -> Pair<Int, Int>) {
     private val upright = ThreadLocal<Bitmap>()
     // idle threads end by themselves, so a finished session leaves nothing behind
-    private val pack = ThreadPoolExecutor(2, 2, 5, TimeUnit.SECONDS, LinkedBlockingQueue<Runnable>()).apply { allowCoreThreadTimeOut(true) }
+    private val pack = ThreadPoolExecutor(3, 3, 5, TimeUnit.SECONDS, LinkedBlockingQueue<Runnable>()).apply { allowCoreThreadTimeOut(true) }
     private val free = ConcurrentLinkedQueue<Bitmap>()
     private val busy = AtomicInteger(0)
     private var taken = 0L
@@ -30,7 +30,7 @@ class PreviewJpeg(private val tv: TextureView, private val shape: () -> Pair<Int
     /** False if nothing was captured. Otherwise [done] is called once, with null if the picture was dropped. */
     fun capture(longEdge: Int, quality: Int, done: (ByteArray?) -> Unit): Boolean {
         val (a, c) = shape()
-        if (!tv.isAvailable || a <= 0 || c <= 0 || busy.get() >= 2) return false
+        if (!tv.isAvailable || a <= 0 || c <= 0 || busy.get() >= 3) return false
         // The preview's own picture is always portrait-shaped, whatever the screen is doing; turn it afterwards.
         val h = minOf(longEdge, maxOf(a, c))
         val w = h * minOf(a, c) / maxOf(a, c)

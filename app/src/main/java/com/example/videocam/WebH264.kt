@@ -33,7 +33,8 @@ class WebH264(
         // closing without sending anything makes the page use the JPEG stream instead
         if (taken() || !viewing.compareAndSet(false, true)) return
         viewer = sock
-        sock.sendBufferSize = 64 * 1024
+        sock.sendBufferSize = 256 * 1024
+        runCatching { sock.tcpNoDelay = true; sock.trafficClass = 0x88 }
         val out = DataOutputStream(raw.buffered(32 * 1024))
         var codec: MediaCodec? = null
         var surface: Surface? = null
@@ -45,6 +46,10 @@ class WebH264(
         var sentAt = System.currentTimeMillis()
         var turn = -1
         var turnAt = 0L
+        var lastPts = 0L
+        var rate = 0 // bits per second in use
+        var busyMs = 0L // time spent blocked on the network in this window
+        var windowAt = System.currentTimeMillis()
 
         /** One binary WebSocket message: [type] then the parts. */
         fun send(type: Int, head: ByteArray, data: ByteArray) {
@@ -85,7 +90,7 @@ class WebH264(
                     inFlight.set(0)
                     val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
                         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                        setInteger(MediaFormat.KEY_BIT_RATE, if (p == 1080) 20_000_000 else 12_000_000)
+                        setInteger(MediaFormat.KEY_BIT_RATE, if (p == 1080) 16_000_000 else 10_000_000)
                         setInteger(MediaFormat.KEY_FRAME_RATE, 30)
                         setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
                         setInteger(MediaFormat.KEY_PRIORITY, 0)
@@ -105,10 +110,11 @@ class WebH264(
                         release()
                         continue
                     }
+                    rate = if (p == 1080) 16_000_000 else 10_000_000
                     surface = c.createInputSurface()
                     c.start()
                     g.mirrorW = w; g.mirrorH = h
-                    g.mirrorGate = { (inFlight.get() < 2).also { if (it) inFlight.incrementAndGet() } }
+                    g.mirrorGate = { (inFlight.get() < 5).also { if (it) inFlight.incrementAndGet() } }
                 }
                 // set every pass: a camera restart brings a new renderer
                 if (g.mirror !== surface) g.mirror = surface
@@ -122,7 +128,25 @@ class WebH264(
                     send(1, java.nio.ByteBuffer.allocate(12).putInt(current[0]).putInt(current[1]).putInt(rotation()).array(), data)
                     turn = -1
                 } else {
-                    send(2, byteArrayOf(if (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0) 1 else 0), data)
+                    // how long this picture lasts (90 kHz ticks), so the browser plays at the camera's real rate
+                    val ticks = if (lastPts == 0L) 3000 else ((info.presentationTimeUs - lastPts) * 9 / 100).coerceIn(1500L, 18000L).toInt()
+                    lastPts = info.presentationTimeUs
+                    val meta = java.nio.ByteBuffer.allocate(5).put((if (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0) 1 else 0).toByte()).putInt(ticks).array()
+                    val before = System.currentTimeMillis()
+                    send(2, meta, data)
+                    val after = System.currentTimeMillis()
+                    busyMs += after - before
+                    if (after - windowAt >= 2000) { // lower the bitrate only while sending can't keep up, then win it back
+                        val share = busyMs.toFloat() / (after - windowAt)
+                        val top = if (minOf(current[0], current[1]) >= 1080) 16_000_000 else 10_000_000
+                        val next = if (share > 0.5f) (rate * 3 / 4).coerceAtLeast(4_000_000)
+                            else if (share < 0.2f) (rate / 8 * 9).coerceAtMost(top) else rate
+                        if (next != rate) {
+                            rate = next
+                            runCatching { c.setParameters(android.os.Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, next) }) }
+                        }
+                        busyMs = 0L; windowAt = after
+                    }
                     sentAt = System.currentTimeMillis()
                     inFlight.updateAndGet { maxOf(0, it - 1) }
                 }

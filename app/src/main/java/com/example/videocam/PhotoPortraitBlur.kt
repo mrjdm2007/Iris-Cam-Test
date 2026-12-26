@@ -125,8 +125,25 @@ object PhotoPortraitBlur {
                 val tiny = Bitmap.createScaledBitmap(source, bw, bh, true)
                 Bitmap.createScaledBitmap(tiny, source.width, source.height, true).also { tiny.recycle() }
             }
+            // A lens blurs things next to the person less than things far away: mix a light blur near them into the full one.
+            val graded = runCatching {
+                fun soft(k: Float) = if (hiOk) PhotoGpuProcessor.gaussianBlur(source, radius * k, null, hiW, hiH, true, hi)
+                    else PhotoGpuProcessor.gaussianBlur(source, radius * k, mask, mw, mh, refined)
+                val mid = soft(0.55f) ?: return@runCatching null
+                val light = soft(0.22f) ?: run { mid.recycle(); return@runCatching null }
+                val near = PortraitFalloff.nearness(mask, mw, mh)
+                // far half of the ramp: full blur to medium; near half: medium to light
+                val toMid = FloatArray(near.map.size) { (near.map[it] * 2f).coerceAtMost(1f) }
+                val toLight = FloatArray(near.map.size) { (near.map[it] * 2f - 1f).coerceAtLeast(0f) }
+                val outer = PhotoGpuProcessor.blendPortrait(mid, blur, toMid, near.w, near.h, true)
+                mid.recycle()
+                outer?.let { o -> PhotoGpuProcessor.blendPortrait(light, o, toLight, near.w, near.h, true).also { o.recycle() } }
+                    .also { light.recycle() }
+            }.getOrNull()
+            if (graded != null) { blur.recycle() }
+            val backdrop = graded ?: blur
             // subtle background tone-down on the blurred layer only (blended across the soft alpha edge)
-            val blurUse = BgTone.matrix(toneLevel)?.let { m -> runCatching { PhotoGpuProcessor.applyColorMatrix(blur, m.array) }.getOrNull() } ?: blur
+            val blurUse = BgTone.matrix(toneLevel)?.let { m -> runCatching { PhotoGpuProcessor.applyColorMatrix(backdrop, m.array) }.getOrNull() } ?: backdrop
             // The subject mask is still produced by ML Kit; the full-resolution
             // blend is delegated to GLES. Keep the established CPU blend as fallback.
             if (foregroundRatio >= 0.01f) {
@@ -135,8 +152,8 @@ object PhotoPortraitBlur {
                     else PhotoGpuProcessor.blendPortrait(source, blurUse, mask, mw, mh, refined)
                 }.getOrNull()
                 if (gpu != null) {
-                    if (blurUse !== blur) blurUse.recycle()
-                    blur.recycle()
+                    if (blurUse !== backdrop) blurUse.recycle()
+                    backdrop.recycle()
                     return gpu
                 }
             }
@@ -169,8 +186,8 @@ object PhotoPortraitBlur {
                 output.setPixels(outRow,0,w,0,y,w,1)
             }
             if (blurFull !== blurUse) blurFull.recycle()
-            if (blurUse !== blur) blurUse.recycle()
-            blur.recycle()
+            if (blurUse !== backdrop) blurUse.recycle()
+            backdrop.recycle()
             if(foregroundCount < (w.toLong()*h/100L).toInt()) { output.recycle(); return null }
             return output
         } finally {
