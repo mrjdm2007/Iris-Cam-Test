@@ -24,6 +24,7 @@
     <uses-feature android:name="android.hardware.location" android:required="false" />
 
     <application
+        android:name=".IrisApp"
         android:allowBackup="false"
         android:largeHeap="true"
         android:icon="@mipmap/ic_launcher"
