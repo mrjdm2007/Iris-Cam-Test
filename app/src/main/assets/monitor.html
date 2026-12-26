@@ -237,7 +237,7 @@
   function full() { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen(); }
   img.addEventListener('dblclick', full);
   document.addEventListener('keydown', function (e) {
-    if (e.target.tagName === 'INPUT' || e.ctrlKey || e.metaKey) return;
+    if (/INPUT|TEXTAREA/.test(e.target.tagName) || e.ctrlKey || e.metaKey) return;
     var k = e.key.toLowerCase();
     if (k === 'f') full();
     if (k === 's' && img.naturalWidth) {
@@ -1125,6 +1125,63 @@ var IrisLighting = (function () {
   document.getElementById('ltClose').onclick = stop;
   box.onclick = function (e) { if (e.target === box || e.target === cv) panel.style.display = panel.style.display === 'none' ? 'block' : 'none'; };
   window.addEventListener('resize', function () { if (eng) size(); });
+})();
+</script>
+<script>
+(function () {
+  function el(tag, text, css) { var e = document.createElement(tag); if (text) e.textContent = text; if (css) e.style.cssText = css; return e; }
+  function pin() { try { return encodeURIComponent(localStorage.getItem('irisPin') || ''); } catch (e) { return ''; } }
+  function sheet(z) { var d = el('div', '', 'position:fixed;inset:0;z-index:' + z + ';background:#000;color:#fff;display:flex;flex-direction:column;gap:8px;padding:12px'); document.body.appendChild(d); return d; }
+  function button(box, text, tap) { var b = el('button', text); b.onclick = tap; box.appendChild(b); return b; }
+  function prompter() {
+    var d = sheet(90), t = el('textarea', '', 'flex:1;background:#000;color:#fff;border:0;line-height:1.5;text-align:center;resize:none'), row = el('div', '', 'display:flex;flex-wrap:wrap;gap:12px;align-items:center');
+    var speed = 40, on = false, pos = 0, last = 0;
+    t.placeholder = 'Type or paste your script';
+    try { t.value = localStorage.getItem('prompt') || ''; } catch (e) {}
+    t.oninput = function () { try { localStorage.setItem('prompt', t.value); } catch (e) {} };
+    d.appendChild(t); d.appendChild(row);
+    function frame(now) { if (!on) return; pos += speed * (now - last) / 1000; last = now; t.scrollTop = pos; requestAnimationFrame(frame); }
+    var play = button(row, 'Play', function () { on = !on; play.textContent = on ? 'Pause' : 'Play'; t.readOnly = on; pos = t.scrollTop; last = performance.now(); if (on) requestAnimationFrame(frame); });
+    button(row, 'Restart', function () { pos = 0; t.scrollTop = 0; });
+    function slider(label, lo, hi, now, change) { var l = el('label', label + ' '), s = el('input'); s.type = 'range'; s.min = lo; s.max = hi; s.value = now; s.oninput = function () { change(Number(s.value)); }; l.appendChild(s); row.appendChild(l); change(now); }
+    slider('Speed', 10, 150, 40, function (v) { speed = v; });
+    slider('Text size', 20, 120, 48, function (v) { t.style.fontSize = v + 'px'; });
+    slider('Margins', 0, 30, 5, function (v) { t.style.padding = '0 ' + v + '%'; });
+    button(row, 'Mirror', function () { t.style.transform = t.style.transform ? '' : 'scaleX(-1)'; });
+    button(row, 'Fullscreen', function () { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen(); });
+    button(row, 'Close', function () { on = false; d.remove(); });
+    t.onclick = function () { if (on) play.click(); };
+    d.onkeydown = function (e) {
+      if (!on) return;
+      if (e.key === ' ') play.click(); else if (e.key === 'ArrowUp') speed += 5; else if (e.key === 'ArrowDown') speed = Math.max(10, speed - 5); else return;
+      e.preventDefault(); e.stopPropagation();
+    };
+  }
+  function clips() {
+    var d = sheet(90), head = el('div'), v = el('video', '', 'max-height:60vh;width:100%'), list = el('div', '', 'overflow:auto;flex:1');
+    v.controls = true; v.playsInline = true;
+    button(head, 'Close', function () { v.removeAttribute('src'); v.load(); d.remove(); });
+    button(head, 'Refresh', load);
+    d.appendChild(head); d.appendChild(v); d.appendChild(list);
+    function load() {
+      fetch('/clips?pin=' + pin()).then(function (r) { return r.json(); }).then(function (all) {
+        list.textContent = all.length ? '' : 'No finished clips yet';
+        all.forEach(function (c) {
+          var row = el('div', '', 'display:flex;gap:8px;margin:4px 0'), url = '/clip?id=' + c.id + '&pin=' + pin();
+          button(row, c.name + ' (' + Math.round(c.size / 1e6) + ' MB)', function () { v.src = url; v.play(); });
+          var a = el('a', 'Download', 'color:#f2b445'); a.href = url; a.download = c.name; row.appendChild(a); list.appendChild(row);
+        });
+      }).catch(function () { list.textContent = 'Could not load clips. Press Refresh.'; });
+    }
+    load();
+  }
+  var top = document.getElementById('top');
+  button(top, 'Teleprompter', prompter);
+  button(top, 'Playback', clips);
+  var warn = el('b', '', 'color:#ff6b60'); top.appendChild(warn);
+  setInterval(function () {
+    fetch('/state?pin=' + pin()).then(function (r) { return r.json(); }).then(function (s) { warn.textContent = s.silent ? '⚠ Mic silent' : ''; }).catch(function () {});
+  }, 2000);
 })();
 </script>
 </body>
