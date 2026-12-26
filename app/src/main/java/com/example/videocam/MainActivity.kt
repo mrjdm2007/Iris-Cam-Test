@@ -616,8 +616,15 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     override fun onResume() {
+        ChatLog.onNew = ::onChatLine
+        SmartName.refreshPlace(this)
+        if (!wbReminded && !WbStore.auto(this) && (WbStore.ageDays(this) ?: 0) >= 21) {
+            wbReminded = true
+            toast("White balance was calibrated over 3 weeks ago. Calibrate again from Tools")
+        }
         Menu.onVisible = { title -> btStream?.pause = if (title?.startsWith("Settings") == true) "Camera phone is in Settings" else null }
-        ui.post { btStream?.pause = null; startBtStreamIfLinked(); startBtResume(); updateAudioTap() }
+        inFront = true
+        ui.post { btStream?.pause = null; startBtStreamIfLinked(); startBtResume(); resumeUrlMonitor(); updateAudioTap() }
         super.onResume()
         hideBars()
         if (hasPerms()) {
@@ -656,6 +663,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         btStream?.pause = "Camera phone left the app"
         if (btStream != null) btPrefs().edit().putLong("until", System.currentTimeMillis() + 600_000).apply()
         stopBtResume()
+        inFront = false
+        if (monitor != null) urlWasOn = localIp()
         stopMonitor() // release the Wi-Fi monitor server when the app leaves the foreground
         tap?.stop() // stop again after stopMonitor updates audio state; never leave mic capture running in background
         if (cfgDirty) store.save("last", cfg)
@@ -2042,7 +2051,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         rShutter = readout("SHUTTER") { if (manualExposureActive()) pickShutter() else toast("Switch to MANUAL to edit shutter speed") }
         rEv = readout("EV") { pickEv() }
         rAe = readout("AE LOCK") { cam.toggleAeLock() }
-        rWb = readout("WB") { cam.toggleAwbLock() }
+        rWb = readout("WB") { if (WbStore.active(this, cfg.cameraId)) { if (idle()) showCalibration() } else cam.toggleAwbLock() }
+        rWb.box.setOnLongClickListener { if (idle()) showCalibration(); true } // quick way to white balance
         exposureControlsChip = chip("•••") { toggleExposureControls() }
         val readRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -4354,12 +4364,61 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
+    private fun showCalibration() {
+        val lenses = cam.cameraIds.filter { it != "5" }.ifEmpty { cam.cameraIds }
+        startActivity(Intent(this, WhiteBalanceActivity::class.java).putExtra("lenses", lenses.toTypedArray()))
+    }
+
+    private var chatUnread = 0
+    private var chatBubble: TextView? = null
+    private val chatSheet by lazy { ChatSheet(this, "Camera") { ChatLog.add("Camera", it) } }
+
+    private fun openChat() {
+        chatUnread = 0
+        chatSheet.show(ChatLog.lines)
+        updateChatBubble()
+    }
+
+    private fun updateChatBubble() {
+        val wanted = monitor != null || btStream != null || chatUnread > 0
+        var b = chatBubble
+        if (b == null) {
+            if (!wanted) return
+            b = Ui.text(this, "", 13f, Ui.ON_ACCENT, bold = true).apply {
+                setPadding(Ui.dp(context, 14), Ui.dp(context, 9), Ui.dp(context, 14), Ui.dp(context, 9))
+                background = Ui.surface(context, Ui.ACCENT, 20f)
+                setOnClickListener { openChat() }
+                Ui.pressFx(this)
+            }
+            root.addView(b, FrameLayout.LayoutParams(-2, -2, Gravity.START or Gravity.CENTER_VERTICAL).apply { marginStart = Ui.dp(this@MainActivity, 10) })
+            chatBubble = b
+        }
+        b.text = if (chatUnread > 0) "💬 $chatUnread" else "💬"
+        b.visibility = if (wanted) View.VISIBLE else View.GONE
+        b.bringToFront()
+    }
+
+    private fun onChatLine(line: ChatLog.Line) {
+        if (chatSheet.isOpen) { chatSheet.update(ChatLog.lines); return }
+        if (line.from == "Camera") return
+        chatUnread++
+        updateChatBubble()
+        chatBubble?.apply {
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            scaleX = 1.35f; scaleY = 1.35f
+            animate().scaleX(1f).scaleY(1f).setDuration(300).start()
+        }
+        toast("${line.from}: ${line.text}")
+    }
+
+    private var wbReminded = false
+
     private fun showToolsMenu() {
         Menu.show(this, "Tools", listOf(
             Menu.Section("Open", listOf("Settings", "Sound studio", "Edit layout")),
-            Menu.Section("Capture", listOf("Super steady:", "Super steady direction", "HDR frames", "Shadow lift", "Dolly zoom", "Gentle exposure", "Eye radial")),
-            Menu.Section("Colour", listOf("Highlight roll-off", "Purkinje")),
-            Menu.Section("Device", listOf("Performance", "Laptop monitor", "Phone capabilities", "Settings guide", "Check for updates"))
+            Menu.Section("Capture", listOf("Smart file naming", "Super steady:", "Super steady direction", "HDR frames", "Shadow lift", "Dolly zoom", "Gentle exposure", "Eye radial")),
+            Menu.Section("Colour", listOf("Auto white balance", "Calibrate White Balance", "Highlight roll-off", "Purkinje")),
+            Menu.Section("Device", listOf("Performance", "Monitoring", "Chat", "Phone capabilities", "Settings guide", "Check for updates"))
         ), fullScreen = false, searchable = false,
             closesMenu = { l -> listOf("Edit layout", "Dolly zoom box").any { l == it || l.startsWith("$it:") } }) { toolsItems() }
     }
@@ -4467,8 +4526,25 @@ class MainActivity : Activity(), CameraController.Callbacks {
             cfg.afFast = !cfg.afFast
             applyLive()
         },
-        "Laptop monitor: ${if (monitor != null || btStream != null) "On" else "Off"}" to { toggleMonitor() },
+        "Monitoring: ${if (monitor != null || btStream != null) "On" else "Off"}" to { toggleMonitor() },
         "Settings guide" to { SettingsGuide.show(this) },
+        "Auto white balance: ${if (WbStore.auto(this)) "On" else "Off"}" to {
+            val on = !WbStore.auto(this)
+            WbStore.setAuto(this, on)
+            cam.updateRepeating()
+            refreshUi()
+            if (!on && WbStore.ageDays(this) == null) toast("Now open Calibrate White Balance")
+        },
+        "Calibrate White Balance" to { if (idle()) showCalibration() },
+        "Chat" to { openChat() },
+        "Smart file naming: ${if (SmartName.on(this)) "On" else "Off"}" to {
+            val on = !SmartName.on(this)
+            SmartName.set(this, on)
+            if (on && checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 2)
+            SmartName.refreshPlace(this)
+            toast(if (on) "Files are now named by date, place and mode" else "Smart file naming off")
+        },
         "Dolly zoom box: ${if (dollyOn()) "On" else "Off"}" to {
             if (cfg.mode != 0) {
                 toast("Dolly zoom is for video")
@@ -4620,7 +4696,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
         lockText.text = listOfNotNull(
             if (cam.aeLock) "AE LOCK" else null,
-            if (cam.awbLock || cam.awbHeld) "AWB LOCK" else null
+            if (WbStore.active(this, cfg.cameraId)) "WB CAL" else if (cam.awbLock || cam.awbHeld) "AWB LOCK" else null
         ).joinToString("   ")
 
         grid.grid = cfg.grid
@@ -4664,8 +4740,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         setT(rEv.value, if (manual) "--" else "%+.1f".format(cfg.ev * cam.evStepEv))
         setT(rAe.value, if (cam.aeLock) "LOCK" else "OFF")
         setC(rAe.value, if (cam.aeLock) AMBER else Color.WHITE)
-        setT(rWb.value, if (cam.awbLock || cam.awbHeld) "LOCK" else "AUTO")
-        setC(rWb.value, if (cam.awbLock || cam.awbHeld) AMBER else Color.WHITE)
+        updateChatBubble()
+        setT(rWb.value, if (WbStore.active(this, cfg.cameraId)) "CAL" else if (cam.awbLock || cam.awbHeld) "LOCK" else "AUTO")
+        setC(rWb.value, if (WbStore.active(this, cfg.cameraId) || cam.awbLock || cam.awbHeld) AMBER else Color.WHITE)
         val shownIso = if (manual) cfg.iso else cam.liveIso
         val shownShutter = if (manual) cfg.shownShutterDenom() else cam.liveShutterDenom
         setT(rMode.value, if (cfg.mode == 1) photoExposureModeLabel() else if (manual) "MANUAL" else "AUTO")
@@ -6233,12 +6310,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun startBtStream(link: BtLink) {
-        btStream = BtStreamer(link, cam.grade,
-            rotation = {
-                when (tv.display?.rotation) { Surface.ROTATION_90 -> 270; Surface.ROTATION_270 -> 90; Surface.ROTATION_180 -> 180; else -> 0 }
+        val feed = PreviewJpeg(tv, ::previewShape)
+        btStream = BtStreamer(link,
+            snapshot = { hd, quality, done -> // never larger than the camera's preview, so no invented detail
+                feed.capture(if (hd) 1920 else 1280, quality, done)
             },
             state = { send -> ui.post { if (btStream != null) send(monitorHost.stateJson()) } },
-            onCommand = { n, arg -> ui.post { runRemote(n, arg) } },
+            onCommand = { n, arg -> ui.post { if (n == "chat") ChatLog.add("Monitor", arg) else runRemote(n, arg) } },
             onClosed = {
                 ui.post {
                     if (btStream != null) {
@@ -6281,7 +6359,20 @@ class MainActivity : Activity(), CameraController.Callbacks {
             link.start()
             link.send(BtLink.HELLO, "${BtFinder.myId(this)}\n${android.os.Build.MODEL}".toByteArray())
             link.send(BtLink.ROLE, byteArrayOf(BtLink.STREAM))
-        }, { stopBtResume() }).also { if (!it.start()) btFinder = null }
+        }, {
+            stopBtResume()
+            ui.postDelayed({ if (inFront) startBtResume() }, 3000)
+        }).also { if (!it.start()) btFinder = null }
+    }
+
+    private var inFront = false
+    private var urlWasOn: String? = null // its address, if the monitor should return with the app
+
+    private fun resumeUrlMonitor() {
+        val ip = urlWasOn ?: return
+        urlWasOn = null
+        // only on the same network as before: it has no PIN
+        if (monitor == null && localIp() == ip) startMonitorNow(ip, quiet = true)
     }
 
     private fun stopBtResume() {
@@ -6296,7 +6387,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         val wifiIp = localIp()
         if (wifiIp == null) {
-            toast("Connect to Wi-Fi before starting the laptop monitor")
+            toast("Connect to Wi-Fi before starting monitoring")
             return
         }
         MaterialAlertDialogBuilder(this)
@@ -6307,7 +6398,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             .show().also { Ui.sheet(it) }
     }
 
-    private fun startMonitorNow(wifiIp: String) {
+    private fun startMonitorNow(wifiIp: String, quiet: Boolean = false) {
         val m = MonitorServer(monitorHost, "")
         m.h264 = WebH264({ cam.grade }, {
             when (tv.display?.rotation) { Surface.ROTATION_90 -> 270; Surface.ROTATION_270 -> 90; Surface.ROTATION_180 -> 180; else -> 0 }
@@ -6321,7 +6412,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // recording exactly as it would without the monitor: nothing is changed in the camera settings.
         ui.post(monitorTick)
         updateAudioTap()
-        showMonitorInfo()
+        if (!quiet) showMonitorInfo()
         refreshUi()
     }
 
@@ -6342,54 +6433,17 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    /**
-     * Produce a 720p/1080p monitoring image of the phone preview (same look as the recording). The phone only
-     * scales/encodes its current preview. Work is moved off the UI thread and a
-     * single reusable bitmap avoids the previous per-frame bitmap copy/allocation.
-     */
+    private fun previewShape(): Pair<Int, Int> =
+        if (cam.grade.srcW > 0) cam.grade.srcW to cam.grade.srcH else prevW to prevH
+
+    private val urlFeed by lazy { PreviewJpeg(tv, ::previewShape) }
+
+    /** A monitoring picture for the URL page: never stretched, turned to match how the phone is held. */
     private fun grabMonitorFrame(m: MonitorServer) {
-        if (prevW == 0 || prevH == 0 || !monitorFrameBusy.compareAndSet(false, true)) return
+        if (!monitorFrameBusy.compareAndSet(false, true)) return
         procExec.execute {
             try {
-                val landscape = prevW >= prevH
-                // Preserve native preview detail up to 1080p; use 720p when the selected
-                // preview stream is smaller so the monitor never invents extra detail.
-                val longEdge = if (landscape) prevW else prevH
-                val targetLong = minOf(longEdge, if (monitorHd) 1920 else 1280)
-                val targetShort = targetLong * 9 / 16
-                val bw = if (landscape) targetLong else targetShort
-                val bh = if (landscape) targetShort else targetLong
-                var b = monitorBmp
-                if (b == null || b.width != bw || b.height != bh || b.isRecycled) {
-                    b?.recycle()
-                    b = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
-                    monitorBmp = b
-                }
-                if (!tv.isAvailable) return@execute
-                tv.getBitmap(b)
-                val deg = when (tv.display?.rotation ?: Surface.ROTATION_90) {
-                    Surface.ROTATION_90 -> 270
-                    Surface.ROTATION_270 -> 90
-                    Surface.ROTATION_180 -> 180
-                    else -> 0
-                }
-                val out = if (deg == 0) b else {
-                    val mt = Matrix().apply { postRotate(deg.toFloat()) }
-                    // turn into a reused bitmap: a new one per frame made the garbage collector stutter
-                    val tw = if (deg == 180) b.width else b.height
-                    val th = if (deg == 180) b.height else b.width
-                    val t = turnedBmp?.takeIf { it.width == tw && it.height == th }
-                        ?: Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888).also { turnedBmp = it }
-                    mt.postTranslate(if (deg == 90 || deg == 180) tw.toFloat() else 0f, if (deg == 270 || deg == 180) th.toFloat() else 0f)
-                    android.graphics.Canvas(t).drawBitmap(b, mt, null)
-                    t
-                }
-                val bos = ByteArrayOutputStream(100_000)
-                // MJPEG remains compatible with every browser. 1080p is used only when the
-                // selected preview itself is at least 1080p; otherwise output remains 720p.
-                // H.264/MSE remains a separate encoder/decoder migration.
-                out.compress(Bitmap.CompressFormat.JPEG, if (monitorHd) 66 else 72, bos)
-                m.pushFrame(bos.toByteArray())
+                urlFeed.capture(if (monitorHd) 1920 else 1280, 80) { if (it != null) m.pushFrame(it) }
             } catch (_: Throwable) {
             } finally {
                 monitorFrameBusy.set(false)
@@ -6410,6 +6464,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val manual = manualExposureActive()
             val o = JSONObject()
             o.put("rec", cam.recording)
+            o.put("chat", ChatLog.json())
             val s = if (cam.recording) (SystemClock.elapsedRealtime() - recStart) / 1000 else 0L
             o.put("tc", "%02d:%02d:%02d".format(s / 3600, s % 3600 / 60, s % 60))
             o.put("mode", if (cfg.mode == 1) "photo" else "video")
@@ -6450,7 +6505,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
 
         override fun command(name: String, arg: String): String {
-            ui.post { runRemote(name, arg) }
+            ui.post { if (name == "chat") ChatLog.add("Browser", arg) else runRemote(name, arg) }
             return "ok"
         }
 

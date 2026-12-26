@@ -54,7 +54,7 @@ object SettingsGuide {
         Entry("Utilities", "Anti-banding", "Reduces flicker from artificial lights. Pick 50 Hz or 60 Hz to match your mains frequency if Auto does not work."),
         Entry("Utilities", "Preview quality", "Video preview defaults to 540p and photo preview to 720p. Only what you see on screen changes; recordings and saved photos keep full quality."),
         Entry("Utilities", "Lighting conditions and Screen light", "Turn the phone screen into a light for dark scenes. Screen light is one steady colour. Lighting conditions moves and flickers like a storm, campfire, neon or window light. The wireless monitor page has the same lights."),
-        Entry("Utilities", "Wireless laptop monitor", "Phone and laptop on the same Wi-Fi: open the address shown (your phone's Wi-Fi address with :8080) and enter the PIN. The address never changes, so you can save it."),
+        Entry("Utilities", "Wireless monitoring", "Phone and laptop on the same Wi-Fi: open the address shown (your phone's Wi-Fi address with :8080) and enter the PIN. The address never changes, so you can save it."),
         Entry("Utilities", "Edit layout", "Lets you move and resize panels. Portrait and landscape positions are saved separately; Reset restores defaults.")
     )
 

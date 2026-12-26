@@ -184,6 +184,11 @@ class CameraController(
     private val cbThread = HandlerThread("cam-results").apply { start() }
     private val cbHandler = Handler(cbThread.looper)
 
+    private val charsCache = java.util.concurrent.ConcurrentHashMap<String, CameraCharacteristics>()
+
+    /** Camera facts never change, so they are read once: faster, and later lookups can't fail. */
+    private fun charsOf(id: String): CameraCharacteristics = charsCache[id] ?: manager.getCameraCharacteristics(id).also { charsCache[id] = it }
+
     val cameraIds: List<String> = try {
         (manager.cameraIdList.toList() + listOf("0", "1", "2", "3", "5")).distinct()
             .filter { usable(it) }
@@ -416,7 +421,7 @@ class CameraController(
     // ---------- camera info ----------
 
     private fun usable(id: String): Boolean = try {
-        val c = manager.getCameraCharacteristics(id)
+        val c = charsOf(id)
         val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
         val m = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         val sz = m?.getOutputSizes(MediaRecorder::class.java) ?: m?.getOutputSizes(SurfaceTexture::class.java)
@@ -435,15 +440,15 @@ class CameraController(
     }
 
     private fun isFront(id: String): Boolean =
-        manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) ==
+        runCatching { charsOf(id).get(CameraCharacteristics.LENS_FACING) }.getOrNull() ==
             CameraMetadata.LENS_FACING_FRONT
 
     fun isFrontCamera(id: String): Boolean = runCatching {
-        manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == CameraMetadata.LENS_FACING_FRONT
+        runCatching { charsOf(id).get(CameraCharacteristics.LENS_FACING) }.getOrNull() == CameraMetadata.LENS_FACING_FRONT
     }.getOrDefault(false)
 
     fun supportsFps(id: String, fps: Int): Boolean = runCatching {
-        val c = manager.getCameraCharacteristics(id)
+        val c = charsOf(id)
         if (fps <= 60) {
             c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.any { it.upper == fps } == true
         } else {
@@ -456,7 +461,7 @@ class CameraController(
 
     /** Upscaling is only useful on auxiliary focal lengths; the main sensor already outputs 12.6 MP. */
     private fun currentLensNeedsUpscale(): Boolean = runCatching {
-        val c = manager.getCameraCharacteristics(cfg.cameraId)
+        val c = charsOf(cfg.cameraId)
         val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
         if (caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA)) {
             zoom < 0.90f || zoom > 1.60f
@@ -475,7 +480,7 @@ class CameraController(
             "3" -> return "Tele 2.7x (ID 3)"
             "5" -> return "All lenses, auto switch (ID 5)"
         }
-        val c = manager.getCameraCharacteristics(id)
+        val c = charsOf(id)
         val side = if (isFront(id)) "Front" else "Back"
         val f = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
         val sz = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
@@ -507,7 +512,7 @@ class CameraController(
     private fun findMic(): AudioDeviceInfo? = mics().firstOrNull { it.id == cfg.micId }
 
     private fun loadChars(id: String) {
-        val c = manager.getCameraCharacteristics(id)
+        val c = charsOf(id)
         chars = c
         map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         minFocusDiopters = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
@@ -552,7 +557,7 @@ class CameraController(
         if (Build.VERSION.SDK_INT >= 28) {
             for (pid in c.physicalCameraIds) {
                 try {
-                    val pm = manager.getCameraCharacteristics(pid).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                    val pm = charsOf(pid).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                     val mx = pm?.getOutputSizes(ImageFormat.JPEG)?.maxOfOrNull { it.width.toLong() * it.height }
                     if (mx != null && mx > 0L) safe = min(safe, mx)
                 } catch (_: Exception) {
@@ -772,6 +777,17 @@ class CameraController(
         }
     }
 
+    private var retries = 0
+    private var retriedAt = 0L
+
+    private fun retryOpen() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - retriedAt > 15_000) retries = 0
+        if (retries++ >= 3) { ui.onMessage("The camera keeps failing. Close other camera apps or restart the phone"); return }
+        retriedAt = now
+        handler.postDelayed({ if (started && device == null && tv.isAvailable) openCamera() }, 500L * retries)
+    }
+
     private fun openCamera() {
         // only one open at a time: a second one makes the camera service report an error
         if (device != null || SystemClock.elapsedRealtime() - openingAt < 3000) return
@@ -797,6 +813,9 @@ class CameraController(
                         configureAndStart()
                     } catch (e: Exception) {
                         ui.onMessage("Camera setup failed, retrying")
+                        cd.close()
+                        device = null
+                        retryOpen()
                     }
                 }
 
@@ -813,7 +832,7 @@ class CameraController(
                 override fun onError(cd: CameraDevice, error: Int) {
                     cd.close()
                     if (device === cd) device = null
-                    if (mine == openGen) { dropPending(); ui.onMessage("Camera error $error, restarting") }
+                    if (mine == openGen) { openingAt = 0L; dropPending(); ui.onMessage("Camera error $error, restarting"); retryOpen() }
                 }
             }, handler)
         } catch (e: Exception) {
@@ -825,13 +844,14 @@ class CameraController(
     // ---------- output files ----------
 
     private fun newOutput(): Output {
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+        val plain = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+        val smart = if (SmartName.on(tv.context)) SmartName.build(tv.context, SmartName.mode(cfg)) else null
         val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, "VID_$stamp.mp4")
+            put(MediaStore.Video.Media.DISPLAY_NAME, (smart ?: "VID_$plain") + ".mp4")
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
             put(MediaStore.Video.Media.RELATIVE_PATH, "DCIM/Iris Cam/")
             put(MediaStore.Video.Media.DATE_TAKEN, System.currentTimeMillis())
-            put(MediaStore.Video.Media.TITLE, "VID_$stamp")
+            put(MediaStore.Video.Media.TITLE, smart ?: "VID_$plain")
             put(MediaStore.Video.Media.DESCRIPTION, "Iris Cam ${cfg.width}x${cfg.height} ${cfg.fps}fps")
             put(MediaStore.Video.Media.IS_PENDING, 1)
         }
@@ -1445,6 +1465,7 @@ class CameraController(
         val preview = previewSurface ?: return null
         val rs = recSurface ?: return null
         val b = cd.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
+        WbStore.apply(tv.context, b, cfg.cameraId)
         b.addTarget(preview)
         b.addTarget(rs)
 
@@ -2613,6 +2634,7 @@ class CameraController(
         val cd = device ?: return null
         val preview = previewSurface ?: return null
         val b = cd.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+        WbStore.apply(tv.context, b, cfg.cameraId)
         b.addTarget(preview)
         zsl?.let { b.addTarget(it.surface) }
         applyPhotoControls(b, false)
@@ -2976,6 +2998,7 @@ class CameraController(
                     CameraDevice.TEMPLATE_STILL_CAPTURE
                 }
                 val b = cd.createCaptureRequest(template)
+                WbStore.apply(tv.context, b, cfg.cameraId)
                 b.addTarget(rd.surface)
                 applyPhotoControls(b, true)
                 if (bracket == null && plan == null && !photoManualExposure() && cfg.flashMode == 0) {
@@ -3333,7 +3356,7 @@ class CameraController(
         prog(sh, 5)
         try {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val base = "IMG_${stamp}_L${sh.lens}"
+            val base = if (SmartName.on(tv.context)) SmartName.build(tv.context, SmartName.mode(cfg)) else "IMG_${stamp}_L${sh.lens}"
             if (Build.VERSION.SDK_INT >= 34 && sh.format == ImageFormat.JPEG_R && !needsPixelWork(sh)) {
                 // Nothing to render into the picture: keep the camera's native Ultra HDR file untouched.
                 saved = saveBytes(sh.jpegs.first(), "$base.jpg", sh)
@@ -3627,7 +3650,7 @@ class CameraController(
         val sb = StringBuilder()
         for (id in cameraIds) {
             try {
-                val c = manager.getCameraCharacteristics(id)
+                val c = charsOf(id)
                 val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
                 val m = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                 sb.append("CAMERA ").append(id).append("  ").append(cameraLabel(id)).append('\n')
@@ -3715,7 +3738,7 @@ class CameraController(
     fun capabilitiesReport(): String {
         val sb = StringBuilder()
         for (id in cameraIds) {
-            val c = manager.getCameraCharacteristics(id)
+            val c = charsOf(id)
             sb.append("CAMERA ").append(id).append("  (").append(cameraLabel(id)).append(")\n")
             val level = when (c.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)) {
                 CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY -> "Legacy"
@@ -3825,6 +3848,7 @@ class CameraController(
 
     fun toggleAwbLock() {
         when {
+            WbStore.active(tv.context, cfg.cameraId) -> ui.onMessage("White balance is calibrated, so no lock is needed")
             highSpeed -> ui.onMessage("Locks aren't available at 120 fps")
             !awbLockAvail -> ui.onMessage("This camera can't lock white balance")
             else -> {

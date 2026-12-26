@@ -59,6 +59,36 @@
   #stage img { border-radius:14px; }
   #wrap { padding:8px; background:var(--bg); }
   @media (prefers-reduced-motion: reduce) { button { transition:none; } }
+  #stage { position:relative; transition:width .3s ease, height .3s ease; }
+  #v { max-height:72vh; object-fit:contain; margin:auto; }
+  #wait { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:#0F0D13ee; border-radius:14px; opacity:0; pointer-events:none; transition:opacity .2s; z-index:3; }
+  #wait.on { opacity:1; }
+  #checker { position:fixed; inset:0; z-index:50; background:#000; display:none; flex-direction:column; align-items:center; justify-content:center; gap:2vmin; }
+  #checker.on { display:flex; }
+  #checker .grid { display:grid; grid-template-columns:repeat(6, 13vmin); grid-auto-rows:11vmin; gap:1.2vmin; }
+  #checker .ramp { display:flex; } #checker .ramp i { width:7.6vmin; height:9vmin; }
+  #checker small { color:#999; padding:0 16px; text-align:center; }
+  #lines { position:absolute; inset:0; pointer-events:none; display:none; z-index:2; background:linear-gradient(90deg,transparent 33.2%,#fff6 33.33%,transparent 33.5%,transparent 66.5%,#fff6 66.66%,transparent 66.8%),linear-gradient(transparent 33.2%,#fff6 33.33%,transparent 33.5%,transparent 66.5%,#fff6 66.66%,transparent 66.8%); }
+  #lines.on { display:block; }
+  body.rec #stage { box-shadow:0 0 0 4px #e53935; border-radius:14px; }
+  #chat { position:fixed; top:0; right:0; bottom:0; width:min(360px,88vw); background:#15131A; z-index:40; display:flex; flex-direction:column; padding:14px; box-sizing:border-box; transform:translateX(105%); transition:transform .25s ease; box-shadow:-6px 0 24px #0008; }
+  #chat.on { transform:none; }
+  #chat h3 { display:flex; justify-content:space-between; align-items:center; margin:0 0 8px; }
+  #msgs { flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:8px; }
+  .m { background:#26232C; border-radius:16px; padding:8px 12px; max-width:85%; align-self:flex-start; overflow-wrap:anywhere; animation:in .2s ease; }
+  .m.me { background:#4F378B; align-self:flex-end; }
+  .m small { display:block; }
+  @keyframes in { from { opacity:0; transform:translateY(10px); } }
+  #quick { display:flex; gap:6px; overflow-x:auto; padding:8px 0; } #quick button { white-space:nowrap; }
+  #chatForm { display:flex; gap:8px; } #msg { flex:1; min-width:0; background:#26232C; color:#eee; border:0; border-radius:999px; padding:10px 14px; }
+  #checker .grid { grid-template-columns:repeat(8, 10vmin); grid-auto-rows:9vmin; }
+  #chat { border-radius:22px 0 0 22px; }
+  #chat h3 { background:linear-gradient(135deg,#4F378B,#26232C); border-radius:18px; padding:10px 14px; }
+  .m { border-bottom-left-radius:4px; box-shadow:0 2px 8px #0004; }
+  .m.me { background:linear-gradient(135deg,#6750A4,#4F378B); border-bottom-left-radius:16px; border-bottom-right-radius:4px; }
+  #checker .grid div { border-radius:8px; animation:patch .35s ease backwards; }
+  #checker .grid div:nth-child(2n) { animation-delay:.08s; } #checker .grid div:nth-child(3n) { animation-delay:.16s; }
+  @keyframes patch { from { opacity:0; transform:scale(.4); } }
 </style>
 </head>
 <body>
@@ -70,10 +100,17 @@
   <button id="lighting">Lighting conditions</button>
   <button id="res">Preview 720p</button>
   <button id="fs">Fullscreen</button>
+  <button id="chk">Colour checker</button>
+  <button id="gridBtn">Grid</button>
+  <button id="chatBtn">💬 Chat</button>
 </div>
+<div id="checker"><div class="grid"></div><div class="ramp"></div><small>Turn this screen to full brightness and switch off night light. Tap to close.</small></div>
+<div id="chat"><h3>Crew chat <button id="chatClose">Close</button></h3><div id="msgs"></div><div id="quick"></div><form id="chatForm"><input id="msg" maxlength="300" placeholder="Message" autocomplete="off"><button>Send</button></form></div>
 <div id="wrap">
   <div id="stage">
     <img id="v" alt="">
+    <div id="wait">Please wait…</div>
+    <div id="lines"></div>
     <div id="meter"><div id="meterFill"></div></div>
   </div>
 </div>
@@ -110,7 +147,7 @@
 (function () {
   var q = new URLSearchParams(location.search);
   var pin = q.get('pin') || '';
-  function api(path) { return fetch(path + (path.indexOf('?') >= 0 ? '&' : '?') + 'pin=' + encodeURIComponent(pin)); }
+  function api(path, opts) { return fetch(path + (path.indexOf('?') >= 0 ? '&' : '?') + 'pin=' + encodeURIComponent(pin), opts); }
   function cmd(c, a) { return api('/cmd?c=' + c + '&a=' + encodeURIComponent(a === undefined ? '' : a)); }
   var $ = function (id) { return document.getElementById(id); };
   var img = $('v');
@@ -140,10 +177,22 @@
     function moof(off) { return box('moof', box('mfhd', 0, seq), box('traf', box('tfhd', 0x20000, 1), box('tfdt', 0x1000000, 0, time), box('trun', 0x701, 1, off, 3000, data.length, key ? 0x2000000 : 0x1010000))); }
     return bytes(moof(moof(0).length + 8), box('mdat', data));
   }
+  var waitTimer;
+  function wait() {
+    $('wait').classList.add('on'); clearTimeout(waitTimer);
+    waitTimer = setTimeout(function () { $('wait').classList.remove('on'); }, 700);
+  }
+  var wide = null;
+  setInterval(function () {
+    if (!img.naturalWidth || img.style.display === 'none') return;
+    var w = img.naturalWidth > img.naturalHeight;
+    if (wide !== null && w !== wide) wait();
+    wide = w;
+  }, 150);
   function place() {
     if (!hv || !hv.size) return;
     var w = hv.size[0], h = hv.size[1], deg = hv.size[2], turned = deg % 180 !== 0, ratio = turned ? h / w : w / h;
-    var stage = $('stage'), sw = Math.min($('wrap').clientWidth - 16, window.innerHeight * 0.72 * ratio), sh = sw / ratio;
+    var stage = $('stage'), sw = Math.min($('wrap').clientWidth - 16, window.innerHeight * (window.innerWidth <= 900 && window.innerHeight > window.innerWidth ? 0.45 : 0.72) * ratio), sh = sw / ratio;
     stage.style.width = sw + 'px'; stage.style.height = sh + 'px';
     var s = hv.style; s.width = (turned ? sh : sw) + 'px'; s.height = (turned ? sw : sh) + 'px';
     s.left = '50%'; s.top = '50%'; s.transform = 'translate(-50%,-50%) rotate(' + deg + 'deg)';
@@ -177,6 +226,9 @@
         hv.src = URL.createObjectURL(source);
         img.removeAttribute('src'); img.style.display = 'none';
         $('stage').insertBefore(hv, $('stage').firstChild); place(); hv.play().catch(function () {});
+      } else if (d[0] === 3 && hv) {
+        var deg = new DataView(e.data).getUint32(1);
+        if (deg !== hv.size[2]) { wait(); setTimeout(function () { if (hv) { hv.size[2] = deg; place(); } }, 180); }
       } else if (d[0] === 2 && hv) {
         got = true;
         var units2 = nals(d.subarray(2)), parts = [];
@@ -196,6 +248,8 @@
     $('rec').className = s.rec ? 'on' : '';
     $('wrap').className = s.rec ? 'recording' : '';
     $('tc').textContent = s.tc || '';
+    document.body.classList.toggle('rec', !!s.rec);
+    chat(s.chat || []);
     $('info').textContent = (s.mode || '') + ' | ' + (s.res || '') + ' ' + (s.fps || '') + 'fps | ' + (s.battery || '') + '% batt';
     $('bRec').textContent = s.rec ? '■ STOP' : (s.mode === 'photo' ? '● CAPTURE' : '● REC');
     if (!focusDrag) { $('focus').value = Math.round((s.focus || 0) * 100); }
@@ -217,11 +271,45 @@
       img.style.height = '100%'; img.style.objectFit = 'fill';
     }
   }
+  var lastChat = 0, unread = 0;
+  function chat(list) {
+    list.forEach(function (l) {
+      if (l.id <= lastChat) return;
+      lastChat = l.id;
+      var d = document.createElement('div'), h = document.createElement('small'), t = document.createElement('div');
+      d.className = 'm' + (l.from === 'Browser' ? ' me' : ''); h.textContent = l.from + ' · ' + l.at; t.textContent = l.text;
+      d.appendChild(h); d.appendChild(t); $('msgs').appendChild(d);
+      if (l.from !== 'Browser' && !$('chat').classList.contains('on')) unread++;
+      $('msgs').scrollTop = $('msgs').scrollHeight;
+    });
+    $('chatBtn').textContent = unread ? '💬 Chat (' + unread + ')' : '💬 Chat';
+  }
+  $('chatBtn').onclick = function () { $('chat').classList.add('on'); unread = 0; chat([]); $('msgs').scrollTop = $('msgs').scrollHeight; };
+  $('chatClose').onclick = function () { $('chat').classList.remove('on'); };
+  $('chatForm').onsubmit = function (e) { e.preventDefault(); if ($('msg').value.trim()) cmd('chat', $('msg').value); $('msg').value = ''; };
+  ['Stand by', 'Action', 'Cut', 'One more', 'Check focus', 'OK 👍'].forEach(function (q) { var b = document.createElement('button'); b.type = 'button'; b.textContent = q; b.onclick = function () { cmd('chat', q); }; $('quick').appendChild(b); });
+  $('gridBtn').onclick = function () { $('lines').classList.toggle('on'); };
+  var polling = false, fails = 0;
   function poll() {
-    api('/state').then(function (r) { return r.json(); }).then(update).catch(function () { $('info').textContent = 'no connection'; });
+    if (polling) return;
+    polling = true;
+    var stop = window.AbortController ? new AbortController() : null;
+    var timer = setTimeout(function () { if (stop) stop.abort(); }, 3000);
+    api('/state', stop ? { signal: stop.signal } : undefined).then(function (r) { return r.json(); }).then(function (s) {
+      if (fails >= 3) { $('wait').classList.remove('on'); $('wait').textContent = 'Please wait…'; if (mjpeg) connect(); }
+      fails = 0;
+      update(s);
+    }).catch(function () {
+      if (++fails >= 3) { $('info').textContent = 'no connection'; $('wait').textContent = 'Reconnecting…'; $('wait').classList.add('on'); }
+    }).then(function () { clearTimeout(timer); polling = false; });
   }
   setInterval(poll, 500); poll();
 
+  var patches = '735244 c29682 627a9d 576c43 8580b1 67bdaa d67e2c 505ba6 c15a63 5e3c6c 9dbc40 e0a32e 383d96 469449 af363c e7c71f bb5695 0885a1 ff0000 00ff00 0000ff 00ffff ff00ff ffff00 f6d7c3 e8b89a d29b7a b97c5c 9a6246 7c4a33 5c3524 3d2218 ff8000 80ff00 00ff80 0080ff 8000ff ff0080 800000 008000 000080 808000 800080 008080 f4b6c2 b6e3f4 c6efc0 fff1a8'.split(' ');
+  patches.forEach(function (c) { var d = document.createElement('div'); d.style.background = '#' + c; $('checker').firstChild.appendChild(d); });
+  for (var g = 0; g < 12; g++) { var v = Math.round(255 - g * 255 / 11), i = document.createElement('i'); i.style.background = 'rgb(' + v + ',' + v + ',' + v + ')'; $('checker').children[1].appendChild(i); }
+  $('chk').onclick = function () { $('checker').classList.add('on'); if ($('checker').requestFullscreen) $('checker').requestFullscreen().catch(function () {}); };
+  $('checker').onclick = function () { $('checker').classList.remove('on'); if (document.fullscreenElement) document.exitFullscreen(); };
   $('bRec').onclick = function () { cmd('rec'); };
   $('bAf').onclick = function () { cmd('af'); };
   $('fNear').onclick = function () { cmd('focus', 1); };

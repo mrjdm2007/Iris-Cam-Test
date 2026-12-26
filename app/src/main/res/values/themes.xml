@@ -25,6 +25,7 @@
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowFullscreen">true</item>
         <item name="android:windowBackground">#0F0D13</item>
+        <item name="android:windowAnimationStyle">@style/Motion.Activity</item>
         <item name="materialAlertDialogTheme">@style/ThemeOverlay.IrisCam.MaterialAlertDialog</item>
         <!-- Menus (TOOLS, GRID, ...) use the same rounded violet surface as dialogs -->
         <item name="android:popupMenuStyle">@style/Widget.IrisCam.PopupMenu</item>
@@ -46,6 +47,7 @@
     <style name="ThemeOverlay.IrisCam.MaterialAlertDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
         <item name="colorPrimary">#D0BCFF</item>
         <item name="colorSecondary">#CCC2DC</item>
+        <item name="android:windowAnimationStyle">@style/SheetPage</item>
         <item name="alertDialogStyle">@style/MaterialAlertDialog.IrisCam</item>
         <item name="materialAlertDialogTitleTextStyle">@style/MaterialAlertDialog.IrisCam.Title</item>
         <item name="materialAlertDialogBodyTextStyle">@style/MaterialAlertDialog.IrisCam.Body</item>
@@ -83,5 +85,12 @@
         <item name="android:textStyle">bold</item>
         <item name="android:textColor">#D0BCFF</item>
         <item name="android:minHeight">44dp</item>
+    </style>
+
+    <style name="Motion.Activity" parent="@android:style/Animation.Activity">
+        <item name="android:activityOpenEnterAnimation">@anim/page_in</item>
+        <item name="android:activityOpenExitAnimation">@anim/hold</item>
+        <item name="android:activityCloseEnterAnimation">@anim/hold</item>
+        <item name="android:activityCloseExitAnimation">@anim/page_out</item>
     </style>
 </resources>

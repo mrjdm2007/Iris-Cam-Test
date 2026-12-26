@@ -62,6 +62,10 @@
             android:exported="false"
             android:screenOrientation="fullSensor"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode" />
+        <activity android:name=".WhiteBalanceActivity" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize" android:exported="false" />
+        <activity android:name=".CalibrateActivity" android:screenOrientation="portrait" android:exported="false" />
+        <activity android:name=".ColourCheckerActivity" android:screenOrientation="fullSensor"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize" android:exported="false" />
         <activity
             android:name=".LightActivity"
             android:exported="false"

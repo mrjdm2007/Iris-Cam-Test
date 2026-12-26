@@ -43,6 +43,8 @@ class WebH264(
         var high = true
         var pingAt = 0L
         var sentAt = System.currentTimeMillis()
+        var turn = -1
+        var turnAt = 0L
 
         /** One binary WebSocket message: [type] then the parts. */
         fun send(type: Int, head: ByteArray, data: ByteArray) {
@@ -66,6 +68,8 @@ class WebH264(
                 val now = System.currentTimeMillis()
                 if (now - pingAt > 1000) { pingAt = now; send(0, ByteArray(0), ByteArray(0)) } // notices a closed tab
                 if (now - sentAt > 1500) { inFlight.set(0); sentAt = now }
+                val deg = rotation()
+                if (deg != turn || now - turnAt > 1000) { turn = deg; turnAt = now; send(3, ByteArray(0), java.nio.ByteBuffer.allocate(4).putInt(deg).array()) }
                 val g = grade()
                 val sw = g.srcW
                 val sh = g.srcH
@@ -74,7 +78,7 @@ class WebH264(
                 fun round(x: Int) = (x + 8) / 16 * 16
                 val w = if (sw <= sh) p else round(p * sw / sh)
                 val h = if (sw <= sh) round(p * sh / sw) else p
-                val want = listOf(w, h, rotation())
+                val want = listOf(w, h)
                 if (want != current) {
                     release()
                     current = want
@@ -115,7 +119,8 @@ class WebH264(
                 c.getOutputBuffer(i)!!.apply { position(info.offset); limit(info.offset + info.size); get(data) }
                 c.releaseOutputBuffer(i, false)
                 if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
-                    send(1, java.nio.ByteBuffer.allocate(12).putInt(current[0]).putInt(current[1]).putInt(current[2]).array(), data)
+                    send(1, java.nio.ByteBuffer.allocate(12).putInt(current[0]).putInt(current[1]).putInt(rotation()).array(), data)
+                    turn = -1
                 } else {
                     send(2, byteArrayOf(if (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0) 1 else 0), data)
                     sentAt = System.currentTimeMillis()

@@ -157,6 +157,13 @@ object Ui {
         }
         activity.setContentView(root)
         root.requestApplyInsets()
+        content.post { // cards rise in one after another
+            for (i in 0 until minOf(content.childCount, 8)) content.getChildAt(i).apply {
+                alpha = 0f
+                translationY = dp(c, 18).toFloat()
+                animate().alpha(1f).translationY(0f).setStartDelay(i * 35L).setDuration(240).start()
+            }
+        }
         return Frame(root, sub, content, scroll)
     }
 
