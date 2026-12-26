@@ -93,7 +93,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
         val AMBER get() = Ui.ACCENT
-        val GREY = 0xFF929296.toInt()
+        val GREY get() = Ui.MUTED
         val RED = 0xFFFF5252.toInt()
         val BITRATES = listOf(20, 35, 50, 80, 100, 150, 200)
         val PULL_SECONDS = listOf(1, 2, 3, 5, 8, 12, 20)
@@ -2366,7 +2366,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             } else {
                 shape = GradientDrawable.OVAL
             }
-            setColor(0xFFE53935.toInt())
+            setColor(Ui.REC)
             setStroke(dp(4), Color.WHITE)
         }
     }
@@ -3415,7 +3415,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         group.setOnCheckedChangeListener { _, id ->
             if (!video) {
                 val e = getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("portrait_eye", id == eye.id)
-                if (id == eye.id) { e.putBoolean("portrait_optical", false); cfg.eyeRadialBlur = false }
+                if (id == eye.id) { e; cfg.eyeRadialBlur = false }
                 e.apply()
             }
             if (id != eye.id) cfg.portraitSmart = id == smart.id
@@ -4489,7 +4489,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun showToolsMenu() {
         Menu.show(this, "Tools", listOf(
             Menu.Section("Open", listOf("Settings", "Sound studio", "Edit layout")),
-            Menu.Section("Capture", listOf("Smart file naming", "Portrait method", "Super steady:", "Super steady direction", "HDR frames", "Shadow lift", "Dolly zoom", "Gentle exposure")),
+            Menu.Section("Capture", listOf("Smart file naming", "Super steady:", "Super steady direction", "HDR frames", "Shadow lift", "Dolly zoom", "Gentle exposure")),
             Menu.Section("Colour", listOf("Auto white balance", "Calibrate White Balance", "Highlight roll-off", "Purkinje")),
             Menu.Section("Device", listOf("Performance", "Monitoring", "Phone capabilities", "Settings guide", "Check for updates"))
         ), fullScreen = false, searchable = false,
@@ -4509,13 +4509,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private var eyePoint = floatArrayOf(0.5f, 0.38f)
     private fun portraitEye() = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("portrait_eye", false)
-
-    private fun portraitMethodItem(): Pair<String, () -> Unit> =
-        "Portrait method: ${if (lensPortraitOn()) "Lens focus (3 shots)" else "AI blur"}" to {
-            val on = !lensPortraitOn()
-            getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("portrait_optical", on).putBoolean("portrait_eye", false).apply()
-            toast(if (on) "Portrait takes two extra focus frames. Keep still" else "Portrait uses AI blur")
-        }
 
     private fun toolsItems(): List<Pair<String, () -> Unit>> = listOf<Pair<String, () -> Unit>>(
         "Settings" to { showSettings() },
@@ -4613,7 +4606,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
             if (!on && WbStore.ageDays(this) == null) toast("Now open Calibrate White Balance")
         },
         "Calibrate White Balance" to { if (idle()) showCalibration() },
-        portraitMethodItem(),
         "Smart file naming: ${if (SmartName.on(this)) "On" else "Off"}" to {
             val on = !SmartName.on(this)
             SmartName.set(this, on)
@@ -4714,7 +4706,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val flashBlocked = photo && cfg.photoExposureMode != 0
         tTorch.text = if (flashBlocked) "N/A" else if (photo) arrayOf("OFF", "ON", "AUTO")[cfg.flashMode.coerceIn(0, 2)] else ""
         tTorch.text = iconText(R.drawable.ic_flash, tTorch.text.toString())
-        aeButton.setColorFilter(if (cam.aeLock) AMBER else Color.WHITE)
+        aeButton.setColorFilter(if (cam.aeLock) Ui.TERTIARY else Color.WHITE)
         tTorch.alpha = if (flashBlocked) 0.45f else 1f
         ((tFast.parent as? View)?.takeIf { it !== (tTorch.parent) } ?: tFast).visibility = if (photo) View.VISIBLE else View.GONE
         setActive(tFast, cfg.fastMovingObjects)
@@ -4821,7 +4813,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         setC(rShutter.value, if (manual) AMBER else Color.WHITE)
         setT(rEv.value, if (manual) "--" else "%+.1f".format(cfg.ev * cam.evStepEv))
         setT(rAe.value, if (cam.aeLock) "LOCK" else "OFF")
-        setC(rAe.value, if (cam.aeLock) AMBER else Color.WHITE)
+        setC(rAe.value, if (cam.aeLock) Ui.TERTIARY else Color.WHITE)
         updateChatBubble()
         setT(rWb.value, if (WbStore.active(this, cfg.cameraId)) "CAL" else if (cam.awbLock || cam.awbHeld) "LOCK" else "AUTO")
         setC(rWb.value, if (WbStore.active(this, cfg.cameraId) || cam.awbLock || cam.awbHeld) AMBER else Color.WHITE)
@@ -5646,59 +5638,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         cam.takePhoto(false)
     }
 
-    private var lensShotBusy = false
-    private fun lensPortraitOn() = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("portrait_optical", false)
-
-    /** How far in front of the subject the two blur frames are focused (gentle, then stronger). Bigger = more blur. */
-    private val lensBlurGapsMetres = floatArrayOf(0.20f, 0.40f)
-
-    /**
-     * Grabs two frames focused in front of the subject (gentle blur for near the person, stronger for far away),
-     * returns focus, then takes the normal photo.
-     */
-    private fun takeLensPortrait() {
-        if (lensShotBusy) return
-        if (cam.subjectTooFar()) { takePhotoWithSmartIso(); return } // beyond 1.5 m: no portrait blur
-        val wasManual = cam.manualFocus
-        val was = cam.focusFraction
-        // read the subject's focus before the lens is moved (diopters = 1 / metres)
-        val subject = if (wasManual) was * cam.focusRangeDiopters else cam.liveFocus
-        if (subject <= 0f) { // no distance from the lens (or infinity): nothing to measure the gaps from
-            toast("No subject distance, using AI blur")
-            takePhotoWithSmartIso()
-            return
-        }
-        val metres = 1f / subject
-        // for close subjects the gaps shrink, so the blur never becomes extreme
-        fun target(i: Int): Float {
-            val gap = minOf(lensBlurGapsMetres[i], metres * 0.25f * (i + 1))
-            return minOf(1f / (metres - gap), cam.minFocusDiopters)
-        }
-        lensShotBusy = true
-        cam.cancelRack()
-        val frames = ArrayList<android.graphics.Bitmap>()
-        fun grab() {
-            val (a, b) = previewShape()
-            if (a > 0 && b > 0) runCatching { tv.getBitmap(minOf(a, b), maxOf(a, b)) }.getOrNull()?.let { frames.add(it) }
-        }
-        cam.setFocus(target(0) / cam.minFocusDiopters)
-        toast("Subject ${(metres * 100).roundToInt()} cm. Hold still…")
-        ui.postDelayed({
-            grab()
-            cam.setFocus(target(1) / cam.minFocusDiopters)
-            ui.postDelayed({
-                grab()
-                if (frames.size == 2) OpticalPortrait.set(frames)
-                if (wasManual) cam.setFocus(was) else cam.setAutoFocus()
-                ui.postDelayed({ lensShotBusy = false; takePhotoWithSmartIso() }, 600)
-            }, 450)
-        }, 650)
-    }
-
     private fun fire() {
         cam.eyeOnly = if (cfg.mode == 1 && cfg.portraitPhotoModeEnabled && portraitEye()) eyePoint.copyOf() else null
         if (cfg.mode != 1) cam.startRecording()
-        else if (cfg.portraitPhotoModeEnabled && lensPortraitOn() && !cfg.fastMovingObjects && cam.effMode() == 0 && cam.minFocusDiopters > 0f) takeLensPortrait()
         else takePhotoWithSmartIso()
     }
 

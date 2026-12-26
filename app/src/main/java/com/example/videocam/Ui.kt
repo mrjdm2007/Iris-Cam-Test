@@ -32,7 +32,9 @@ object Ui {
     var ON_ACCENT = 0xFF1B1300.toInt()
     const val TEXT = 0xFFECECEC.toInt()
     const val BODY = 0xFFCCCCCE.toInt()
-    const val MUTED = 0xFF929296.toInt()
+    var MUTED = 0xFF929296.toInt()
+    var TERTIARY = 0xFFE06D53.toInt()
+    var REC = 0xFFE53935.toInt()
     const val GOOD = 0xFF7BD88F.toInt()
     const val WARN = 0xFFF2B866.toInt()
 

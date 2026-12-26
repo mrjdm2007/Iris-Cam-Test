@@ -64,7 +64,7 @@ class SensorProbeActivity : Activity() {
         private val STROKE get() = Ui.STROKE
         val ACCENT get() = Ui.ACCENT
         private const val TEXT = 0xFFECECEC.toInt()
-        private const val MUTED = 0xFF929296.toInt()
+        val MUTED get() = Ui.MUTED
         private const val GOOD = 0xFF7BD88F.toInt()
         private const val WARN = 0xFFF2B866.toInt()
     }

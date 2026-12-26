@@ -149,8 +149,8 @@ object Menu {
         dlg.setCanceledOnTouchOutside(true)
         dlg.window?.setWindowAnimations(if (fullScreen) R.style.SheetPage else if (landscape) R.style.SheetSide else R.style.SheetBottom)
         dlg.setOnDismissListener { onVisible(null) }
-        dlg.show()
         swipeable(dlg, title)
+        dlg.show()
         onVisible(title)
         Ui.track(dlg)
         render()
@@ -166,32 +166,62 @@ object Menu {
 
     private fun swipeable(d: android.app.Dialog, title: String) {
         val w = d.window ?: return
-        fun style(dir: Int) = d.context.resources.getIdentifier(if (dir > 0) "SwipeNext" else "SwipePrev", "style", d.context.packageName)
-        if (slide != 0 && Themes.speed > 0f) w.setWindowAnimations(style(slide))
-        slide = 0
+        val page = d.findViewById<android.view.ViewGroup>(android.R.id.content)?.getChildAt(0) ?: return
+        val res = d.context.resources
+        val none = res.getIdentifier("NoAnim", "style", d.context.packageName)
+        val density = res.displayMetrics.density
+        fun time(ms: Int) = (ms * Themes.speed).toLong()
+        val ease = android.view.animation.DecelerateInterpolator(2f)
+        if (slide != 0) { // arrived by swipe: come in from that side instead of the sheet's own entrance
+            val from = slide
+            slide = 0
+            w.setWindowAnimations(none)
+            page.alpha = 0f
+            page.post {
+                page.translationX = from * page.width.toFloat()
+                page.animate().translationX(0f).alpha(1f).setDuration(time(280)).setInterpolator(ease).start()
+            }
+        }
         val old = w.callback
-        val far = 70 * d.context.resources.displayMetrics.density
         var x = 0f
         var y = 0f
-        var done = false
+        var downAt = 0L
+        var dragging = false
+        var leaving = false
         w.callback = object : android.view.Window.Callback by old {
             override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean {
-                if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) { x = e.rawX; y = e.rawY; done = false }
+                if (leaving) return true
                 val dx = e.rawX - x
-                if (!done && e.actionMasked == android.view.MotionEvent.ACTION_MOVE && kotlin.math.abs(dx) > far && kotlin.math.abs(dx) > 2 * kotlin.math.abs(e.rawY - y)) {
-                    val dir = if (dx < 0) 1 else -1
-                    val open = onSwipe?.invoke(title, dir)
-                    if (open != null) {
-                        done = true
-                        val cancel = android.view.MotionEvent.obtain(e).apply { action = android.view.MotionEvent.ACTION_CANCEL }
-                        old.dispatchTouchEvent(cancel)
-                        cancel.recycle()
-                        if (Themes.speed > 0f) w.setWindowAnimations(style(dir))
-                        slide = dir
-                        w.decorView.post { d.dismiss(); open() }
+                when (e.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> { x = e.rawX; y = e.rawY; downAt = e.eventTime; dragging = false }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        if (!dragging && kotlin.math.abs(dx) > 14 * density && kotlin.math.abs(dx) > 1.5f * kotlin.math.abs(e.rawY - y) &&
+                            onSwipe?.invoke(title, 1) != null) {
+                            dragging = true
+                            val cancel = android.view.MotionEvent.obtain(e).apply { action = android.view.MotionEvent.ACTION_CANCEL }
+                            old.dispatchTouchEvent(cancel)
+                            cancel.recycle()
+                        }
+                        if (dragging) {
+                            page.translationX = dx
+                            page.alpha = 1f - 0.6f * minOf(1f, kotlin.math.abs(dx) / maxOf(1, page.width))
+                            return true
+                        }
+                    }
+                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> if (dragging) {
+                        dragging = false
+                        val dir = if (dx < 0) 1 else -1
+                        val flick = kotlin.math.abs(dx) / density > 40 && e.eventTime - downAt < 250
+                        val open = onSwipe?.invoke(title, dir)
+                        if (e.actionMasked == android.view.MotionEvent.ACTION_UP && open != null && (flick || kotlin.math.abs(dx) > page.width * 0.25f)) {
+                            leaving = true
+                            page.animate().translationX(-dir * page.width.toFloat()).alpha(0f).setDuration(time(160)).setInterpolator(ease)
+                                .withEndAction { slide = dir; w.setWindowAnimations(none); d.dismiss(); open() }.start()
+                        } else page.animate().translationX(0f).alpha(1f).setDuration(time(200)).setInterpolator(ease).start()
+                        return true
                     }
                 }
-                return done || old.dispatchTouchEvent(e)
+                return old.dispatchTouchEvent(e)
             }
         }
     }

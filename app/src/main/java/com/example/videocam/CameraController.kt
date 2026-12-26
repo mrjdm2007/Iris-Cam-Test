@@ -144,7 +144,6 @@ class CameraController(
         var logId = 0 // LOG layer applied before the look
         var fast = false // Fast moving objects: skip the extra detail pass
         var eight = false // save at 8 MP, rendered from the full-size capture
-        var plates: List<android.graphics.Bitmap>? = null // out-of-focus frames (gentle, strong) for lens-blur portraits
         var fromBuffer = false // taken from the frame buffer: not yet turned upright
         val jpegs = ArrayList<ByteArray>()
         var started = false
@@ -3114,7 +3113,6 @@ class CameraController(
             sh.denoiseMode = cfg.denoiseMode
             sh.fast = cfg.fastMovingObjects
             sh.eight = tv.context.getSharedPreferences("iris_ui", Context.MODE_PRIVATE).getBoolean("photo8", false)
-            sh.plates = OpticalPortrait.take()
             sh.logId = if (cfg.sensorOutput) 0 else cfg.logInFile(cfg.filterId)
             sh.iso = if (bracket != null) bracket.iso[hdrRefIndex(bracket.exp.size)] else if (photoManualExposure()) cfg.iso else liveIso
             if (cfg.eyeRadialBlur && cfg.mode == 1 && eyeNx >= 0f && SystemClock.elapsedRealtime() - eyeAtMs < 4_000L) sh.eye = floatArrayOf(eyeNx, eyeNy)
@@ -3362,8 +3360,7 @@ class CameraController(
         if (portraitBlurSubject(sh) && sh.portraitBlurPercent > 0) {
             val blurPercent = sh.portraitBlurPercent
             val mm = runCatching { modnetFuture?.get(60, TimeUnit.SECONDS) }.getOrNull()
-            val lens = sh.plates?.let { p -> cut?.let { c -> runCatching { OpticalPortrait.composite(out, p, c.mask, c.w, c.h) }.getOrNull() } }
-            val blurred = lens ?: runCatching { PhotoPortraitBlur.apply(out, blurPercent, sh.detectedFaceCount, cut, cfg.portraitPhotoModel, mm, cfg.bgToneLevel) }.getOrNull()
+            val blurred = runCatching { PhotoPortraitBlur.apply(out, blurPercent, sh.detectedFaceCount, cut, cfg.portraitPhotoModel, mm, cfg.bgToneLevel) }.getOrNull()
             if (blurred != null) { out.recycle(); out = blurred }
             else handler.post { ui.onMessage("Portrait Photo Mode could not detect a clear subject; saved without blur.") }
         }
