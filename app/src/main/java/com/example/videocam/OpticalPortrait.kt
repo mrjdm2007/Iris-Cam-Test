@@ -11,16 +11,16 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Portrait from three frames: the person from the normal photo, the background from two real out-of-focus frames
- * (gently blurred next to the person, strongly blurred further out, so the change is gradual).
+ * Portrait from three frames: the person from the normal photo, and two real frames focused in front of the person.
+ * The gentle one is used next to them and hands over smoothly to the stronger one further away.
  */
 object OpticalPortrait {
-    private var plates = listOf<Bitmap>() // strong blur first, then medium
+    private var plates: List<Bitmap>? = null // gentle first, then strong
     private var at = 0L
 
-    @Synchronized fun set(list: List<Bitmap>) { plates = list; at = System.currentTimeMillis() }
+    @Synchronized fun set(frames: List<Bitmap>) { plates = frames; at = System.currentTimeMillis() }
     @Synchronized fun take(): List<Bitmap>? =
-        plates.takeIf { it.isNotEmpty() && System.currentTimeMillis() - at < 6000 }.also { plates = emptyList() }
+        plates?.takeIf { System.currentTimeMillis() - at < 6000 }.also { plates = null }
 
     private class Pose(val turn: Int, val zoom: Float, val dx: Float, val dy: Float)
 
@@ -125,20 +125,74 @@ object OpticalPortrait {
     private fun sample(m: FloatArray, w: Int, x0: Int, x1: Int, ax: Float, y0: Int, y1: Int, ay: Float) =
         (m[y0 * w + x0] * (1 - ax) + m[y0 * w + x1] * ax) * (1 - ay) + (m[y1 * w + x0] * (1 - ax) + m[y1 * w + x1] * ax) * ay
 
+    /**
+     * Colour guided filter: the outline follows real colour edges (hair, fingers, shirt against cloth), even where
+     * both sides are equally bright. Solved at half size and applied to the full-size guide to save memory and time.
+     */
+    private fun refine(mask: FloatArray, photo: IntArray, w: Int, h: Int): FloatArray {
+        val sw = w / 2
+        val sh = h / 2
+        val n = sw * sh
+        val r = max(3, sw / 110)
+        fun at(i: Int) = (i / sw) * 2 * w + (i % sw) * 2
+        val c = Array(3) { k -> FloatArray(n) { (photo[at(it)] shr (16 - 8 * k) and 255) / 255f } }
+        val p = FloatArray(n) { mask[at(it)] }
+        fun box(f: (Int) -> Float) = soften(FloatArray(n, f), sw, sh, r)
+        val mc = Array(3) { k -> soften(c[k], sw, sh, r) }
+        val mp = soften(p, sw, sh, r)
+        val cp = Array(3) { k -> box { c[k][it] * p[it] } }
+        // covariance of the guide: rr, rg, rb, gg, gb, bb
+        val pairs = arrayOf(0 to 0, 0 to 1, 0 to 2, 1 to 1, 1 to 2, 2 to 2)
+        val v = Array(6) { q -> val (x, y) = pairs[q]; box { c[x][it] * c[y][it] } }
+        val a = Array(3) { FloatArray(n) }
+        val b = FloatArray(n)
+        val eps = 0.0004f
+        for (i in 0 until n) {
+            val rr = v[0][i] - mc[0][i] * mc[0][i] + eps
+            val rg = v[1][i] - mc[0][i] * mc[1][i]
+            val rb = v[2][i] - mc[0][i] * mc[2][i]
+            val gg = v[3][i] - mc[1][i] * mc[1][i] + eps
+            val gb = v[4][i] - mc[1][i] * mc[2][i]
+            val bb = v[5][i] - mc[2][i] * mc[2][i] + eps
+            val x = gg * bb - gb * gb
+            val y = gb * rb - rg * bb
+            val z = rg * gb - gg * rb
+            val det = max(1e-12f, rr * x + rg * y + rb * z)
+            val pr = cp[0][i] - mc[0][i] * mp[i]
+            val pg = cp[1][i] - mc[1][i] * mp[i]
+            val pb = cp[2][i] - mc[2][i] * mp[i]
+            a[0][i] = (x * pr + y * pg + z * pb) / det
+            a[1][i] = (y * pr + (rr * bb - rb * rb) * pg + (rb * rg - rr * gb) * pb) / det
+            a[2][i] = (z * pr + (rb * rg - rr * gb) * pg + (rr * gg - rg * rg) * pb) / det
+            b[i] = mp[i] - a[0][i] * mc[0][i] - a[1][i] * mc[1][i] - a[2][i] * mc[2][i]
+        }
+        val ma = Array(3) { soften(a[it], sw, sh, r) }
+        val mb = soften(b, sw, sh, r)
+        val out = FloatArray(w * h) {
+            val i = min(sh - 1, it / w / 2) * sw + min(sw - 1, it % w / 2)
+            // only the outline band changes, so patterns inside or outside never punch holes
+            if (mp[i] < 0.02f || mp[i] > 0.98f) mask[it] else {
+                val px = photo[it]
+                val q = ma[0][i] * (px shr 16 and 255) / 255f + ma[1][i] * (px shr 8 and 255) / 255f + ma[2][i] * (px and 255) / 255f + mb[i]
+                ((q - 0.1f) / 0.8f).coerceIn(0f, 1f)
+            }
+        }
+        return soften(out, w, h, 1)
+    }
+
     fun composite(sharp: Bitmap, frames: List<Bitmap>, mask: FloatArray, mw: Int, mh: Int): Bitmap {
         val w = sharp.width
         val h = sharp.height
-        val scale = min(1f, 720f / max(w, h))
+        val scale = min(1f, min(1440, max(720, max(frames[0].width, frames[0].height))).toFloat() / max(w, h))
         val lw = max(2, (w * scale).toInt())
         val lh = max(2, (h * scale).toInt())
         val person = FloatArray(lw * lh) { mask[(it / lw) * mh / lh * mw + (it % lw) * mw / lw] }
         val photo = pixels(Bitmap.createScaledBitmap(sharp, lw, lh, true))
 
-        // everything near the person is rebuilt from true background
-        val wide = soften(person, lw, lh, max(2, lw / 45))
-        val keep = FloatArray(lw * lh) { if (wide[it] > 0.02f) 0f else 1f }
-
-        val layers = frames.map { frame ->
+        // everything near the person is rebuilt from true background (a wider ring for the stronger blur)
+        val layers = frames.mapIndexed { index, frame ->
+            val wide = soften(person, lw, lh, max(2, lw / if (index == 0) 90 else 60))
+            val keep = FloatArray(lw * lh) { if (wide[it] > 0.02f) 0f else 1f }
             val pose = align(Bitmap.createScaledBitmap(frame, frame.width / 2, frame.height / 2, true),
                 pixels(Bitmap.createScaledBitmap(sharp, lw / 6, lh / 6, true)),
                 FloatArray((lw / 6) * (lh / 6)) { person[(it / (lw / 6)) * lh / (lh / 6) * lw + (it % (lw / 6)) * lw / (lw / 6)] },
@@ -158,35 +212,48 @@ object OpticalPortrait {
             fill(c, keep, lw, lh)
             c
         }
-        val strong = layers.first()
-        val medium = layers.last()
-        // 1 next to the person, fading smoothly to 0: medium blur hands over to strong blur
-        val near = soften(soften(person, lw, lh, max(2, lw / 12)), lw, lh, max(2, lw / 20))
-        val back = FloatArray(lw * lh * 3) { val t = min(1f, near[it / 3] * 2.5f); medium[it] * t + strong[it] * (1 - t) }
-        val planes = Array(3) { k -> FloatArray(lw * lh) { back[it * 3 + k] } }
+        // 1 next to the person, fading to 0 far away: gentle hands over to strong with no visible step
+        val near = PortraitFalloff.nearness(mask, mw, mh)
+        val t = FloatArray(lw * lh) {
+            val nx = (it % lw) * (near.w - 1f) / max(1, lw - 1)
+            val ny = (it / lw) * (near.h - 1f) / max(1, lh - 1)
+            val x0 = nx.toInt(); val y0 = ny.toInt()
+            sample(near.map, near.w, x0, min(x0 + 1, near.w - 1), nx - x0, y0, min(y0 + 1, near.h - 1), ny - y0)
+        }
+        val gentle = layers.first()
+        val strong = layers.last()
+        // depth ramp: touching the person the photo is barely softened (texture and true colour stay),
+        // then the gentle frame, and only far away mostly the strong one
+        val clear = FloatArray(lw * lh) { if (person[it] > 0.05f) 0f else 1f }
+        val r = max(2, lw / 360)
+        val den = soften(clear, lw, lh, r)
+        val planes = Array(3) { k ->
+            val num = soften(FloatArray(lw * lh) { (photo[it] shr (16 - 8 * k) and 255) * clear[it] }, lw, lh, r)
+            FloatArray(lw * lh) {
+                val mid = gentle[it * 3 + k]
+                val near1 = if (den[it] > 0.05f) num[it] / den[it] else mid
+                val far = (mid + strong[it * 3 + k]) / 2f
+                val u = 1f - t[it]
+                if (u < 0.5f) near1 + (mid - near1) * (u * 2f) else mid + (far - mid) * (u * 2f - 1f)
+            }
+        }
         // a soft outline, a couple of pixels wide
-        val edge = soften(mask, mw, mh, max(1, max(mw, mh) / 600))
+        val edge = refine(person, photo, lw, lh)
 
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val row = IntArray(w)
         val random = java.util.Random(7)
         for (y in 0 until h) {
             sharp.getPixels(row, 0, w, 0, y, w, 1)
-            val my = y * (mh - 1f) / max(1, h - 1)
             val by = y * (lh - 1f) / max(1, h - 1)
-            val my0 = my.toInt()
             val by0 = by.toInt()
-            val my1 = min(my0 + 1, mh - 1)
             val by1 = min(by0 + 1, lh - 1)
             for (x in 0 until w) {
-                val mx = x * (mw - 1f) / max(1, w - 1)
-                val mx0 = mx.toInt()
-                val raw = sample(edge, mw, mx0, min(mx0 + 1, mw - 1), mx - mx0, my0, my1, my - my0).coerceIn(0f, 1f)
-                if (raw >= 0.995f) continue
-                val a = raw * raw * (3 - 2 * raw) // smooth step: no hard line, no grey veil
                 val bx = x * (lw - 1f) / max(1, w - 1)
                 val bx0 = bx.toInt()
                 val bx1 = min(bx0 + 1, lw - 1)
+                val a = sample(edge, lw, bx0, bx1, bx - bx0, by0, by1, by - by0).coerceIn(0f, 1f)
+                if (a >= 0.995f) continue
                 val grain = random.nextInt(5) - 2 // the photo has grain; a perfectly smooth background looks pasted
                 val p = row[x]
                 var mixed = -0x1000000

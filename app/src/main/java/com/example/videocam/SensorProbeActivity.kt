@@ -58,11 +58,11 @@ class SensorProbeActivity : Activity() {
         // Survives rotation, so turning the phone never rescans the cameras.
         @Volatile private var cache: Scan? = null
 
-        private const val BG = 0xFF0B0B0C.toInt()
-        private const val CARD = 0xFF161618.toInt()
-        private const val TILE = 0xFF222225.toInt()
-        private const val STROKE = 0xFF2C2C2F.toInt()
-        private const val ACCENT = 0xFFF2B445.toInt()
+        private val BG get() = Ui.BG
+        val CARD get() = Ui.CARD
+        val TILE get() = Ui.TILE
+        private val STROKE get() = Ui.STROKE
+        val ACCENT get() = Ui.ACCENT
         private const val TEXT = 0xFFECECEC.toInt()
         private const val MUTED = 0xFF929296.toInt()
         private const val GOOD = 0xFF7BD88F.toInt()
@@ -184,7 +184,7 @@ class SensorProbeActivity : Activity() {
         names.addView(text(l.name, 17f, TEXT, bold = true))
         names.addView(text("Camera ID ${l.id}${if (l.logical) " · switches between lenses" else ""}", 12f, MUTED).apply { setPadding(0, px(2), 0, 0) })
         head.addView(names, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        head.addView(text(l.role.uppercase(), 10.5f, 0xFF1B1300.toInt(), bold = true, spacing = 0.1f).apply {
+        head.addView(text(l.role.uppercase(), 10.5f, Ui.ON_ACCENT, bold = true, spacing = 0.1f).apply {
             setPadding(px(10), px(5), px(10), px(5))
             background = rounded(ACCENT, 12f)
         })

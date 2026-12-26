@@ -171,6 +171,8 @@
   var q = new URLSearchParams(location.search);
   var pin = '';
   try { pin = localStorage.getItem('irisPin') || ''; } catch (e) {}
+  var hp = /[#&]pin=([0-9]{4})/.exec(location.hash);
+  if (hp) { pin = hp[1]; try { localStorage.setItem('irisPin', pin); } catch (e) {} history.replaceState(null, '', location.pathname + location.search); }
   function askPin(msg) {
     document.getElementById('lock').classList.add('on');
     document.getElementById('lockMsg').textContent = msg || 'Enter the 4-digit PIN';
@@ -224,6 +226,20 @@
   var st = {};
 
   function connect() { img.src = '/stream?pin=' + encodeURIComponent(pin) + '&t=' + Date.now(); }
+  // laptop extras: F or double-click = full screen, S = save the current frame
+  function full() { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen(); }
+  img.addEventListener('dblclick', full);
+  document.addEventListener('keydown', function (e) {
+    if (e.target.tagName === 'INPUT' || e.ctrlKey || e.metaKey) return;
+    var k = e.key.toLowerCase();
+    if (k === 'f') full();
+    if (k === 's' && img.naturalWidth) {
+      var c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+      c.getContext('2d').drawImage(img, 0, 0);
+      var a = document.createElement('a'); a.href = c.toDataURL('image/jpeg', 0.92); a.download = 'iris-' + Date.now() + '.jpg'; a.click();
+    }
+  });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden && mjpeg && !away) connect(); });
   img.onerror = function () { if (mjpeg && !away) setTimeout(connect, 1500); };
   // a hidden tab stops the picture (saves both batteries) and picks it up again on return
   function rest(on) {

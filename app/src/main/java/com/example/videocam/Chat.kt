@@ -58,7 +58,7 @@ class ChatSheet(private val a: Activity, private val me: String, private val sen
         if (isOpen || a.isFinishing) return
         (scroll.parent as? android.view.ViewGroup)?.removeView(scroll)
         val page = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(12)) }
-        val head = LinearLayout(a).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(12), dp(8), dp(12)); background = Fx.gradient(a, 0xFF4A3710.toInt(), 0xFF222225.toInt(), 20f) }
+        val head = LinearLayout(a).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(12), dp(8), dp(12)); background = Fx.gradient(a, (Ui.ACCENT and 0x55FFFFFF), Ui.TILE, 20f) }
         val titles = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
         titles.addView(Ui.text(a, "Crew chat", 18f, Ui.TEXT, bold = true))
         titles.addView(Ui.text(a, "● You are $me", 12f, Ui.GOOD).apply { setPadding(0, dp(4), 0, 0) })
@@ -118,11 +118,11 @@ class ChatSheet(private val a: Activity, private val me: String, private val sen
         lines.filter { it.id > shownLast }.forEach { line ->
             shownLast = line.id
             val mine = line.from == me
-            val tint = when (line.from) { "Camera" -> 0xFFFFB86B.toInt(); "Monitor" -> 0xFF7BD8C8.toInt(); else -> 0xFF8AB4F8.toInt() }
+            val tint = when (line.from) { "Camera" -> 0xFFFFB86B.toInt(); "Monitor" -> 0xFF7BD8C8.toInt(); else -> Ui.ACCENT }
             val bubble = LinearLayout(a).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(14), dp(9), dp(14), dp(9))
-                background = (if (mine) Fx.gradient(a, 0xFF6750A4.toInt(), 0xFF4A3710.toInt(), 18f) else Ui.rounded(a, Ui.TILE, 18f)).apply {
+                background = (if (mine) Fx.gradient(a, 0xFF6750A4.toInt(), (Ui.ACCENT and 0x55FFFFFF), 18f) else Ui.rounded(a, Ui.TILE, 18f)).apply {
                     val r = dp(18).toFloat()
                     val t = dp(4).toFloat() // the pointed corner shows who is speaking
                     cornerRadii = if (mine) floatArrayOf(r, r, r, r, t, t, r, r) else floatArrayOf(r, r, r, r, r, r, t, t)

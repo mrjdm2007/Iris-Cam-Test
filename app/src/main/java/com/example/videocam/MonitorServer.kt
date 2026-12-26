@@ -39,9 +39,11 @@ class MonitorServer(private val host: Host, val pin: String, private val tls: ja
 
     companion object {
         const val PORT = 8080
+        const val SHORT_PORT = 8081
     }
 
     private var ss: ServerSocket? = null
+    private var short: ServerSocket? = null
     @Volatile
     private var pool = Executors.newCachedThreadPool()
     private val frameLock = Object()
@@ -90,6 +92,30 @@ class MonitorServer(private val host: Host, val pin: String, private val tls: ja
         }
         val s = ss ?: return false
         running = true
+        // plain-HTTP helper: typing "ip:8081" on a laptop lands on the secure page
+        runCatching {
+            val plain = ServerSocket()
+            plain.reuseAddress = true
+            plain.bind(java.net.InetSocketAddress(bindAddress, SHORT_PORT), 8)
+            short = plain
+            Thread {
+                while (running) runCatching {
+                    plain.accept().use { c ->
+                        c.soTimeout = 2000
+                        val input = c.getInputStream().bufferedReader()
+                        input.readLine()
+                        var host = ""
+                        while (true) {
+                            val line = input.readLine() ?: break
+                            if (line.isEmpty()) break
+                            if (line.startsWith("Host:", true)) host = line.substring(5).trim().substringBefore(':')
+                        }
+                        if (host.isEmpty()) host = c.localAddress.hostAddress ?: ""
+                        c.getOutputStream().write("HTTP/1.1 302 Found\r\nLocation: https://$host:$port/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                    }
+                }
+            }.start()
+        }
         executor.execute {
             while (running) {
                 try {
@@ -109,6 +135,7 @@ class MonitorServer(private val host: Host, val pin: String, private val tls: ja
         h264?.close()
         try {
             ss?.close()
+            runCatching { short?.close() }
         } catch (_: Exception) {
         }
         ss = null
@@ -222,7 +249,7 @@ class MonitorServer(private val host: Host, val pin: String, private val tls: ja
             when (req.path) {
                 "/", "/index.html" -> {
                     val zip = req.headers["accept-encoding"]?.contains("gzip") == true
-                    val page = host.page()
+                    val page = Themes.web(host.page())
                     val body = if (!zip) page else java.io.ByteArrayOutputStream().also { o -> java.util.zip.GZIPOutputStream(o).use { it.write(page) } }.toByteArray()
                     respond(out, 200, "text/html; charset=utf-8", body, gzip = zip)
                 }

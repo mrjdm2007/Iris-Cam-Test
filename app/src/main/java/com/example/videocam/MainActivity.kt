@@ -92,7 +92,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private companion object {
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
-        val AMBER = 0xFFF2B445.toInt()
+        val AMBER get() = Ui.ACCENT
         val GREY = 0xFF929296.toInt()
         val RED = 0xFFFF5252.toInt()
         val BITRATES = listOf(20, 35, 50, 80, 100, 150, 200)
@@ -116,7 +116,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private lateinit var transitionCover: View
     private var transitionStartedAt = 0L
     private val finishCameraTransition = Runnable {
-        if (::transitionCover.isInitialized) transitionCover.visibility = View.GONE
+        if (::transitionCover.isInitialized) transitionCover.animate().alpha(0f).setDuration((180 * Themes.speed).toLong())
+            .withEndAction { transitionCover.visibility = View.GONE; transitionCover.alpha = 1f }.start()
     }
     private lateinit var tv: TextureView
     private lateinit var falseView: ImageView
@@ -175,6 +176,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     /** Holds a blurred copy of the last picture over a mode or lens switch, then fades into the new one. */
     private fun smoothSwitch(label: String, change: () -> Unit) {
+        if (swap != null) return // one switch at a time: fast repeated taps can't stack camera restarts
         val w = tv.width
         val h = tv.height
         val shot = if (tv.isAvailable && w > 48 && h > 48) runCatching { tv.getBitmap(w / 24, h / 24) }.getOrNull() else null
@@ -623,6 +625,15 @@ class MainActivity : Activity(), CameraController.Callbacks {
             wbReminded = true
             toast("White balance was calibrated over 3 weeks ago. Calibrate again from Tools")
         }
+        Menu.onSwipe = { title, dir ->
+            val order = listOf<Pair<(String) -> Boolean, () -> Unit>>(
+                { t: String -> t.endsWith(" format") } to { showFormatPanel() },
+                { t: String -> t == "Image" } to { showImageMenu() },
+                { t: String -> t == "Grid and assists" } to { showGridMenu() },
+                { t: String -> t == "Tools" } to { showToolsMenu() })
+            val i = order.indexOfFirst { it.first(title) }
+            if (i < 0) null else order[(i + dir + order.size) % order.size].second
+        }
         Menu.onVisible = { title -> btStream?.pause = if (title?.startsWith("Settings") == true) "Camera phone is in Settings" else null }
         inFront = true
         ui.post { btStream?.pause = null; startBtStreamIfLinked(); startBtResume(); resumeUrlMonitor(); monitor?.let { if (ble == null) startBle(it) }; updateAudioTap() }
@@ -771,21 +782,21 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun chipBg(active: Boolean) = materialSurface(
-        if (active) 0xFFF2B445.toInt() else 0xF2161618.toInt(),
+        if (active) Ui.ACCENT else (Ui.CARD and 0xF2FFFFFF.toInt()),
         18,
-        if (active) 0xFFF2B445.toInt() else 0xFF38383C.toInt(),
+        if (active) Ui.ACCENT else Ui.STROKE,
         if (active) 0x33FFFFFF else 0x33F2B445
     )
 
     private fun setActive(t: TextView, on: Boolean) {
-        val was = t.currentTextColor == 0xFF1B1300.toInt()
+        val was = t.currentTextColor == Ui.ON_ACCENT
         if (was != on && t.isAttachedToWindow && t.alpha > 0f) { // a small pop when a control switches on or off
             t.animate().scaleX(1.07f).scaleY(1.07f).setDuration(80)
                 .withEndAction { t.animate().scaleX(1f).scaleY(1f).setDuration(150).setInterpolator(android.view.animation.OvershootInterpolator(2f)).start() }
                 .start()
         }
         t.background = chipBg(on)
-        t.setTextColor(if (on) 0xFF1B1300.toInt() else 0xFFF3F0E8.toInt())
+        t.setTextColor(if (on) Ui.ON_ACCENT else 0xFFF3F0E8.toInt())
         t.elevation = dp(if (on) 2 else 0).toFloat()
     }
 
@@ -839,7 +850,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             gravity = Gravity.CENTER
             setPadding(dp(10), dp(5), dp(10), dp(5))
             setMinimumHeight(dp(48))
-            background = materialSurface(0xFF161618.toInt(), 14, 0xFF38383C.toInt())
+            background = materialSurface(Ui.CARD, 14, Ui.STROKE)
             elevation = dp(1).toFloat()
             isClickable = true
             isFocusable = true
@@ -868,7 +879,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val s = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = materialSurface(0xE6161618.toInt(), 20, 0x6638383C)
+            background = materialSurface((Ui.CARD and 0xE6FFFFFF.toInt()), 20, 0x6638383C)
             elevation = dp(3).toFloat()
             setPadding(dp(8), dp(5), dp(8), dp(5))
         }
@@ -917,11 +928,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
     /** Photo / video pill switch: a dark pill with a round amber thumb that slides under the active mode's icon. */
     private class ModeSwitch(context: Context) : TextView(context) {
         private val d = context.resources.displayMetrics.density
-        private val pill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF2161618.toInt() }
-        private val thumb = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF2B445.toInt() }
-        private val dark = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF1B1300.toInt() }
+        private val pill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = (Ui.CARD and 0xF2FFFFFF.toInt()) }
+        private val thumb = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.ACCENT }
+        private val dark = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.ON_ACCENT }
         private val cream = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFECECEC.toInt() }
-        private val hole = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF2B445.toInt(); style = Paint.Style.STROKE }
+        private val hole = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.ACCENT; style = Paint.Style.STROKE }
         private var pos = 0f // 0 = photo (thumb left) .. 1 = video (thumb right)
         private var target = 0f
         private var anim: android.animation.ValueAnimator? = null
@@ -1604,6 +1615,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             prefs.edit().putInt("format_backup", cfg.photoFormat).apply()
             cfg.photoFormat = 2
             cfg.scene = 0
+            if (cfg.flashMode != 0) { cfg.flashMode = 0; toast("Flash turned off while HDR is on") }
             prefs.edit().putInt("zerodce3", ZeroDce.DEFAULT_PCT).apply() // shadow lift comes on by itself with HDR
             ZeroDce.warmUp()
             toast("HDR on · ${cfg.hdrFrames} frames")
@@ -1860,7 +1872,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setTextColor(0xFFF3F0E8.toInt())
             textSize = 10f
             setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = materialSurface(0xE6161618.toInt(), 14, 0x66494D55)
+            background = materialSurface((Ui.CARD and 0xE6FFFFFF.toInt()), 14, 0x66494D55)
             elevation = dp(3).toFloat()
             visibility = View.GONE
         }
@@ -2136,7 +2148,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         exposureSummary = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = materialSurface(0xE6161618.toInt(), 18, 0x6638383C)
+            background = materialSurface((Ui.CARD and 0xE6FFFFFF.toInt()), 18, 0x6638383C)
             setPadding(dp(4), dp(2), dp(4), dp(2))
             listOf(modeToggle(), rIso.box, rShutter.box, rWb.box).forEach { item ->
                 addView(item, LinearLayout.LayoutParams(WRAP, WRAP).apply { setMargins(dp(3), dp(2), dp(3), dp(2)) })
@@ -2164,7 +2176,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             addView(sharedRackTime, LinearLayout.LayoutParams(dp(38), dp(34)).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) })
         }
         rackPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
-            background = materialSurface(0xE6161618.toInt(), 12, 0x6638383C); elevation = dp(3).toFloat()
+            background = materialSurface((Ui.CARD and 0xE6FFFFFF.toInt()), 12, 0x6638383C); elevation = dp(3).toFloat()
             addView(rackTargetLabel, LinearLayout.LayoutParams(MATCH, dp(22))); addView(rackRow1); addView(rackRow2)
         }
         drag("rackPanel", rackPanel, dp(92), dp(104), Gravity.END or Gravity.BOTTOM, 0, 0, dp(240), dp(8))
@@ -2265,7 +2277,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             visibility = View.GONE
             addView(editActions, LinearLayout.LayoutParams(WRAP, WRAP))
             addView(sizeRow, LinearLayout.LayoutParams(WRAP, WRAP))
-            background = materialSurface(0xF2161618.toInt(), 18, 0x6638383C)
+            background = materialSurface((Ui.CARD and 0xF2FFFFFF.toInt()), 18, 0x6638383C)
             setPadding(dp(8), dp(8), dp(8), dp(8))
         }
         // mid-screen, over the picture, so it doesn't sit among the top bars
@@ -2321,6 +2333,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun beginCameraTransition() {
         if (!::transitionCover.isInitialized || swap != null) return // the blurred cover is already up
         ui.removeCallbacks(finishCameraTransition)
+        transitionCover.animate().cancel()
+        transitionCover.alpha = 1f
         transitionStartedAt = SystemClock.elapsedRealtime()
         transitionCover.visibility = View.VISIBLE
         // Never leave the cover up indefinitely if a camera callback is lost.
@@ -2341,7 +2355,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 shape = GradientDrawable.OVAL
                 val saving = ::cam.isInitialized && (cam.busy || cam.captureCooldownActive || longLeft >= 0)
                 setColor(if (saving) 0xFF9E9E9E.toInt() else Color.WHITE)
-                setStroke(dp(4), if (saving) 0xFFF2B445.toInt() else 0xFF424242.toInt())
+                setStroke(dp(4), if (saving) Ui.ACCENT else 0xFF424242.toInt())
             }
             return
         }
@@ -2462,9 +2476,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     }
 
+    private var orientationWait: ViewTreeObserver.OnGlobalLayoutListener? = null
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (!::cam.isInitialized) return
+        orientationWait?.let { root.viewTreeObserver.removeOnGlobalLayoutListener(it) } // only the latest rotation counts
         val l = object : ViewTreeObserver.OnGlobalLayoutListener {
             override fun onGlobalLayout() {
                 val wantPortrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
@@ -2483,6 +2500,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 root.post { applyPositions() }
             }
         }
+        orientationWait = l
         root.viewTreeObserver.addOnGlobalLayoutListener(l)
         root.requestLayout()
     }
@@ -2612,7 +2630,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (!toolsOpen && toolsActive()) {
             val at = sb.length
             sb.append(" ●")
-            sb.setSpan(android.text.style.ForegroundColorSpan(0xFFFFB300.toInt()), at, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.setSpan(android.text.style.ForegroundColorSpan(Ui.ACCENT), at, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             sb.setSpan(android.text.style.RelativeSizeSpan(0.6f), at, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         tMore.text = sb
@@ -3221,7 +3239,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun showAppUiDialog() {
         val hidden = hiddenUiKeys().toMutableSet()
-        val amber = ColorStateList.valueOf(0xFFFFB300.toInt())
+        val amber = ColorStateList.valueOf(Ui.ACCENT)
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), dp(8)) }
         uiItems.forEach { (key, label) ->
             box.addView(CheckBox(this).apply {
@@ -3377,7 +3395,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         group.addView(smart)
         group.addView(manual)
-        group.check(if (cfg.portraitSmart) smart.id else manual.id)
+        val eye = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "Eye radial blur: tap the eye, no face detection or cutout"
+            setTextColor(light)
+        }
+        if (!video) group.addView(eye)
+        group.check(if (!video && portraitEye()) eye.id else if (cfg.portraitSmart) smart.id else manual.id)
         val label = TextView(this).apply { setTextColor(light); textSize = 12f; setPadding(0, dp(8), 0, 0) }
         val bar = SeekBar(this).apply {
             max = 100 // photo: 0-100%, 100% = the strongest blur (stored internally as 0-200)
@@ -3385,11 +3409,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         fun refresh() {
             val v = bar.progress
-            label.text = if (cfg.portraitSmart) "MANUAL AMOUNT · off while Smart blur is on" else "MANUAL AMOUNT · $v%"
-            bar.isEnabled = !cfg.portraitSmart
+            label.text = if (!video && portraitEye()) "MANUAL AMOUNT · not used by Eye radial blur" else if (cfg.portraitSmart) "MANUAL AMOUNT · off while Smart blur is on" else "MANUAL AMOUNT · $v%"
+            bar.isEnabled = !cfg.portraitSmart && (video || !portraitEye())
         }
         group.setOnCheckedChangeListener { _, id ->
-            cfg.portraitSmart = id == smart.id
+            if (!video) {
+                val e = getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("portrait_eye", id == eye.id)
+                if (id == eye.id) { e.putBoolean("portrait_optical", false); cfg.eyeRadialBlur = false }
+                e.apply()
+            }
+            if (id != eye.id) cfg.portraitSmart = id == smart.id
             cfgDirty = true
             refresh()
         }
@@ -4381,13 +4410,26 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun showSettings() {
         Menu.show(this, "Settings", listOf(
-            Menu.Section("Capture", listOf("JPEG quality", "Highlight-weighted", "ZSL", "Autofocus", "2x method", "Anti-flicker")),
+            Menu.Section("Capture", listOf("Flash brightness", "JPEG quality", "Highlight-weighted", "ZSL", "Autofocus", "2x method", "Anti-flicker")),
             Menu.Section("Image processing", listOf("Edge enhancement", "Contrast by lens", "Chromatic", "Skin-tone", "Portrait photo model", "Auto LUT")),
-            Menu.Section("Screen and controls", listOf("App UI", "Photo preview", "Video preview", "1.4x button", "Histogram", "Load readout", "Haptic")),
+            Menu.Section("Screen and controls", listOf("Theme", "Corners", "Font", "Animations", "Pure black", "App UI", "Photo preview", "Video preview", "1.4x button", "Histogram", "Load readout", "Haptic")),
             Menu.Section("Privacy", listOf("Location tag")),
             Menu.Section("Reset", listOf("Reset video", "Reset photo", "Reset everything"))
-        ), fullScreen = true, searchable = true, closesMenu = { it.startsWith("App UI") }) {
+        ), fullScreen = true, searchable = true, closesMenu = { it.startsWith("App UI") || it.startsWith("Theme") || listOf("Corners", "Font", "Animations", "Pure black").any { k -> it.startsWith(k) } }) {
             settingsItems() + listOf<Pair<String, () -> Unit>>(
+                "Flash brightness: ${getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("flash_level", 100)}%" to {
+                    val levels = listOf(50, 60, 70, 80, 90, 100)
+                    choose("Brightness of the photo flash (needs phone support below 100%)", levels.map { "$it%" }) {
+                        getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("flash_level", levels[it]).apply()
+                    }
+                },
+                "Theme: ${Themes.names[Themes.current(this)]}" to {
+                    choose("Theme", Themes.names) { Themes.save(this, it); Themes.load(this); recreate() }
+                },
+                "Corners: ${Themes.corners[Themes.corner]}" to { choose("Corners", Themes.corners) { Themes.put(this, "corner", it); recreate() } },
+                "Font: ${Themes.fonts[Themes.font]}" to { choose("Font", Themes.fonts) { Themes.put(this, "font", it); recreate() } },
+                "Animations: ${Themes.motions[Themes.motion]}" to { choose("Animations", Themes.motions) { Themes.put(this, "motion", it); recreate() } },
+                "Pure black background: ${if (Themes.black) "On" else "Off"}" to { Themes.put(this, "black", if (Themes.black) 0 else 1); recreate() },
                 "Reset video settings" to { confirmModeReset(true) },
                 "Reset photo settings" to { confirmModeReset(false) },
                 "Reset everything to defaults" to { confirmReset() }
@@ -4447,7 +4489,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun showToolsMenu() {
         Menu.show(this, "Tools", listOf(
             Menu.Section("Open", listOf("Settings", "Sound studio", "Edit layout")),
-            Menu.Section("Capture", listOf("Smart file naming", "Portrait method", "Super steady:", "Super steady direction", "HDR frames", "Shadow lift", "Dolly zoom", "Gentle exposure", "Eye radial")),
+            Menu.Section("Capture", listOf("Smart file naming", "Portrait method", "Super steady:", "Super steady direction", "HDR frames", "Shadow lift", "Dolly zoom", "Gentle exposure")),
             Menu.Section("Colour", listOf("Auto white balance", "Calibrate White Balance", "Highlight roll-off", "Purkinje")),
             Menu.Section("Device", listOf("Performance", "Monitoring", "Phone capabilities", "Settings guide", "Check for updates"))
         ), fullScreen = false, searchable = false,
@@ -4464,6 +4506,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
             Menu.Section("Portrait", listOf("Portrait"))
         ), fullScreen = false, searchable = false, closesMenu = { it.startsWith("Sensor") }) { imageItems().filterNot { inSettings(it.first) } }
     }
+
+    private var eyePoint = floatArrayOf(0.5f, 0.38f)
+    private fun portraitEye() = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("portrait_eye", false)
+
+    private fun portraitMethodItem(): Pair<String, () -> Unit> =
+        "Portrait method: ${if (lensPortraitOn()) "Lens focus (3 shots)" else "AI blur"}" to {
+            val on = !lensPortraitOn()
+            getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("portrait_optical", on).putBoolean("portrait_eye", false).apply()
+            toast(if (on) "Portrait takes two extra focus frames. Keep still" else "Portrait uses AI blur")
+        }
 
     private fun toolsItems(): List<Pair<String, () -> Unit>> = listOf<Pair<String, () -> Unit>>(
         "Settings" to { showSettings() },
@@ -4524,13 +4576,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
         "Purkinje shift: ${ToneFx.PURK_NAMES[cfg.purkinje.coerceIn(0, 3)]}" to {
             choose("Purkinje shift (low-light colour)", ToneFx.PURK_NAMES) { cfg.purkinje = it; cfgDirty = true; store.save("last", cfg); streamChanged() }
         },
-        "Eye radial blur (photo): ${if (cfg.eyeRadialBlur) "On" else "Off"}" to {
-            choose("Eye radial blur for photos (subtle, centred on the eye)", listOf("Off", "On")) {
-                cfg.eyeRadialBlur = it == 1
-                cfgDirty = true
-                store.save("last", cfg)
-            }
-        },
         "Performance: ${if (Perf.cores == 0) "Auto" else "${Perf.cores} of ${Perf.total()} cores"}…" to { showPerformanceDialog() },
         "Location tag: ${if (locationOn()) "On" else "Off"}" to { toggleLocation() },
         "Auto LUT strength: ${if (cfg.autoLut) "On" else "Off"}" to {
@@ -4568,11 +4613,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             if (!on && WbStore.ageDays(this) == null) toast("Now open Calibrate White Balance")
         },
         "Calibrate White Balance" to { if (idle()) showCalibration() },
-        "Portrait method: ${if (lensPortraitOn()) "Lens focus (3 shots)" else "AI blur"}" to {
-            val on = !lensPortraitOn()
-            getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("portrait_optical", on).apply()
-            toast(if (on) "Portrait takes two extra focus frames. Keep still" else "Portrait uses AI blur")
-        },
+        portraitMethodItem(),
         "Smart file naming: ${if (SmartName.on(this)) "On" else "Off"}" to {
             val on = !SmartName.on(this)
             SmartName.set(this, on)
@@ -4937,9 +4978,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val at = all.indexOfFirst { it.source.height == 1080 && it.outH == 0 }
             all.add(if (at >= 0) at else all.size, ResChoice(uhd, 1080, "1080p  (1920\u00D71080)  \u00B7 rendered from 4K, sharper"))
         }
-        if (uhd != null && available.any { it.height == 1440 }) {
-            val at = all.indexOfFirst { it.source.height == 1440 && it.outH == 0 }
-            all.add(if (at >= 0) at else all.size, ResChoice(uhd, 1440, "1440p  (2560\u00D71440)  \u00B7 rendered from 4K, sharper"))
+        val qhd = all.indexOfFirst { (it.outH == 0 && it.source.height == 1440) || it.outH == 1440 }
+        if (uhd != null && qhd >= 0 && all.none { it.outH == 1440 && it.source.height == 2160 }) {
+            // listed after the default (native or from 1836p), which stays as it was
+            all.add(qhd + 1, ResChoice(uhd, 1440, "1440p  (2560\u00D71440)  \u00B7 rendered from 4K, sharper"))
         }
         if (all.isEmpty()) return
         val og = cam.openGateSize
@@ -5030,6 +5072,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
             return
         }
         cfg.flashMode = (cfg.flashMode + 1) % 3
+        if (cfg.flashMode != 0 && cfg.photoFormat >= 2) {
+            cfg.photoFormat = 0
+            getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce3", 0).apply()
+            toast("HDR turned off while flash is on")
+        }
         applyLive()
     }
 
@@ -5105,6 +5152,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val wasHdr = cfg.photoFormat == 2
             cfg.photoFormat = if (cfg.fastMovingObjects && modes[it].second >= 2) { toast("HDR is off while Fast moving objects is on"); 0 } else modes[it].second
             val isHdr = cfg.photoFormat == 2
+            if (cfg.photoFormat >= 2 && cfg.flashMode != 0) { cfg.flashMode = 0; applyLive(); toast("Flash turned off while HDR is on") }
             if (isHdr != wasHdr) {
                 getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce3", if (isHdr) ZeroDce.DEFAULT_PCT else 0).apply()
                 if (isHdr) ZeroDce.warmUp()
@@ -5417,7 +5465,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun rackIndicator(label: String, active: Boolean): CharSequence {
         if (!active) return label
         return SpannableString("$label  ●").apply {
-            setSpan(ForegroundColorSpan(0xFFF2B445.toInt()), length - 1, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(ForegroundColorSpan(Ui.ACCENT), length - 1, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
     }
 
@@ -5648,6 +5696,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun fire() {
+        cam.eyeOnly = if (cfg.mode == 1 && cfg.portraitPhotoModeEnabled && portraitEye()) eyePoint.copyOf() else null
         if (cfg.mode != 1) cam.startRecording()
         else if (cfg.portraitPhotoModeEnabled && lensPortraitOn() && !cfg.fastMovingObjects && cam.effMode() == 0 && cam.minFocusDiopters > 0f) takeLensPortrait()
         else takePhotoWithSmartIso()
@@ -5694,6 +5743,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val ny = (e.y - tv.top) / tv.height
         if (nx !in 0f..1f || ny !in 0f..1f) return
         cam.focusAt(nx, ny, lock)
+        if (portraitEye()) eyePoint = floatArrayOf(nx, ny)
         showFocusMark(e.x, e.y, lock)
     }
 
@@ -6341,6 +6391,15 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     LinearLayout.LayoutParams(Ui.dp(this, 200), Ui.dp(this, 200)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = Ui.dp(this@MainActivity, 10) })
                 content.addView(TextView(this).apply { text = "Scan with any phone or tablet camera"; setTextColor(Color.WHITE); textSize = 12f; gravity = Gravity.CENTER })
             }
+            addCopyRow(content, "Laptop: just type this in the browser", "$ip:${MonitorServer.SHORT_PORT}")
+            content.addView(com.google.android.material.button.MaterialButton(this).apply {
+                text = "Send one-click link to laptop"
+                setOnClickListener {
+                    val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(Intent.EXTRA_TEXT, "https://$ip:${m.port}/#pin=${m.pin}")
+                    startActivity(Intent.createChooser(send, "Send to laptop"))
+                }
+            })
             addCopyRow(content, "Permanent link", "https://${MdnsName.HOST}:${m.port}/")
             addCopyRow(content, "Backup link (this network)", "https://$ip:${m.port}/")
         } else {

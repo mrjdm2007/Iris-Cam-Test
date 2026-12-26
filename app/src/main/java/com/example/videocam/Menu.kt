@@ -150,6 +150,7 @@ object Menu {
         dlg.window?.setWindowAnimations(if (fullScreen) R.style.SheetPage else if (landscape) R.style.SheetSide else R.style.SheetBottom)
         dlg.setOnDismissListener { onVisible(null) }
         dlg.show()
+        swipeable(dlg, title)
         onVisible(title)
         Ui.track(dlg)
         render()
@@ -157,5 +158,41 @@ object Menu {
         // a choice list opened from a row changes a value: redraw when this menu is in front again
         dlg.window?.decorView?.viewTreeObserver?.addOnWindowFocusChangeListener(
             ViewTreeObserver.OnWindowFocusChangeListener { focused -> if (focused) render() })
+    }
+
+    /** Opens the neighbouring panel: (title, +1 next or -1 previous). Returns false if this panel has none. */
+    var onSwipe: ((String, Int) -> (() -> Unit)?)? = null
+    private var slide = 0
+
+    private fun swipeable(d: android.app.Dialog, title: String) {
+        val w = d.window ?: return
+        fun style(dir: Int) = d.context.resources.getIdentifier(if (dir > 0) "SwipeNext" else "SwipePrev", "style", d.context.packageName)
+        if (slide != 0 && Themes.speed > 0f) w.setWindowAnimations(style(slide))
+        slide = 0
+        val old = w.callback
+        val far = 70 * d.context.resources.displayMetrics.density
+        var x = 0f
+        var y = 0f
+        var done = false
+        w.callback = object : android.view.Window.Callback by old {
+            override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean {
+                if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) { x = e.rawX; y = e.rawY; done = false }
+                val dx = e.rawX - x
+                if (!done && e.actionMasked == android.view.MotionEvent.ACTION_MOVE && kotlin.math.abs(dx) > far && kotlin.math.abs(dx) > 2 * kotlin.math.abs(e.rawY - y)) {
+                    val dir = if (dx < 0) 1 else -1
+                    val open = onSwipe?.invoke(title, dir)
+                    if (open != null) {
+                        done = true
+                        val cancel = android.view.MotionEvent.obtain(e).apply { action = android.view.MotionEvent.ACTION_CANCEL }
+                        old.dispatchTouchEvent(cancel)
+                        cancel.recycle()
+                        if (Themes.speed > 0f) w.setWindowAnimations(style(dir))
+                        slide = dir
+                        w.decorView.post { d.dismiss(); open() }
+                    }
+                }
+                return done || old.dispatchTouchEvent(e)
+            }
+        }
     }
 }

@@ -131,12 +131,12 @@ class CameraController(
         val backgroundSaturation: Int,
         val backgroundTemperature: Int,
         val portraitPhotoMode: Boolean,
-        val portraitBlurPercent: Int,
-        val bokehEnhancement: Boolean,
+        var portraitBlurPercent: Int,
+        var bokehEnhancement: Boolean,
         val bokehStrength: Int,
         val bokehGlow: Int,
         val bokehShape: Int,
-        val autoPortraitConfirmed: Boolean,
+        var autoPortraitConfirmed: Boolean,
         val hdrFactor: Float = 1f
     ) {
         var image: Image? = null // RAW only
@@ -1960,6 +1960,7 @@ class CameraController(
             }
             liveFocus = res.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: -1f
             afStateNow = res.get(CaptureResult.CONTROL_AF_STATE) ?: -1
+            aeStateNow = res.get(CaptureResult.CONTROL_AE_STATE) ?: -1
             liveFaceCount = res.get(CaptureResult.STATISTICS_FACES)?.size ?: 0
             grade.wantClipStats = cfg.highlightMeter || gaOn
             tickPortraitRamp()
@@ -2576,7 +2577,7 @@ class CameraController(
         }
 
         // exposure and flash
-        val flash = capture && flashAvail && cfg.flashMode != 0
+        val flash = (capture || flashArm) && flashAvail && cfg.flashMode != 0
         if (photoManualExposure()) {
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
             var ns = cfg.shutterNs()
@@ -2595,7 +2596,16 @@ class CameraController(
             b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, effectiveEv())
             if (aeLock && aeLockAvail) b.set(CaptureRequest.CONTROL_AE_LOCK, true)
         }
-        if (flash && cfg.flashMode == 1) b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_SINGLE)
+        if (capture && flash && cfg.flashMode == 1) b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_SINGLE)
+        // below 100%: fixed exposure with a single flash at the chosen strength (100% = the camera's own metered flash)
+        if (capture && flash && flashPercent() < 100 && manualSensor) flashStrength()?.let { (key, max) ->
+            b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+            val times = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, 16_600_000L.let { t -> times?.let { t.coerceIn(it.lower, it.upper) } ?: t })
+            b.set(CaptureRequest.SENSOR_SENSITIVITY, 200.coerceIn(isoRange.lower, isoRange.upper))
+            b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_SINGLE)
+            b.set(key, (max * flashPercent() / 100).coerceIn(1, max))
+        }
         if (!capture && flashPreLight && flashAvail) { // dim focus light of the two-stage flash
             b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_TORCH)
             dimTorchKey()?.let { (k, level) -> try { b.set(k, level) } catch (_: Exception) {} }
@@ -2739,7 +2749,7 @@ class CameraController(
         val useFlash = flashAvail && cfg.flashMode != 0 && cfg.photoExposureMode == 0 && cfg.scene == 0 && effMode() != 2 &&
             (cfg.flashMode == 1 || liveIso >= 400 || liveExpNs > 25_000_000L) // AUTO: only when the scene is dark enough to need it
         val buffer = zsl
-        if (buffer != null && zslReady) {
+        if (!useFlash && buffer != null && zslReady) { // a buffered frame can never contain the flash
             // frame timestamps use the realtime clock on some phones and the uptime clock on others
             val realtime = chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) == CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
             val pressNs = if (realtime) SystemClock.elapsedRealtimeNanos() else System.nanoTime()
@@ -2764,6 +2774,18 @@ class CameraController(
 
     /** (key, level) for a DIM torch when the phone supports torch strength (Android 15+), else null (full torch is used). */
     @Suppress("UNCHECKED_CAST")
+    private fun flashPercent() = tv.context.getSharedPreferences("iris_ui", Context.MODE_PRIVATE).getInt("flash_level", 100)
+
+    /** The request key and top level for the strength of a single flash, if this phone offers it. */
+    @Suppress("UNCHECKED_CAST")
+    private fun flashStrength(): Pair<CaptureRequest.Key<Int>, Int>? = runCatching {
+        val key = chars.availableCaptureRequestKeys.firstOrNull { it.name == "android.flash.strengthLevel" } as? CaptureRequest.Key<Int>
+        val max = listOf("android.flash.singleStrengthMaxLevel", "android.flash.info.strengthMaximumLevel").firstNotNullOfOrNull { n ->
+            (chars.keys.firstOrNull { it.name == n } as? CameraCharacteristics.Key<Int>)?.let { chars.get(it) }?.takeIf { it > 1 }
+        }
+        if (key != null && max != null) key to max else null
+    }.getOrNull()
+
     private fun dimTorchKey(): Pair<CaptureRequest.Key<Int>, Int>? = try {
         val req = chars.availableCaptureRequestKeys.firstOrNull { it.name == "android.flash.strengthLevel" } as? CaptureRequest.Key<Int>
         val maxKey = chars.keys.firstOrNull { it.name == "android.flash.info.strengthMaximumLevel" } as? CameraCharacteristics.Key<Int>
@@ -2815,21 +2837,50 @@ class CameraController(
                         afLocked = true
                         flashRestoreFocus = true
                     }
+                    // 3. light off, the camera meters its flash, then one synced bright flash takes the picture
                     flashPreLight = false
                     updateRepeating()
                     ui.onStateChanged()
-                    // 3. a moment for the light to go fully dark, then the bright flash and the picture
-                    handler.postDelayed({ doCapture(allowHighIso) }, 380L)
+                    handler.postDelayed({ meterFlashThenCapture(allowHighIso) }, 250L)
                 }
             }
             handler.postDelayed(poll, 150L)
         }, 220L)
     }
+    private fun meterFlashThenCapture(allowHighIso: Boolean) {
+        val s = session
+        flashArm = true
+        updateRepeating()
+        runCatching {
+            val b = buildPhotoPreview()!!
+            applyPhotoControls(b, false)
+            b.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_START)
+            s!!.capture(b.build(), null, handler)
+        }
+        val started = SystemClock.elapsedRealtime()
+        val poll = object : Runnable {
+            override fun run() {
+                val waited = SystemClock.elapsedRealtime() - started
+                // give the pre-flash time to begin, then wait until metering has finished
+                if (waited < 400L || (aeStateNow == CaptureResult.CONTROL_AE_STATE_PRECAPTURE && waited < 2500L)) {
+                    handler.postDelayed(this, 60L)
+                    return
+                }
+                doCapture(allowHighIso)
+                flashArm = false
+                updateRepeating()
+            }
+        }
+        handler.postDelayed(poll, 100L)
+    }
+    @Volatile private var flashArm = false
+    @Volatile private var aeStateNow = -1
     private var flashHintShown = false
 
     /** Called when a shot ends: releases the focus lock that the flash sequence set. */
     private fun releaseFlashFocus() {
         flashPreLight = false
+        if (flashArm) { flashArm = false; updateRepeating() }
         if (flashRestoreFocus) {
             flashRestoreFocus = false
             afLocked = false
@@ -3067,6 +3118,7 @@ class CameraController(
             sh.logId = if (cfg.sensorOutput) 0 else cfg.logInFile(cfg.filterId)
             sh.iso = if (bracket != null) bracket.iso[hdrRefIndex(bracket.exp.size)] else if (photoManualExposure()) cfg.iso else liveIso
             if (cfg.eyeRadialBlur && cfg.mode == 1 && eyeNx >= 0f && SystemClock.elapsedRealtime() - eyeAtMs < 4_000L) sh.eye = floatArrayOf(eyeNx, eyeNy)
+            eyeOnly?.let { sh.eye = it; sh.autoPortraitConfirmed = false; sh.bokehEnhancement = false } // eye radial only: no subject models
             if (bracket != null && bracket.exp.size >= 2) {
                 val rIdx = hdrRefIndex(bracket.exp.size)
                 val base = bracket.exp[rIdx].toDouble() * bracket.iso[rIdx]
@@ -3213,6 +3265,7 @@ class CameraController(
     private fun modnetPhoto() = cfg.portraitPhotoModel == 1 && ModNetMatte.available()
 
     /** Eye position (fraction of the upright picture) for the photo-only eye radial blur; set by MainActivity's eye tracker. */
+    @Volatile var eyeOnly: FloatArray? = null
     @Volatile private var eyeNx = -1f
     @Volatile private var eyeNy = 0f
     @Volatile private var eyeAtMs = 0L

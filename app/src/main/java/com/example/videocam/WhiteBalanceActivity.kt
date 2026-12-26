@@ -31,8 +31,8 @@ class WhiteBalanceActivity : Activity() {
     private fun card(title: String, sub: String, accent: Boolean = false, icon: String = "", tap: (() -> Unit)? = null) = LinearLayout(this).apply {
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(16), dp(14), dp(16), dp(14))
-        background = if (accent) Fx.gradient(context, 0xFFF2B445.toInt(), 0xFF9A82DB.toInt(), 22f)
-            else Fx.gradient(context, 0xFF1E1E21.toInt(), Ui.CARD, 22f, Ui.STROKE)
+        background = if (accent) Fx.gradient(context, Ui.ACCENT, Ui.ACCENT, 22f)
+            else Fx.gradient(context, Ui.CARD, Ui.CARD, 22f, Ui.STROKE)
         if (icon.isNotEmpty()) addView(Ui.text(context, icon, 20f, if (accent) Ui.ON_ACCENT else Ui.ACCENT).apply {
             gravity = Gravity.CENTER
             background = Ui.rounded(context, if (accent) 0x33FFFFFF else Ui.TILE, 22f)

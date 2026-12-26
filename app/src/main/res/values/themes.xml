@@ -45,7 +45,6 @@
 
     <!-- Dialogs: rounded violet card, spaced title, readable body, lilac text buttons -->
     <style name="ThemeOverlay.IrisCam.MaterialAlertDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
-        <item name="colorPrimary">#F2B445</item>
         <item name="colorSecondary">#C8C8CB</item>
         <item name="android:windowAnimationStyle">@style/SheetPage</item>
         <item name="alertDialogStyle">@style/MaterialAlertDialog.IrisCam</item>

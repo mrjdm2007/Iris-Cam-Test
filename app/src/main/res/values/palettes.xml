@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+<style name="Pal0" parent=""><item name="colorPrimary">#F2B445</item><item name="colorOnPrimary">#1B1300</item><item name="android:colorAccent">#F2B445</item><item name="colorPrimaryContainer">#55F2B445</item><item name="colorSurface">#111112</item></style>
+<style name="Pal1" parent=""><item name="colorPrimary">#4FC3F7</item><item name="colorOnPrimary">#00202E</item><item name="android:colorAccent">#4FC3F7</item><item name="colorPrimaryContainer">#554FC3F7</item><item name="colorSurface">#0B1824</item></style>
+<style name="Pal2" parent=""><item name="colorPrimary">#4ADE9A</item><item name="colorOnPrimary">#002114</item><item name="android:colorAccent">#4ADE9A</item><item name="colorPrimaryContainer">#554ADE9A</item><item name="colorSurface">#0B1711</item></style>
+<style name="Pal3" parent=""><item name="colorPrimary">#FF8FAB</item><item name="colorOnPrimary">#33000F</item><item name="android:colorAccent">#FF8FAB</item><item name="colorPrimaryContainer">#55FF8FAB</item><item name="colorSurface">#1A0E12</item></style>
+<style name="Pal4" parent=""><item name="colorPrimary">#B9A5FF</item><item name="colorOnPrimary">#160A3D</item><item name="android:colorAccent">#B9A5FF</item><item name="colorPrimaryContainer">#55B9A5FF</item><item name="colorSurface">#14111F</item></style>
+<style name="Pal5" parent=""><item name="colorPrimary">#FF8A65</item><item name="colorOnPrimary">#2D0C00</item><item name="android:colorAccent">#FF8A65</item><item name="colorPrimaryContainer">#55FF8A65</item><item name="colorSurface">#1D1013</item></style>
+<style name="Pal6" parent=""><item name="colorPrimary">#7FE7D9</item><item name="colorOnPrimary">#00201C</item><item name="android:colorAccent">#7FE7D9</item><item name="colorPrimaryContainer">#557FE7D9</item><item name="colorSurface">#151B1E</item></style>
+<style name="Pal7" parent=""><item name="colorPrimary">#FFD166</item><item name="colorOnPrimary">#241A00</item><item name="android:colorAccent">#FFD166</item><item name="colorPrimaryContainer">#55FFD166</item><item name="colorSurface">#0E1226</item></style>
+<style name="Pal8" parent=""><item name="colorPrimary">#FF6B6B</item><item name="colorOnPrimary">#2E0000</item><item name="android:colorAccent">#FF6B6B</item><item name="colorPrimaryContainer">#55FF6B6B</item><item name="colorSurface">#141010</item></style>
+<style name="Pal9" parent=""><item name="colorPrimary">#C6F35A</item><item name="colorOnPrimary">#172000</item><item name="android:colorAccent">#C6F35A</item><item name="colorPrimaryContainer">#55C6F35A</item><item name="colorSurface">#131411</item></style>
+<style name="Pal10" parent=""><item name="colorPrimary">#E4E4E7</item><item name="colorOnPrimary">#111113</item><item name="android:colorAccent">#E4E4E7</item><item name="colorPrimaryContainer">#55E4E4E7</item><item name="colorSurface">#0A0A0B</item></style>
+</resources>

@@ -22,15 +22,17 @@ object Fx {
 
     /** Children rise and fade in one after another. */
     fun stagger(group: ViewGroup, stepMs: Long = 40) {
+        if (Themes.speed == 0f) return
         for (i in 0 until group.childCount) group.getChildAt(i).apply {
             alpha = 0f
             translationY = Ui.dp(context, 20).toFloat()
-            animate().alpha(1f).translationY(0f).setStartDelay(minOf(i, 10) * stepMs).setDuration(300)
+            animate().alpha(1f).translationY(0f).setStartDelay(minOf(i, 10) * (stepMs * Themes.speed).toLong()).setDuration((300 * Themes.speed).toLong())
                 .setInterpolator(DecelerateInterpolator(2f)).start()
         }
     }
 
     fun pop(v: View) {
+        if (Themes.speed == 0f) return
         v.scaleX = 0.7f
         v.scaleY = 0.7f
         v.animate().scaleX(1f).scaleY(1f).setDuration(320).setInterpolator(OvershootInterpolator(2.5f)).start()
