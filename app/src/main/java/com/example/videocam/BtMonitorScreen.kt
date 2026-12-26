@@ -46,6 +46,7 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
     private val decode = java.util.concurrent.Executors.newSingleThreadExecutor() // keeps sound from waiting on pictures
     private val buffers = arrayOfNulls<android.graphics.Bitmap>(5) // reused, so memory churn can't cause stutter
     private var next = 0
+    private val newest = java.util.concurrent.atomic.AtomicReference<ByteArray?>()
     private val player = BtPlayer()
     private val spinner = PulseView(a).apply { connecting = true }
     private val exit = text("Disconnect", 14f)
@@ -162,13 +163,17 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
 
     private fun showPicture(data: ByteArray, link: BtLink) {
         if (closed) return
+        link.send(BtLink.ACK) // acknowledged on arrival, so the next one travels while this one is decoded
+        // only the newest picture is kept: if decoding falls behind, older ones are skipped instead of queueing
+        if (newest.getAndSet(data) != null) return
         decode.execute {
+            val data = newest.getAndSet(null) ?: return@execute
             val options = android.graphics.BitmapFactory.Options().apply { inMutable = true; inSampleSize = 1; inBitmap = buffers[next] }
             // a reused buffer of the wrong size throws, so fall back to a fresh one
             val bmp = runCatching { android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size, options) }.getOrNull()
                 ?: android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size, android.graphics.BitmapFactory.Options().apply { inMutable = true })
             if (bmp != null) { buffers[next] = bmp; next = (next + 1) % buffers.size }
-            a.runOnUiThread { // acknowledged only once on screen, so pictures can't pile up
+            a.runOnUiThread {
                 if (bmp != null && !closed && paused.isEmpty()) {
                     turning(bmp.width > bmp.height)
                     view.setImageBitmap(bmp)
@@ -181,7 +186,6 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
                         view.animate().alpha(1f).setDuration(300).start()
                     }
                 }
-                link.send(BtLink.ACK)
             }
         }
     }
@@ -257,6 +261,7 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         a.window.attributes = a.window.attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
         arrange()
         a.setContentView(root)
+        root.post { Ui.applyPressFx(root); Ui.enter(root) }
         a.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         wifiLock?.acquire()
         attach(control)
@@ -437,6 +442,12 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
                 val s = Socket()
                 try {
                     s.tcpNoDelay = true
+                    runCatching { // a hotspot without internet isn't the default route: pin the socket to Wi-Fi
+                        val cm = a.getSystemService(android.net.ConnectivityManager::class.java)
+                        cm.allNetworks.firstOrNull { n ->
+                            cm.getLinkProperties(n)?.routes?.any { r -> !r.isDefaultRoute && r.matches(java.net.InetAddress.getByName(ip)) } == true
+                        }?.bindSocket(s)
+                    }
                     s.connect(InetSocketAddress(ip, port), 3000)
                     s.getOutputStream().write(parts[1].toByteArray())
                 } catch (_: Exception) {

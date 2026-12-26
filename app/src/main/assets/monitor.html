@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Iris Cam · Monitor</title>
 <style>
-  :root { color-scheme: dark; --bg:#0F0D13; --surface:#1C1A22; --surface2:#26232C; --outline:#2F2C36; --text:#E6E0E9; --muted:#9A94A3; --amber:#D0BCFF; }
+  :root { color-scheme: dark; --bg:#0B0B0C; --surface:#161618; --surface2:#222225; --outline:#2C2C2F; --text:#ECECEC; --muted:#929296; --amber:#F2B445; }
   * { box-sizing: border-box; }
   body { margin: 0; background:var(--bg); color:var(--text); font-family:Roboto,system-ui,sans-serif; }
-  #top { display:flex; align-items:center; gap:14px; padding:12px 18px; background:#15131A; border-bottom:1px solid #2F2C36; font-size:14px; flex-wrap:wrap; position:sticky; top:0; z-index:5; }
+  #top { display:flex; align-items:center; gap:14px; padding:12px 18px; background:#111112; border-bottom:1px solid #2C2C2F; font-size:14px; flex-wrap:wrap; position:sticky; top:0; z-index:5; }
   .brand { font-weight:800; letter-spacing:.08em; color:var(--amber); }
-  .badge { border:1px solid var(--outline); background:var(--surface2); color:var(--muted); border-radius:999px; padding:5px 10px; font-size:11px; letter-spacing:.04em; }
+  .badge { border:1px solid var(--outline); background:var(--surface2); color:var(--muted); border-radius:10px; padding:5px 10px; font-size:11px; letter-spacing:.04em; }
   #rec { width: 12px; height: 12px; border-radius: 50%; background: #444; display: inline-block; }
   #rec.on { background: #e53935; }
   #tc { font-variant-numeric: tabular-nums; font-weight: 600; }
@@ -21,13 +21,13 @@
   #meter { position: absolute; right: 8px; top: 8px; bottom: 8px; width: 8px; background: #222a; border-radius: 4px; overflow: hidden; }
   #meterFill { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: linear-gradient(#e53935, #F2B866 25%, #43a047 60%); }
   #panel { display:flex; flex-wrap:wrap; gap:12px; padding:14px 18px; max-width:1600px; margin:auto; }
-  .grp { background:var(--surface); border:1px solid #2F2C36; border-radius:16px; padding:14px; min-width:260px; flex:1 1 280px; box-shadow:0 3px 14px #0003; }
+  .grp { background:var(--surface); border:1px solid #2C2C2F; border-radius:16px; padding:14px; min-width:260px; flex:1 1 280px; box-shadow:0 3px 14px #0003; }
   .grp h3 { margin:0 0 12px; font-size:12px; letter-spacing:.1em; color:var(--amber); font-weight:700; text-transform:uppercase; }
-  button, select { background:var(--surface2); color:var(--text); border:1px solid var(--outline); border-radius:999px; padding:9px 15px; font-size:13px; cursor:pointer; min-height:38px; }
+  button, select { background:var(--surface2); color:var(--text); border:1px solid var(--outline); border-radius:10px; padding:9px 15px; font-size:13px; cursor:pointer; min-height:38px; }
   button:hover { border-color:var(--amber); }
   button.big { font-size:16px; font-weight:700; padding:12px 24px; }
   button.red { background:#b3261e; border-color:#ef6b62; color:white; }
-  button.gold.on, button.mark.on { background:var(--amber); color:#381E72; border-color:var(--amber); }
+  button.gold.on, button.mark.on { background:var(--amber); color:#1B1300; border-color:var(--amber); }
   input[type=range] { width:100%; accent-color:var(--amber); }
   input[type=number] { background:var(--surface2); color:var(--text); border:1px solid var(--outline); border-radius:8px; padding:8px; }
   .row { display:flex; gap:8px; align-items:center; margin:8px 0; flex-wrap:wrap; }
@@ -71,33 +71,44 @@
   #lines { position:absolute; inset:0; pointer-events:none; display:none; z-index:2; background:linear-gradient(90deg,transparent 33.2%,#fff6 33.33%,transparent 33.5%,transparent 66.5%,#fff6 66.66%,transparent 66.8%),linear-gradient(transparent 33.2%,#fff6 33.33%,transparent 33.5%,transparent 66.5%,#fff6 66.66%,transparent 66.8%); }
   #lines.on { display:block; }
   body.rec #stage { box-shadow:0 0 0 4px #e53935; border-radius:14px; }
-  #chat { position:fixed; top:0; right:0; bottom:0; width:min(360px,88vw); background:#15131A; z-index:40; display:flex; flex-direction:column; padding:14px; box-sizing:border-box; transform:translateX(105%); transition:transform .25s ease; box-shadow:-6px 0 24px #0008; }
+  #chat { position:fixed; top:0; right:0; bottom:0; width:min(360px,88vw); background:#111112; z-index:40; display:flex; flex-direction:column; padding:14px; box-sizing:border-box; transform:translateX(105%); transition:transform .25s ease; box-shadow:-6px 0 24px #0008; }
   #chat.on { transform:none; }
   #chat h3 { display:flex; justify-content:space-between; align-items:center; margin:0 0 8px; }
   #msgs { flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:8px; }
-  .m { background:#26232C; border-radius:16px; padding:8px 12px; max-width:85%; align-self:flex-start; overflow-wrap:anywhere; animation:in .2s ease; }
-  .m.me { background:#4F378B; align-self:flex-end; }
+  .m { background:#222225; border-radius:16px; padding:8px 12px; max-width:85%; align-self:flex-start; overflow-wrap:anywhere; animation:in .2s ease; }
+  .m.me { background:#4A3710; align-self:flex-end; }
   .m small { display:block; }
   @keyframes in { from { opacity:0; transform:translateY(10px); } }
   #quick { display:flex; gap:6px; overflow-x:auto; padding:8px 0; } #quick button { white-space:nowrap; }
-  #chatForm { display:flex; gap:8px; } #msg { flex:1; min-width:0; background:#26232C; color:#eee; border:0; border-radius:999px; padding:10px 14px; }
+  #chatForm { display:flex; gap:8px; } #msg { flex:1; min-width:0; background:#222225; color:#eee; border:0; border-radius:10px; padding:10px 14px; }
   #checker .grid { grid-template-columns:repeat(8, 10vmin); grid-auto-rows:9vmin; }
   #chat { border-radius:22px 0 0 22px; }
-  #chat h3 { background:linear-gradient(135deg,#4F378B,#26232C); border-radius:18px; padding:10px 14px; }
+  #chat h3 { background:linear-gradient(135deg,#4A3710,#222225); border-radius:18px; padding:10px 14px; }
   .m { border-bottom-left-radius:4px; box-shadow:0 2px 8px #0004; }
-  .m.me { background:linear-gradient(135deg,#6750A4,#4F378B); border-bottom-left-radius:16px; border-bottom-right-radius:4px; }
+  .m.me { background:linear-gradient(135deg,#6750A4,#4A3710); border-bottom-left-radius:16px; border-bottom-right-radius:4px; }
   #checker .grid div { border-radius:8px; animation:patch .35s ease backwards; }
   #checker .grid div:nth-child(2n) { animation-delay:.08s; } #checker .grid div:nth-child(3n) { animation-delay:.16s; }
   @keyframes patch { from { opacity:0; transform:scale(.4); } }
-  #lock { position:fixed; inset:0; z-index:100; background:#0F0D13; display:none; align-items:center; justify-content:center; text-align:center; }
+  #lock { position:fixed; inset:0; z-index:100; background:#0B0B0C; display:none; align-items:center; justify-content:center; text-align:center; }
   #lock.on { display:flex; }
-  #pinIn { display:block; margin:12px auto; width:6em; font-size:28px; letter-spacing:.4em; text-align:center; background:#26232C; color:#eee; border:0; border-radius:16px; padding:10px; }
+  #pinIn { display:block; margin:12px auto; width:6em; font-size:28px; letter-spacing:.4em; text-align:center; background:#222225; color:#eee; border:0; border-radius:16px; padding:10px; }
   body { padding-left:env(safe-area-inset-left); padding-right:env(safe-area-inset-right); padding-bottom:env(safe-area-inset-bottom); }
   button, input[type=range] { touch-action:manipulation; }
   @media (pointer:coarse) { button { min-height:44px; } input[type=range] { height:36px; } }
   @media (min-width:1500px) { body { font-size:17px; } }
   #stage.full { position:fixed; inset:0; z-index:60; width:100% !important; height:100% !important; max-height:none !important; background:#000; }
   #stage.full #v { max-height:100%; height:100%; }
+
+  @keyframes rise { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:none; } }
+  @keyframes fade { from { opacity:0; } to { opacity:1; } }
+  #top { animation:fade .35s ease both; }
+  #wrap > * { animation:rise .3s cubic-bezier(.2,.8,.2,1) both; }
+  #wrap > *:nth-child(2) { animation-delay:0s; } #wrap > *:nth-child(3) { animation-delay:0s; } #wrap > *:nth-child(n+4) { animation-delay:0s; }
+  #stage video, #stage img { animation:fade .4s ease both; }
+  button, select { transition:background .2s, border-color .2s, color .2s, transform .12s cubic-bezier(.3,1.6,.6,1); }
+  button:active { transform:scale(.97); }
+  details[open] > *:not(summary) { animation:rise .3s ease both; }
+  @media (prefers-reduced-motion: reduce) { * { animation:none !important; transition:none !important; } }
 </style>
 </head>
 <body>
@@ -247,8 +258,8 @@
     var mvhd = box('mvhd', 0, 0, 0, 90000, 0, 0x10000, [1, 0], zeros(10), matrix, zeros(24), 2);
     return bytes(box('ftyp', 'isom', 1, 'isomavc1'), box('moov', mvhd, box('trak', tkhd, mdia), box('mvex', box('trex', 0, 1, 1, 0, 0, 0))));
   }
-  function fragment(seq, time, key, data) {
-    function moof(off) { return box('moof', box('mfhd', 0, seq), box('traf', box('tfhd', 0x20000, 1), box('tfdt', 0x1000000, 0, time), box('trun', 0x701, 1, off, 3000, data.length, key ? 0x2000000 : 0x1010000))); }
+  function fragment(seq, time, dur, key, data) {
+    function moof(off) { return box('moof', box('mfhd', 0, seq), box('traf', box('tfhd', 0x20000, 1), box('tfdt', 0x1000000, 0, time), box('trun', 0x701, 1, off, dur, data.length, key ? 0x2000000 : 0x1010000))); }
     return bytes(moof(moof(0).length + 8), box('mdat', data));
   }
   var waitTimer;
@@ -278,7 +289,7 @@
   function h264() {
     if (away) return;
     if (!MS) return useJpeg();
-    var ws = new WebSocket('wss://' + location.host + '/h264?pin=' + encodeURIComponent(pin)), sb = null, queue = [], seq = 0, got = false;
+    var ws = new WebSocket('wss://' + location.host + '/h264?pin=' + encodeURIComponent(pin)), sb = null, queue = [], seq = 0, clock = 0, got = false;
     videoSocket = ws;
     ws.binaryType = 'arraybuffer';
     var timer = setTimeout(function () { if (!got) ws.close(); }, 4000);
@@ -297,7 +308,7 @@
         source.addEventListener('sourceopen', function () { var own = sb = source.addSourceBuffer(type); own.addEventListener('updateend', function () {
           if (sb !== own) return;
           if (hv && hv.buffered.length) { var end = hv.buffered.end(hv.buffered.length - 1), lag = end - hv.currentTime;
-            if (lag > 0.25) hv.currentTime = end - 0.03; hv.playbackRate = lag > 0.09 ? 1.15 : 1;
+            if (lag > 0.5) hv.currentTime = end - 0.08; hv.playbackRate = lag > 0.15 ? 1.1 : 1;
             if (!sb.updating && end - sb.buffered.start(0) > 10) { sb.remove(0, end - 3); return; } }
           feed(); }); feed(); }, { once: true });
         hv.src = URL.createObjectURL(source);
@@ -308,9 +319,10 @@
         if (deg !== hv.size[2]) { wait(); setTimeout(function () { if (hv) { hv.size[2] = deg; place(); } }, 180); }
       } else if (d[0] === 2 && hv) {
         got = true;
-        var units2 = nals(d.subarray(2)), parts = [];
+        var units2 = nals(d.subarray(6)), parts = [], dur = new DataView(e.data).getUint32(2);
         units2.forEach(function (n) { parts.push(n.length, n); });
-        queue.push(fragment(++seq, seq * 3000, d[1] === 1, bytes.apply(null, parts)));
+        queue.push(fragment(++seq, clock, dur, d[1] === 1, bytes.apply(null, parts)));
+        clock += dur;
         feed();
         if (queue.length > 30) ws.close();
       }
@@ -993,7 +1005,7 @@ var IrisLighting = (function () {
       (function (i) {
         var n = (i + 1 < 10 ? '0' : '') + (i + 1);
         var c = document.createElement('div');
-        c.style.cssText = 'background:#1b1d22;border:1px solid #2F2C36;border-radius:14px;overflow:hidden;cursor:pointer';
+        c.style.cssText = 'background:#1b1d22;border:1px solid #2C2C2F;border-radius:14px;overflow:hidden;cursor:pointer';
         c.innerHTML = '<img alt="" style="display:block;width:100%;aspect-ratio:480/335;object-fit:cover" src="/lighting?f=lt' + n + '.jpg&pin=' + encodeURIComponent(pin) + '">' +
           '<div style="padding:10px 12px"><div style="font-weight:700;font-size:14px">' + (i + 1) + '. ' + N[i] + '</div>' +
           '<div class="hint" style="margin-top:4px">' + IrisLighting.DESCS[i] + '</div></div>';

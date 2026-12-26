@@ -38,7 +38,7 @@ object FullPage {
     fun show(a: Activity, title: String, fill: (LinearLayout, Dialog) -> Unit): Dialog {
         val dlg = Dialog(a, android.R.style.Theme_Material_NoActionBar_Fullscreen)
         val col = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(a, 24), dp(a, 12), dp(a, 24), dp(a, 32)) }
-        val scroll = ScrollView(a).apply { setBackgroundColor(0xFF121016.toInt()); fitsSystemWindows = true; addView(col) }
+        val scroll = ScrollView(a).apply { setBackgroundColor(0xFF0F0F10.toInt()); fitsSystemWindows = true; addView(col) }
         fun render() {
             val y = scroll.scrollY
             col.removeAllViews()
@@ -46,7 +46,7 @@ object FullPage {
             fill(col, dlg)
             scroll.post { scroll.scrollTo(0, y) }
         }
-        val page = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF121016.toInt()); fitsSystemWindows = true }
+        val page = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF0F0F10.toInt()); fitsSystemWindows = true }
         scroll.fitsSystemWindows = false
         page.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         page.addView(Ui.backButton(a, dlg))
@@ -120,7 +120,7 @@ object SoundStudio {
                 fun section(title: String) = LinearLayout(a).apply {
                     orientation = LinearLayout.VERTICAL
                     setPadding(dp(16), dp(14), dp(16), dp(14))
-                    background = Fx.gradient(a, 0xFF221F2A.toInt(), Ui.CARD, 22f, Ui.STROKE)
+                    background = Fx.gradient(a, 0xFF1E1E21.toInt(), Ui.CARD, 22f, Ui.STROKE)
                     addView(Ui.text(a, title.uppercase(), 11f, Ui.ACCENT, bold = true, spacing = 0.14f).apply { setPadding(0, 0, 0, dp(10)) })
                     rows.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
                 }
@@ -168,7 +168,7 @@ object SoundStudio {
             android.animation.ValueAnimator.ofFloat(0f, 1f).apply { duration = 350; addUpdateListener { grow = it.animatedValue as Float; invalidate() } }.start()
         }
         private val d = c.resources.displayMetrics.density
-        private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF49454F.toInt(); strokeWidth = 3 * d }
+        private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF47474B.toInt(); strokeWidth = 3 * d }
         private val bar = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.ACCENT; strokeWidth = 5 * d }
         private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.LTGRAY; textSize = 8 * d; textAlign = Paint.Align.CENTER }
         private val top = 16 * d
@@ -185,7 +185,7 @@ object SoundStudio {
             for (i in bands.indices) c.drawLine(xs[i], top, xs[i], bottom(), track)
             c.drawLine(0f, mid, width.toFloat(), mid, track)
             val area = android.graphics.Path(curve).apply { lineTo(xs.last(), bottom()); lineTo(xs[0], bottom()); close() }
-            val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = android.graphics.LinearGradient(0f, top, 0f, bottom(), 0x88D0BCFF.toInt(), 0x00D0BCFF, android.graphics.Shader.TileMode.CLAMP) }
+            val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = android.graphics.LinearGradient(0f, top, 0f, bottom(), 0x88F2B445.toInt(), 0x00F2B445, android.graphics.Shader.TileMode.CLAMP) }
             c.drawPath(area, fill)
             c.drawPath(curve, Paint(bar).apply { style = Paint.Style.STROKE; strokeWidth = 3 * d })
             for (i in bands.indices) {

@@ -69,11 +69,7 @@ class BtStreamer(
         runCatching { server?.close() }
     }
 
-    private fun addresses(): List<String> = runCatching {
-        NetworkInterface.getNetworkInterfaces().toList()
-            .filter { it.isUp && (it.name.startsWith("wlan") || it.name.startsWith("ap") || it.name.startsWith("swlan")) }
-            .flatMap { it.inetAddresses.toList() }.filterIsInstance<Inet4Address>().mapNotNull { it.hostAddress }
-    }.getOrDefault(emptyList())
+    private fun addresses(): List<String> = LanCameras.localAddresses()
 
     /** Opens a one-time port and tells the monitor, over Bluetooth, where to connect. */
     private fun offerVideo() {
@@ -90,6 +86,7 @@ class BtStreamer(
                 if (String(got) != token) { sock.close(); return@runCatching }
                 sock.soTimeout = 0
                 sock.tcpNoDelay = true
+                sock.sendBufferSize = 512 * 1024
                 sock.trafficClass = 0x88 // ask the network to treat this as video
                 inFlight.set(0)
                 sentTimes.clear()
@@ -108,7 +105,7 @@ class BtStreamer(
         val now = System.currentTimeMillis()
         ackAt = now
         val took = now - (sentTimes.poll() ?: now)
-        quality = if (took > 250) (quality - 4).coerceAtLeast(68) else if (took < 140) (quality + 1).coerceAtMost(92) else quality
+        quality = if (took > 250) (quality - 4).coerceAtLeast(80) else if (took < 140) (quality + 1).coerceAtMost(92) else quality
         inFlight.updateAndGet { maxOf(0, it - 1) }
     }
 
@@ -118,9 +115,9 @@ class BtStreamer(
                 val v = video?.takeIf { it.alive }
                 if (v == null || pause != null || viewerAway) { Thread.sleep(100); continue }
                 val start = System.currentTimeMillis()
-                // at most 3 pictures on their way, so delay can't pile up
-                if (inFlight.get() >= 3 && start - ackAt > 1500) { inFlight.set(0); sentTimes.clear(); ackAt = start }
-                if (inFlight.get() < 3) {
+                // at most 4 pictures on their way, so delay can't pile up
+                if (inFlight.get() >= 4 && start - ackAt > 1500) { inFlight.set(0); sentTimes.clear(); ackAt = start }
+                if (inFlight.get() < 4) {
                     inFlight.incrementAndGet()
                     val captured = snapshot(hd, quality) { jpeg ->
                         if (jpeg != null && v.alive) { sentTimes.add(System.currentTimeMillis()); v.send(BtLink.JPEG, jpeg) }

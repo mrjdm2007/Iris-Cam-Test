@@ -97,7 +97,7 @@ data class Config(
     var backgroundTemperature: Int = 0,        // neutral temperature
     var portrait: Boolean = false,
     var scene: Int = 0,              // photo scene: 0 normal, 1 night, 2 astro, 3 multi-frame HDR fusion
-    var hdrFrames: Int = 2,          // HDR bracket: 2 to 6 frames (Mertens), default 3
+    var hdrFrames: Int = 2,          // HDR bracket: 2 or 3 frames (Mertens), default 2
     var upscale: Boolean = true,     // default: upscale 8 MP photos to 12.6 MP
     var bw: Boolean = false,         // photo black and white, high contrast
     var blue: Boolean = false,        // cool blue cinematic photo filter
@@ -488,7 +488,7 @@ data class Config(
                 cameraId = o.optString("cameraId", d.cameraId),
                 hiddenUi = o.optString("hiddenUi", ""),
                 denoiseMode = o.optInt("denoiseMode", 1).coerceIn(0, 2),
-                hdrFrames = o.optInt("hdrFrames", 2).coerceIn(2, 6),
+                hdrFrames = o.optInt("hdrFrames", 2).coerceIn(2, 3),
                 portraitPhotoModel = o.optInt("portraitPhotoModel", 0).coerceIn(0, 1),
                 width = o.optInt("width", d.width),
                 height = o.optInt("height", d.height),

@@ -89,7 +89,7 @@ object Menu {
             } + ("More" to left)
             for ((heading, rows) in groups) {
                 if (rows.isEmpty()) continue
-                list.addView(Ui.text(a, heading, 12f, Ui.ACCENT, bold = true).apply { setPadding(dp(16), dp(18), 0, dp(8)) })
+                list.addView(Ui.text(a, heading.uppercase(), 11f, Ui.MUTED, bold = true).apply { letterSpacing = 0.12f; setPadding(dp(16), dp(18), 0, dp(8)) })
                 val card = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; background = Ui.rounded(a, Ui.CARD, 18f); clipToOutline = true }
                 rows.forEachIndexed { i, r ->
                     if (i > 0) card.addView(View(a).apply { setBackgroundColor(Ui.STROKE) },
@@ -153,6 +153,7 @@ object Menu {
         onVisible(title)
         Ui.track(dlg)
         render()
+        dlg.window?.decorView?.post { dlg.window?.decorView?.let { Ui.applyPressFx(it) }; Ui.enter(list) }
         // a choice list opened from a row changes a value: redraw when this menu is in front again
         dlg.window?.decorView?.viewTreeObserver?.addOnWindowFocusChangeListener(
             ViewTreeObserver.OnWindowFocusChangeListener { focused -> if (focused) render() })

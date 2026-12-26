@@ -13,6 +13,22 @@ object LanCameras {
     private fun nsd(c: Context) = c.applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
 
     /** Stops Wi-Fi power saving from delaying pictures. Release it when monitoring ends. */
+    /**
+     * This phone's addresses on a local wireless network: its own hotspot first, then Wi-Fi. Hotspot interfaces are
+     * named ap / swlan / softap, or a second wlan (wlan1, wlan2), depending on the phone.
+     */
+    fun localAddresses(): List<String> = runCatching {
+        fun rank(n: String) = when {
+            n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("softap") -> 0
+            n.startsWith("wlan") -> if (n == "wlan0") 2 else 1
+            else -> 9
+        }
+        java.net.NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback && rank(it.name) < 9 }
+            .sortedBy { rank(it.name) }
+            .flatMap { it.inetAddresses.toList() }.filterIsInstance<java.net.Inet4Address>().mapNotNull { it.hostAddress }
+    }.getOrDefault(emptyList())
+
     fun fastWifi(c: Context): WifiManager.WifiLock? = runCatching {
         val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else @Suppress("DEPRECATION") WifiManager.WIFI_MODE_FULL_HIGH_PERF
         (c.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager).createWifiLock(mode, "iriscam").apply { setReferenceCounted(false); acquire() }

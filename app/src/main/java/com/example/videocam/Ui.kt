@@ -23,16 +23,16 @@ import kotlin.math.roundToInt
  * section labels, one lilac accent. Spacing and sizes live here so screens never drift apart.
  */
 object Ui {
-    const val BG = 0xFF0F0D13.toInt()
-    const val BAR = 0xFF15131A.toInt()
-    const val CARD = 0xFF1C1A22.toInt()
-    const val TILE = 0xFF26232C.toInt()
-    const val STROKE = 0xFF2F2C36.toInt()
-    const val ACCENT = 0xFFD0BCFF.toInt()
-    const val ON_ACCENT = 0xFF381E72.toInt()
-    const val TEXT = 0xFFE6E0E9.toInt()
-    const val BODY = 0xFFCFC9D6.toInt()
-    const val MUTED = 0xFF9A94A3.toInt()
+    const val BG = 0xFF0B0B0C.toInt()
+    const val BAR = 0xFF111112.toInt()
+    const val CARD = 0xFF161618.toInt()
+    const val TILE = 0xFF222225.toInt()
+    const val STROKE = 0xFF2C2C2F.toInt()
+    const val ACCENT = 0xFFF2B445.toInt()
+    const val ON_ACCENT = 0xFF1B1300.toInt()
+    const val TEXT = 0xFFECECEC.toInt()
+    const val BODY = 0xFFCCCCCE.toInt()
+    const val MUTED = 0xFF929296.toInt()
     const val GOOD = 0xFF7BD88F.toInt()
     const val WARN = 0xFFF2B866.toInt()
 
@@ -43,13 +43,13 @@ object Ui {
 
     fun rounded(c: Context, fill: Int, radiusDp: Float, stroke: Int? = null) = GradientDrawable().apply {
         setColor(fill)
-        cornerRadius = radiusDp * c.resources.displayMetrics.density
+        cornerRadius = (if (radiusDp in 14f..30f) 12f else radiusDp) * c.resources.displayMetrics.density
         if (stroke != null) setStroke(dp(c, 1), stroke)
     }
 
     /** A rounded surface with a touch ripple. */
     fun surface(c: Context, fill: Int, radiusDp: Float, stroke: Int? = null) =
-        RippleDrawable(ColorStateList.valueOf(0x33D0BCFF), rounded(c, fill, radiusDp, stroke), null)
+        RippleDrawable(ColorStateList.valueOf(0x33F2B445), rounded(c, fill, radiusDp, stroke), null)
 
     fun text(
         c: Context, t: String, sp: Float, color: Int,
@@ -182,7 +182,7 @@ object Ui {
      * Subtle press animation: the control sinks to 94% while a finger is on it and springs back with a tiny overshoot.
      * Uses a state-list animator, so it never touches the control's own click / long-press / drag handling.
      */
-    fun pressFx(v: View, depth: Float = 0.94f) {
+    fun pressFx(v: View, depth: Float = 0.96f) {
         fun anim(scale: Float, ms: Long, ip: android.view.animation.Interpolator) = android.animation.AnimatorSet().apply {
             playTogether(
                 android.animation.ObjectAnimator.ofFloat(v, View.SCALE_X, scale),
@@ -193,7 +193,7 @@ object Ui {
         }
         val sla = android.animation.StateListAnimator()
         sla.addState(intArrayOf(android.R.attr.state_pressed), anim(depth, 90, android.view.animation.DecelerateInterpolator()))
-        sla.addState(intArrayOf(), anim(1f, 170, android.view.animation.OvershootInterpolator(2.2f)))
+        sla.addState(intArrayOf(), anim(1f, 170, android.view.animation.DecelerateInterpolator(2f)))
         v.stateListAnimator = sla
     }
 
@@ -207,6 +207,15 @@ object Ui {
             if (!skip && c.isClickable && c.stateListAnimator == null) pressFx(c)
             if (c is ViewGroup) applyPressFx(c)
         }
+    }
+
+    /** A page or panel's content settles into place: one short, quiet fade and lift. */
+    fun enter(root: View) {
+        if (root.alpha < 1f) return
+        root.alpha = 0f
+        root.translationY = root.resources.displayMetrics.density * 8f
+        root.animate().alpha(1f).translationY(0f).setStartDelay(40L).setDuration(240)
+            .setInterpolator(android.view.animation.DecelerateInterpolator(2f)).start()
     }
 
     // ---------- dialogs ----------
@@ -276,6 +285,7 @@ object Ui {
             }
         }
         track(dialog)
+        w.decorView.post { applyPressFx(w.decorView); w.findViewById<View>(android.R.id.content)?.let { enter(it) } }
     }
 
     /** A pick-one list in the app's style: one rounded row per choice. Replaces the plain system list dialog. */

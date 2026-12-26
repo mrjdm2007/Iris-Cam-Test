@@ -144,7 +144,7 @@ class CameraController(
         var logId = 0 // LOG layer applied before the look
         var fast = false // Fast moving objects: skip the extra detail pass
         var eight = false // save at 8 MP, rendered from the full-size capture
-        var plates: List<android.graphics.Bitmap>? = null // out-of-focus frames for lens-blur portraits
+        var plates: List<android.graphics.Bitmap>? = null // out-of-focus frames (gentle, strong) for lens-blur portraits
         var fromBuffer = false // taken from the frame buffer: not yet turned upright
         val jpegs = ArrayList<ByteArray>()
         var started = false
@@ -169,13 +169,10 @@ class CameraController(
         /** Bracket EVs per frame count; the 0 EV frame is the reference. */
         private val HDR_EV = mapOf(
             2 to doubleArrayOf(-0.8, 0.0),
-            3 to doubleArrayOf(-0.8, 0.0, 0.6),
-            4 to doubleArrayOf(-1.6, -0.7, 0.0, 0.7),
-            5 to doubleArrayOf(-1.8, -0.9, 0.0, 0.8, 1.5),
-            6 to doubleArrayOf(-2.2, -1.4, -0.7, 0.0, 0.8, 1.6)
+            3 to doubleArrayOf(-0.8, 0.0, 0.6)
         )
-        private fun hdrSteps(n: Int): DoubleArray = (HDR_EV[n] ?: HDR_EV.getValue(4)).map { Math.pow(2.0, it) }.toDoubleArray()
-        private fun hdrRefIndex(n: Int): Int = (HDR_EV[n] ?: HDR_EV.getValue(4)).indexOfFirst { it == 0.0 }
+        private fun hdrSteps(n: Int): DoubleArray = (HDR_EV[n] ?: HDR_EV.getValue(3)).map { Math.pow(2.0, it) }.toDoubleArray()
+        private fun hdrRefIndex(n: Int): Int = (HDR_EV[n] ?: HDR_EV.getValue(3)).indexOfFirst { it == 0.0 }
         /** Largest gain-map boost: at least one stop, more if the bracket reaches further. */
         private fun hdrGainRange(n: Int): Float = maxOf(2.0, (hdrSteps(n).maxOrNull() ?: 1.0)).toFloat()
         const val SPLIT_BYTES = 3_900_000_000L
@@ -304,6 +301,9 @@ class CameraController(
         private set
     var minFocusDiopters = 0f
         private set
+    /** Camera id whose characteristics are loaded; empty until the first camera has been read. */
+    var loadedLensId = ""
+        private set
     /** The focus slider runs from the closest focus (macro, bottom) to infinity (top): its whole range is the lens's own. */
     val focusRangeDiopters: Float
         get() = minFocusDiopters.coerceAtLeast(0f)
@@ -397,6 +397,13 @@ class CameraController(
         // A lens that focuses very close (large dioptre range) would push a person 1 m away outside the window,
         // so the range is measured against at most 5 dioptres (20 cm).
         return (diopters / minOf(minFocusDiopters, 5f)).coerceIn(0f, 1f)
+    }
+
+    /** True when the lens says the focused subject is more than 1.5 m away: photo portrait blur is then off. */
+    fun subjectTooFar(): Boolean {
+        if (minFocusDiopters <= 0f) return false
+        val d = if (manualFocus) focusFraction * focusRangeDiopters else liveFocus
+        return d >= 0f && d < 1f / 1.5f
     }
 
     private fun portraitGateOpen(): Boolean {
@@ -521,6 +528,7 @@ class CameraController(
         // some phones leave this blank for lenses that do focus: assume about 10 cm for those
         minFocusDiopters = if (reported > 0f) reported
             else if (c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)?.contains(CameraMetadata.CONTROL_AF_MODE_AUTO) == true) 10f else 0f
+        loadedLensId = id
         isoRange = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: Range(100, 800)
         aeLockAvail = c.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true
         awbLockAvail = c.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true
@@ -2033,7 +2041,7 @@ class CameraController(
      * but scaled to 30..100% instead of 0..12% (the video value 0 stays 0 = no blur outside the 50-85% range).
      */
     private fun photoPortraitBlurPercent(): Int {
-        if (!portraitGateOpen()) return 0
+        if (!portraitGateOpen() || subjectTooFar()) return 0
         // Manual: the fixed amount from the dialog (41 instead of 40, which the blur code reads as its "auto" marker).
         if (!cfg.portraitSmart) return cfg.portraitBlurPercent.coerceIn(0, 200).let { if (it == 40) 41 else it }
         val v = smartTargetPct()
@@ -2424,14 +2432,25 @@ class CameraController(
         return ZslBuffer(size.width, size.height, cbHandler) { meterZsl(it) }
     }
 
-    /** 1/250 s where the light allows: shorter in bright light, up to 1/125 s in dim light. */
+    /**
+     * Fast moving objects exposure for [light] (ISO x nanoseconds): ISO stays at 800 and the shutter is as short as
+     * the scene allows. At the sensor's shortest shutter, ISO drops below 800. In dim light the shutter stops at
+     * 1/250 s and ISO rises to [maxIso]. The shutter is never slower than 1/250 s.
+     */
+    private fun fastExposure(light: Double, er: Range<Long>, maxIso: Int): Pair<Int, Long> {
+        val top = min(maxIso, isoRange.upper).coerceAtLeast(isoRange.lower)
+        val working = 800.coerceIn(isoRange.lower, top)
+        val slowest = 4_000_000L.coerceIn(er.lower, er.upper)
+        val wanted = (light / working).toLong().coerceIn(er.lower, slowest)
+        val iso = (light / wanted).roundToInt().coerceIn(isoRange.lower, top)
+        return iso to (light / iso).toLong().coerceIn(er.lower, slowest)
+    }
+
     private fun setZslExposure(light: Double) {
         val er = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return
-        val base = 4_000_000L.coerceIn(er.lower, er.upper)
-        val top = min(3200, isoRange.upper).coerceAtLeast(isoRange.lower)
-        val iso = (light / base).roundToInt().coerceIn(isoRange.lower, top)
+        val (iso, exp) = fastExposure(light, er, 3200)
         zslIso = iso
-        zslExpNs = (light / iso).toLong().coerceIn(er.lower, maxOf(er.lower, min(8_000_000L, er.upper)))
+        zslExpNs = exp
     }
 
     /** The camera's auto exposure can't hold a fast shutter, so brightness is steered from the frames. */
@@ -2841,7 +2860,7 @@ class CameraController(
         return ScenePlan(per, iso, n)
     }
 
-    /** HDR bracket of 2 to 5 frames (see HDR_EV). */
+    /** HDR bracket of 2 or 3 frames (see HDR_EV). */
     private class HdrPlan(val exp: LongArray, val iso: IntArray)
 
 
@@ -2863,7 +2882,7 @@ class CameraController(
 
         // Three-frame bracket: -1 EV, 0 EV and +1 EV (close enough together to blend without halos or patchy highlights).
         // Keep the dark frame's shutter short; ISO carries the bracket where possible.
-        val nFrames = cfg.hdrFrames.coerceIn(2, 6)
+        val nFrames = cfg.hdrFrames.coerceIn(2, 3)
         val steps = hdrSteps(nFrames)
         val targets = steps.map { e0.toDouble() * s0 * it }
         // Camera ID 0 is the physical Main 1x lens; ID 5 is the all-lenses logical switch.
@@ -2874,7 +2893,7 @@ class CameraController(
         val smartIsoHighAllowed = allowHighIso || smartIsoNeedsHigh()
         // Smart ISO never lets the shutter fall below 1/33 s. Higher ISO is used when needed.
         val maxExposure = when {
-            fastMain -> min(8_000_000L, exposureLimit)
+            fastMain -> min(4_000_000L, exposureLimit)
             smartIsoActive -> min(30_303_030L, exposureLimit)
             else -> exposureLimit
         }
@@ -2956,12 +2975,8 @@ class CameraController(
         val currentIso = (liveIso.takeIf { it > 0 } ?: 100).coerceIn(isoRange.lower, isoRange.upper)
         val currentExposure = liveExpNs.takeIf { it > 0L } ?: 8_000_000L
         val maxFrame = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) ?: er.upper
-        // 1/250 s is the slowest allowed; AE metering drives the exposure faster down to the sensor minimum.
-        val targetExposure = min(currentExposure, 4_000_000L).coerceIn(er.lower, min(er.upper, maxFrame))
-        // ISO stays at 2000 or below; in dim light the shutter eases towards 1/125 instead.
-        val light = currentIso.toDouble() * currentExposure
-        val targetIso = (light / targetExposure).roundToInt().coerceIn(isoRange.lower, min(2000, isoRange.upper).coerceAtLeast(isoRange.lower))
-        val shutter = (light / targetIso).toLong().coerceIn(targetExposure, maxOf(targetExposure, min(8_000_000L, min(er.upper, maxFrame))))
+        val limits = Range(er.lower, maxOf(er.lower, min(er.upper, maxFrame)))
+        val (targetIso, shutter) = fastExposure(currentIso.toDouble() * currentExposure, limits, 2000)
         b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
         b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, shutter)
         b.set(CaptureRequest.SENSOR_FRAME_DURATION, shutter.coerceAtLeast(er.lower))

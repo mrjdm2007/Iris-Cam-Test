@@ -92,8 +92,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private companion object {
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
-        val AMBER = 0xFFD0BCFF.toInt()
-        val GREY = 0xFF9A94A3.toInt()
+        val AMBER = 0xFFF2B445.toInt()
+        val GREY = 0xFF929296.toInt()
         val RED = 0xFFFF5252.toInt()
         val BITRATES = listOf(20, 35, 50, 80, 100, 150, 200)
         val PULL_SECONDS = listOf(1, 2, 3, 5, 8, 12, 20)
@@ -310,6 +310,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private var monitor: MonitorServer? = null
     private var tap: AudioTap? = null
     private val monitorFrameBusy = AtomicBoolean(false)
+    private val monitorExec = java.util.concurrent.Executors.newSingleThreadExecutor() // never queued behind other work
     private var monitorBmp: Bitmap? = null
     @Volatile
     private var longLeft = -1
@@ -764,27 +765,27 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Material 3 surface with native Android ripple feedback. */
-    private fun materialSurface(color: Int, radiusDp: Int, stroke: Int? = null, ripple: Int = 0x33D0BCFF): RippleDrawable {
-        val shape = roundBg(color, radiusDp, stroke)
+    private fun materialSurface(color: Int, radiusDp: Int, stroke: Int? = null, ripple: Int = 0x33F2B445): RippleDrawable {
+        val shape = roundBg(color, if (radiusDp in 14..30) 10 else radiusDp, stroke)
         return RippleDrawable(ColorStateList.valueOf(ripple), shape, null)
     }
 
     private fun chipBg(active: Boolean) = materialSurface(
-        if (active) 0xFFD0BCFF.toInt() else 0xF21C1A22.toInt(),
+        if (active) 0xFFF2B445.toInt() else 0xF2161618.toInt(),
         18,
-        if (active) 0xFFD0BCFF.toInt() else 0xFF3A3642.toInt(),
-        if (active) 0x33FFFFFF else 0x33D0BCFF
+        if (active) 0xFFF2B445.toInt() else 0xFF38383C.toInt(),
+        if (active) 0x33FFFFFF else 0x33F2B445
     )
 
     private fun setActive(t: TextView, on: Boolean) {
-        val was = t.currentTextColor == 0xFF381E72.toInt()
+        val was = t.currentTextColor == 0xFF1B1300.toInt()
         if (was != on && t.isAttachedToWindow && t.alpha > 0f) { // a small pop when a control switches on or off
             t.animate().scaleX(1.07f).scaleY(1.07f).setDuration(80)
                 .withEndAction { t.animate().scaleX(1f).scaleY(1f).setDuration(150).setInterpolator(android.view.animation.OvershootInterpolator(2f)).start() }
                 .start()
         }
         t.background = chipBg(on)
-        t.setTextColor(if (on) 0xFF381E72.toInt() else 0xFFF3F0E8.toInt())
+        t.setTextColor(if (on) 0xFF1B1300.toInt() else 0xFFF3F0E8.toInt())
         t.elevation = dp(if (on) 2 else 0).toFloat()
     }
 
@@ -838,7 +839,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             gravity = Gravity.CENTER
             setPadding(dp(10), dp(5), dp(10), dp(5))
             setMinimumHeight(dp(48))
-            background = materialSurface(0xFF1C1A22.toInt(), 14, 0xFF3A3642.toInt())
+            background = materialSurface(0xFF161618.toInt(), 14, 0xFF38383C.toInt())
             elevation = dp(1).toFloat()
             isClickable = true
             isFocusable = true
@@ -867,7 +868,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val s = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = materialSurface(0xE61C1A22.toInt(), 20, 0x663A3642)
+            background = materialSurface(0xE6161618.toInt(), 20, 0x6638383C)
             elevation = dp(3).toFloat()
             setPadding(dp(8), dp(5), dp(8), dp(5))
         }
@@ -916,11 +917,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
     /** Photo / video pill switch: a dark pill with a round amber thumb that slides under the active mode's icon. */
     private class ModeSwitch(context: Context) : TextView(context) {
         private val d = context.resources.displayMetrics.density
-        private val pill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF21C1A22.toInt() }
-        private val thumb = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFD0BCFF.toInt() }
-        private val dark = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF381E72.toInt() }
-        private val cream = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE6E0E9.toInt() }
-        private val hole = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFD0BCFF.toInt(); style = Paint.Style.STROKE }
+        private val pill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF2161618.toInt() }
+        private val thumb = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF2B445.toInt() }
+        private val dark = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF1B1300.toInt() }
+        private val cream = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFECECEC.toInt() }
+        private val hole = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF2B445.toInt(); style = Paint.Style.STROKE }
         private var pos = 0f // 0 = photo (thumb left) .. 1 = video (thumb right)
         private var target = 0f
         private var anim: android.animation.ValueAnimator? = null
@@ -1776,7 +1777,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             if (Build.VERSION.SDK_INT >= 28) ins.displayCutout?.let { l = it.safeInsetLeft; t = it.safeInsetTop; r = it.safeInsetRight; b = it.safeInsetBottom }
             if (l != insL || t != insT || r != insR || b != insB) {
                 insL = l; insT = t; insR = r; insB = b
-                if (::cam.isInitialized && root.width > 0) root.post { applyOrientationLayout(); root.post { reapplyUnsavedDefaults() } }
+                if (::cam.isInitialized && root.width > 0) root.post { applyOrientationLayout(); root.post { applyPositions() } }
             }
             ins
         }
@@ -1859,7 +1860,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setTextColor(0xFFF3F0E8.toInt())
             textSize = 10f
             setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = materialSurface(0xE61C1A22.toInt(), 14, 0x66494D55)
+            background = materialSurface(0xE6161618.toInt(), 14, 0x66494D55)
             elevation = dp(3).toFloat()
             visibility = View.GONE
         }
@@ -1888,9 +1889,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = GradientDrawable().apply {
-                setColor(0xE615131A.toInt())
+                setColor(0xE6111112.toInt())
                 cornerRadii = floatArrayOf(0f, 0f, 0f, 0f, dp(22).toFloat(), dp(22).toFloat(), dp(22).toFloat(), dp(22).toFloat())
-                setStroke(dp(1), 0x663A3642)
+                setStroke(dp(1), 0x6638383C)
             }
             elevation = dp(4).toFloat()
             setPadding(dp(12), dp(6), dp(12), dp(10))
@@ -2135,7 +2136,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         exposureSummary = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = materialSurface(0xE61C1A22.toInt(), 18, 0x663A3642)
+            background = materialSurface(0xE6161618.toInt(), 18, 0x6638383C)
             setPadding(dp(4), dp(2), dp(4), dp(2))
             listOf(modeToggle(), rIso.box, rShutter.box, rWb.box).forEach { item ->
                 addView(item, LinearLayout.LayoutParams(WRAP, WRAP).apply { setMargins(dp(3), dp(2), dp(3), dp(2)) })
@@ -2163,7 +2164,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             addView(sharedRackTime, LinearLayout.LayoutParams(dp(38), dp(34)).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) })
         }
         rackPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
-            background = materialSurface(0xE61C1A22.toInt(), 12, 0x663A3642); elevation = dp(3).toFloat()
+            background = materialSurface(0xE6161618.toInt(), 12, 0x6638383C); elevation = dp(3).toFloat()
             addView(rackTargetLabel, LinearLayout.LayoutParams(MATCH, dp(22))); addView(rackRow1); addView(rackRow2)
         }
         drag("rackPanel", rackPanel, dp(92), dp(104), Gravity.END or Gravity.BOTTOM, 0, 0, dp(240), dp(8))
@@ -2264,8 +2265,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
             visibility = View.GONE
             addView(editActions, LinearLayout.LayoutParams(WRAP, WRAP))
             addView(sizeRow, LinearLayout.LayoutParams(WRAP, WRAP))
+            background = materialSurface(0xF2161618.toInt(), 18, 0x6638383C)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
         }
-        root.addView(editPanel, lp(WRAP, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, dp(70), 0, 0))
+        // mid-screen, over the picture, so it doesn't sit among the top bars
+        root.addView(editPanel, lp(WRAP, WRAP, Gravity.CENTER))
 
         audioMeter = AudioMeterView(this)
         root.addView(audioMeter, lp(dp(6), dp(120), Gravity.START or Gravity.CENTER_VERTICAL, dp(1), 0, 0, 0))
@@ -2337,7 +2341,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 shape = GradientDrawable.OVAL
                 val saving = ::cam.isInitialized && (cam.busy || cam.captureCooldownActive || longLeft >= 0)
                 setColor(if (saving) 0xFF9E9E9E.toInt() else Color.WHITE)
-                setStroke(dp(4), if (saving) 0xFFD0BCFF.toInt() else 0xFF424242.toInt())
+                setStroke(dp(4), if (saving) 0xFFF2B445.toInt() else 0xFF424242.toInt())
             }
             return
         }
@@ -2906,7 +2910,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
             savePositions()
         }
         frames.forEach { it.editing = on }
-        editPanel.visibility = if (on) View.VISIBLE else View.GONE
+        editPanel.animate().cancel()
+        if (on) {
+            editPanel.visibility = View.VISIBLE
+            editPanel.translationZ = dp(32).toFloat(); editPanel.bringToFront()
+            editPanel.alpha = 0f; editPanel.scaleX = 0.92f; editPanel.scaleY = 0.92f
+            editPanel.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).withEndAction(null).start()
+        } else editPanel.animate().alpha(0f).scaleX(0.92f).scaleY(0.92f).setDuration(160).withEndAction { editPanel.visibility = View.GONE }.start()
         if (on) toast("Drag a panel to move it, tap it to select, then adjust its size.") 
     }
 
@@ -3000,10 +3010,20 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private var lastLayoutMode = -1
 
+    /** The slider's height depends on this screen, not on whether you moved it, so it is set every time. */
+    private fun sizeFocusSlider() {
+        val f = frames.firstOrNull { it.key == "focusSlider" } ?: return
+        if (root.width <= 0) return
+        val t = (defaultPlan ?: computePlan().also { defaultPlan = it })["focusSlider"] ?: return
+        val lpp = f.layoutParams
+        if (lpp.height != t[3] || lpp.width != t[2]) { lpp.width = t[2]; lpp.height = t[3]; f.layoutParams = lpp }
+    }
+
     /** Panels you have not moved yourself follow the reference layout for the current mode. */
     private fun reapplyUnsavedDefaults() {
         defaultPlan = null
         val prefs = layoutPrefs()
+        sizeFocusSlider()
         frames.forEach { if (it.key in toolOrder || prefs.getString(it.key, null) == null) applyDefaultTarget(it) }
     }
 
@@ -3760,6 +3780,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             // schema 4: new default layout (the reference portrait / landscape screenshots)
             prefs.edit().clear().putInt("layout_schema", 15).apply()
         }
+        sizeFocusSlider()
         frames.forEach { f ->
             f.setPanelSizePercent(prefs.getInt("size_${f.key}", 50))
             if (f.key in toolOrder) { applyDefaultTarget(f); return@forEach }
@@ -4428,7 +4449,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             Menu.Section("Open", listOf("Settings", "Sound studio", "Edit layout")),
             Menu.Section("Capture", listOf("Smart file naming", "Portrait method", "Super steady:", "Super steady direction", "HDR frames", "Shadow lift", "Dolly zoom", "Gentle exposure", "Eye radial")),
             Menu.Section("Colour", listOf("Auto white balance", "Calibrate White Balance", "Highlight roll-off", "Purkinje")),
-            Menu.Section("Device", listOf("Performance", "Monitoring", "Multi-view", "Devices", "Chat", "Phone capabilities", "Settings guide", "Check for updates"))
+            Menu.Section("Device", listOf("Performance", "Monitoring", "Phone capabilities", "Settings guide", "Check for updates"))
         ), fullScreen = false, searchable = false,
             closesMenu = { l -> listOf("Edit layout", "Dolly zoom box").any { l == it || l.startsWith("$it:") } }) { toolsItems() }
     }
@@ -4487,7 +4508,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
         },
         "HDR frames: ${cfg.hdrFrames}" to {
-            choose("HDR frames (Mertens)", listOf("2 frames (-0.8, 0 EV)", "3 frames (-0.8, 0, +0.6 EV)", "4 frames (-1.6, -0.7, 0, +0.7 EV) · default", "5 frames (-1.8, -0.9, 0, +0.8, +1.5 EV)", "6 frames (-2.2, -1.4, -0.7, 0, +0.8, +1.6 EV)")) {
+            choose("HDR frames (Mertens)", listOf("2 frames (-0.8, 0 EV)", "3 frames (-0.8, 0, +0.6 EV)")) {
                 cfg.hdrFrames = it + 2
                 cfgDirty = true
                 store.save("last", cfg)
@@ -4537,7 +4558,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             cfg.afFast = !cfg.afFast
             applyLive()
         },
-        "Monitoring: ${if (monitor != null || btStream != null) "On" else "Off"}" to { toggleMonitor() },
+        (if (monitor != null || btStream != null) "Monitoring: Active" else "Monitoring") to { showMonitoringMenu() },
         "Settings guide" to { SettingsGuide.show(this) },
         "Auto white balance: ${if (WbStore.auto(this)) "On" else "Off"}" to {
             val on = !WbStore.auto(this)
@@ -4551,14 +4572,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val on = !lensPortraitOn()
             getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("portrait_optical", on).apply()
             toast(if (on) "Portrait takes two extra focus frames. Keep still" else "Portrait uses AI blur")
-        },
-        "Chat" to { openChat() },
-        "Multi-view (watch cameras)" to { if (idle()) startActivity(Intent(this, MultiViewActivity::class.java)) },
-        "Devices: ${getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("devices", 3)}" to {
-            choose("Devices taking part", listOf("2: one camera, one monitor", "3: two monitors, or two cameras and one monitor")) { i ->
-                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("devices", i + 2).apply()
-                if (monitor != null) { stopMonitor(); localIp()?.let { startMonitorNow(it, quiet = true) } }
-            }
         },
         "Smart file naming: ${if (SmartName.on(this)) "On" else "Off"}" to {
             val on = !SmartName.on(this)
@@ -4700,7 +4713,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         setActive(rackChip, false)
         rackTimeChip.text = "${rackSeconds}s"
         setActive(rackTimeChip, false)
-        slider.isEnabled = cam.minFocusDiopters > 0f
+        val lensKnown = cam.loadedLensId == cfg.cameraId
+        slider.isEnabled = !lensKnown || cam.minFocusDiopters > 0f
         slider.alpha = if (slider.isEnabled) 1f else 0.4f
         if (!slider.isEnabled && fixedToldFor != cfg.cameraId) {
             fixedToldFor = cfg.cameraId
@@ -5403,7 +5417,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun rackIndicator(label: String, active: Boolean): CharSequence {
         if (!active) return label
         return SpannableString("$label  ●").apply {
-            setSpan(ForegroundColorSpan(0xFFD0BCFF.toInt()), length - 1, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(ForegroundColorSpan(0xFFF2B445.toInt()), length - 1, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
     }
 
@@ -5587,31 +5601,50 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private var lensShotBusy = false
     private fun lensPortraitOn() = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("portrait_optical", false)
 
-    /** Grabs a close-focused frame for the background, returns focus, then takes the normal photo. */
+    /** How far in front of the subject the two blur frames are focused (gentle, then stronger). Bigger = more blur. */
+    private val lensBlurGapsMetres = floatArrayOf(0.20f, 0.40f)
+
+    /**
+     * Grabs two frames focused in front of the subject (gentle blur for near the person, stronger for far away),
+     * returns focus, then takes the normal photo.
+     */
     private fun takeLensPortrait() {
         if (lensShotBusy) return
-        lensShotBusy = true
+        if (cam.subjectTooFar()) { takePhotoWithSmartIso(); return } // beyond 1.5 m: no portrait blur
         val wasManual = cam.manualFocus
         val was = cam.focusFraction
+        // read the subject's focus before the lens is moved (diopters = 1 / metres)
+        val subject = if (wasManual) was * cam.focusRangeDiopters else cam.liveFocus
+        if (subject <= 0f) { // no distance from the lens (or infinity): nothing to measure the gaps from
+            toast("No subject distance, using AI blur")
+            takePhotoWithSmartIso()
+            return
+        }
+        val metres = 1f / subject
+        // for close subjects the gaps shrink, so the blur never becomes extreme
+        fun target(i: Int): Float {
+            val gap = minOf(lensBlurGapsMetres[i], metres * 0.25f * (i + 1))
+            return minOf(1f / (metres - gap), cam.minFocusDiopters)
+        }
+        lensShotBusy = true
         cam.cancelRack()
         val frames = ArrayList<android.graphics.Bitmap>()
         fun grab() {
             val (a, b) = previewShape()
             if (a > 0 && b > 0) runCatching { tv.getBitmap(minOf(a, b), maxOf(a, b)) }.getOrNull()?.let { frames.add(it) }
         }
-        fun focus(diopters: Float) = cam.setFocus(minOf(1f, diopters / cam.minFocusDiopters))
-        focus(7f) // strong blur for the far background
-        toast("Hold still…")
+        cam.setFocus(target(0) / cam.minFocusDiopters)
+        toast("Subject ${(metres * 100).roundToInt()} cm. Hold still…")
         ui.postDelayed({
             grab()
-            focus(3.5f) // gentle blur for next to the person
+            cam.setFocus(target(1) / cam.minFocusDiopters)
             ui.postDelayed({
                 grab()
-                OpticalPortrait.set(frames)
+                if (frames.size == 2) OpticalPortrait.set(frames)
                 if (wasManual) cam.setFocus(was) else cam.setAutoFocus()
                 ui.postDelayed({ lensShotBusy = false; takePhotoWithSmartIso() }, 600)
             }, 450)
-        }, 700)
+        }, 650)
     }
 
     private fun fire() {
@@ -6251,19 +6284,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     // ---------- Wi-Fi monitor ----------
 
-    private fun localIp(): String? {
-        // Advertise only the Wi-Fi interface; other network adapters are not supported.
-        try {
-            for (ni in NetworkInterface.getNetworkInterfaces()) {
-                if (!ni.isUp || ni.isLoopback || !ni.name.startsWith("wlan")) continue
-                for (a in ni.inetAddresses) {
-                    if (a is Inet4Address && !a.isLoopbackAddress) return a.hostAddress
-                }
-            }
-        } catch (_: Exception) {
-        }
-        return null
-    }
+    private fun localIp(): String? = LanCameras.localAddresses().firstOrNull()
 
     private fun copyToClipboard(label: String, text: String) {
         val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
@@ -6363,19 +6384,31 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private var btStream: BtStreamer? = null
 
-    private fun toggleMonitor() {
-        val bt = if (btStream == null) "Search for nearby devices (Bluetooth)" else "Stop Bluetooth stream"
-        val url = if (monitor == null) "Browser link (Wi-Fi URL)" else "Show browser link"
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Monitor")
-            .setItems(arrayOf(bt, url)) { _, i ->
-                if (i == 1) toggleUrlMonitor()
-                else if (btStream != null) { stopBtStream(true); btPrefs().edit().remove("until").apply() }
-                else if (cam.recording) toast("Stop recording first, then connect the monitor")
-                else startActivity(Intent(this, BtLinkActivity::class.java))
-            }
-            .show().also { Ui.sheet(it) }
+    /** Everything to do with watching a camera from another device, in one place. */
+    private fun showMonitoringMenu() {
+        Menu.show(this, "Monitoring", listOf(
+            Menu.Section("Share this camera", listOf("Nearby phone", "Browser link")),
+            Menu.Section("Watch and talk", listOf("Watch cameras", "Chat")),
+            Menu.Section("Setup", listOf("Devices"))
+        ), fullScreen = false, searchable = false, closesMenu = { false }) { monitoringItems() }
     }
+
+    private fun monitoringItems(): List<Pair<String, () -> Unit>> = listOf(
+        "Nearby phone: ${if (btStream != null) "Stop" else "Connect"}" to {
+            if (btStream != null) { stopBtStream(true); btPrefs().edit().remove("until").apply() }
+            else if (cam.recording) toast("Stop recording first, then connect the monitor")
+            else startActivity(Intent(this, BtLinkActivity::class.java))
+        },
+        "Browser link: ${if (monitor == null) "Start" else "Show"}" to { toggleUrlMonitor() },
+        "Watch cameras" to { if (idle()) startActivity(Intent(this, MultiViewActivity::class.java)) },
+        "Chat" to { openChat() },
+        "Devices: ${getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("devices", 3)}" to {
+            choose("Devices taking part", listOf("2: one camera, one monitor", "3: two monitors, or two cameras and one monitor")) { i ->
+                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("devices", i + 2).apply()
+                if (monitor != null) { stopMonitor(); localIp()?.let { startMonitorNow(it, quiet = true) } }
+            }
+        }
+    )
 
     private var btWifi: android.net.wifi.WifiManager.WifiLock? = null
     private var btFinder: BtFinder? = null
@@ -6467,12 +6500,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         val wifiIp = localIp()
         if (wifiIp == null) {
-            toast("Connect to Wi-Fi before starting monitoring")
+            toast("Turn on your hotspot, or connect to Wi-Fi, then try again")
             return
         }
         MaterialAlertDialogBuilder(this)
-            .setTitle("Anyone can join")
-            .setMessage("The monitor has no PIN. Anyone connected to this Wi-Fi network who opens the link can watch your camera. Turn it on only on a network you trust.")
+            .setTitle("Start browser monitor")
+            .setMessage("Devices on your hotspot or Wi-Fi can open the link and watch or control the camera after entering the PIN.")
             .setPositiveButton("Turn on") { _, _ -> startMonitorNow(wifiIp) }
             .setNegativeButton("Cancel", null)
             .show().also { Ui.sheet(it) }
@@ -6573,7 +6606,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     /** A monitoring picture for the URL page: never stretched, turned to match how the phone is held. */
     private fun grabMonitorFrame(m: MonitorServer) {
         if (!monitorFrameBusy.compareAndSet(false, true)) return
-        procExec.execute {
+        monitorExec.execute {
             try {
                 urlFeed.capture(if (monitorHd) 1920 else 1280, 80) { if (it != null) m.pushFrame(it) }
             } catch (_: Throwable) {
