@@ -16,6 +16,7 @@ class IrisApp : Application() {
                 val root = a.window.decorView
                 root.post {
                     Ui.applyPressFx(root)
+                    if (Themes.reopen && a is MainActivity) { Themes.reopen = false; Themes.show(a) }
                     // the camera screen keeps its own layout animations
                     if (fresh.remove(a) && a !is MainActivity) root.findViewById<android.view.View>(android.R.id.content)?.let { Ui.enter(it) }
                 }

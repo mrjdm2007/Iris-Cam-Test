@@ -4412,10 +4412,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
         Menu.show(this, "Settings", listOf(
             Menu.Section("Capture", listOf("Flash brightness", "JPEG quality", "Highlight-weighted", "ZSL", "Autofocus", "2x method", "Anti-flicker")),
             Menu.Section("Image processing", listOf("Edge enhancement", "Contrast by lens", "Chromatic", "Skin-tone", "Portrait photo model", "Auto LUT")),
-            Menu.Section("Screen and controls", listOf("Theme", "Corners", "Font", "Animations", "Pure black", "App UI", "Photo preview", "Video preview", "1.4x button", "Histogram", "Load readout", "Haptic")),
+            Menu.Section("Screen and controls", listOf("Appearance", "App UI", "Photo preview", "Video preview", "1.4x button", "Histogram", "Load readout", "Haptic")),
             Menu.Section("Privacy", listOf("Location tag")),
             Menu.Section("Reset", listOf("Reset video", "Reset photo", "Reset everything"))
-        ), fullScreen = true, searchable = true, closesMenu = { it.startsWith("App UI") || it.startsWith("Theme") || listOf("Corners", "Font", "Animations", "Pure black").any { k -> it.startsWith(k) } }) {
+        ), fullScreen = true, searchable = true, closesMenu = { it.startsWith("App UI") || it.startsWith("Appearance") }) {
             settingsItems() + listOf<Pair<String, () -> Unit>>(
                 "Flash brightness: ${getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("flash_level", 100)}%" to {
                     val levels = listOf(50, 60, 70, 80, 90, 100)
@@ -4423,13 +4423,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                         getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("flash_level", levels[it]).apply()
                     }
                 },
-                "Theme: ${Themes.names[Themes.current(this)]}" to {
-                    choose("Theme", Themes.names) { Themes.save(this, it); Themes.load(this); recreate() }
-                },
-                "Corners: ${Themes.corners[Themes.corner]}" to { choose("Corners", Themes.corners) { Themes.put(this, "corner", it); recreate() } },
-                "Font: ${Themes.fonts[Themes.font]}" to { choose("Font", Themes.fonts) { Themes.put(this, "font", it); recreate() } },
-                "Animations: ${Themes.motions[Themes.motion]}" to { choose("Animations", Themes.motions) { Themes.put(this, "motion", it); recreate() } },
-                "Pure black background: ${if (Themes.black) "On" else "Off"}" to { Themes.put(this, "black", if (Themes.black) 0 else 1); recreate() },
+                "Appearance" to { Themes.show(this) },
                 "Reset video settings" to { confirmModeReset(true) },
                 "Reset photo settings" to { confirmModeReset(false) },
                 "Reset everything to defaults" to { confirmReset() }

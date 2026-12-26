@@ -12,7 +12,12 @@ object Themes {
         T("Forest Canopy & Sage", 0xFF0E130F, 0xFF18211A, 0xFFA8D5A2, 0xFFBFCBBF, 0xFFE6C280),
         T("Electric Indigo & Lilac", 0xFF110D1A, 0xFF1E182B, 0xFFD0BCFF, 0xFFCCC2DC, 0xFFEFB8C8),
         T("Digital Citrus & Ink", 0xFF111311, 0xFF1C201C, 0xFFC8F031, 0xFF9FA89F, 0xFFFF7A3D, 0xFFFF7A3D),
-        T("Espresso & Cream", 0xFF161210, 0xFF251E1A, 0xFFE8D5B7, 0xFFB59E8C, 0xFFC97A63)
+        T("Espresso & Cream", 0xFF161210, 0xFF251E1A, 0xFFE8D5B7, 0xFFB59E8C, 0xFFC97A63),
+        T("Material Blue", 0xFF101418, 0xFF1C2024, 0xFFA8C7FA, 0xFFBDC7DC, 0xFFD9BDE3),
+        T("Material Green", 0xFF101510, 0xFF1C211C, 0xFF9CD49F, 0xFFB9CCB5, 0xFFA1CED5),
+        T("Material Red", 0xFF1A1110, 0xFF271D1C, 0xFFFFB4AB, 0xFFE7BDB8, 0xFFDFC38C),
+        T("Material Yellow", 0xFF17130B, 0xFF231F17, 0xFFE8C26C, 0xFFD8C4A0, 0xFFB0CFAA),
+        T("Material Teal", 0xFF0E1514, 0xFF1A2120, 0xFF80D5D0, 0xFFB0CCC9, 0xFFB1C8E8)
     )
     private fun mix(a: Int, b: Int, t: Float): Int {
         fun ch(s: Int) = (((a shr s) and 255) * (1 - t) + ((b shr s) and 255) * t).toInt() shl s
@@ -20,7 +25,7 @@ object Themes {
     }
     val names get() = all.map { it.name }
     private fun prefs(c: Context) = c.getSharedPreferences("theme", Context.MODE_PRIVATE)
-    fun current(c: Context) = prefs(c).getInt("id2", 0).coerceIn(0, all.size - 1)
+    fun current(c: Context) = prefs(c).getInt("id2", 6).coerceIn(0, all.size - 1)
     fun save(c: Context, i: Int) { prefs(c).edit().putInt("id2", i).commit() }
     fun load(c: Context) = all[current(c)].let {
         Ui.ACCENT = it.accent.toInt(); Ui.ON_ACCENT = it.bg.toInt(); Ui.BG = it.bg.toInt(); Ui.BAR = it.card.toInt()
@@ -55,5 +60,71 @@ object Themes {
             .entries.forEachIndexed { i, e -> s = s.replace(e.key, "@@$i", true) }
         listOf(Ui.BG, Ui.BAR, Ui.CARD, Ui.TILE, Ui.STROKE, Ui.ACCENT, Ui.MUTED).forEachIndexed { i, c -> s = s.replace("@@$i", hex(c)) }
         return s.toByteArray()
+    }
+
+    var reopen = false
+    private var scrolled = 0
+
+    /** One place for every look option; each theme is drawn in its own colours. */
+    fun show(a: android.app.Activity) {
+        val dlg = android.app.Dialog(a, android.R.style.Theme_Material_NoActionBar)
+        fun dp(v: Int) = Ui.dp(a, v)
+        val col = android.widget.LinearLayout(a).apply { orientation = android.widget.LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(16)) }
+        val scroll = android.widget.ScrollView(a).apply { addView(col) }
+        fun row() = android.widget.LinearLayout(a).also { col.addView(it) }
+        fun cell(weight: Boolean = true) = android.widget.LinearLayout.LayoutParams(if (weight) 0 else Ui.MATCH, Ui.WRAP, if (weight) 1f else 0f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+        fun redraw() { scrolled = scroll.scrollY; reopen = true; dlg.dismiss(); a.recreate() }
+        fun heading(t: String) = col.addView(Ui.text(a, t, 13f, Ui.ACCENT, bold = true).apply { setPadding(dp(4), dp(12), 0, dp(6)) })
+        col.addView(Ui.text(a, "Appearance", 22f, Ui.TEXT, bold = true))
+        heading("Theme")
+        var line = row()
+        all.forEachIndexed { i, t ->
+            if (i % 2 == 0 && i > 0) line = row()
+            val chosen = i == current(a)
+            val card = android.widget.LinearLayout(a).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                background = Ui.rounded(a, t.bg.toInt(), 14f, if (chosen) t.accent.toInt() else mix(t.card.toInt(), t.second.toInt(), 0.3f))
+                setOnClickListener { if (!chosen) { save(a, i); load(a); redraw() } }
+            }
+            val panel = android.widget.LinearLayout(a).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                setPadding(dp(10), dp(8), dp(10), dp(10))
+                background = Ui.rounded(a, t.card.toInt(), 10f)
+            }
+            panel.addView(Ui.text(a, "1/60  ISO 100", 11f, t.second.toInt()))
+            panel.addView(android.view.View(a).apply { background = Ui.rounded(a, t.accent.toInt(), 3f) },
+                android.widget.LinearLayout.LayoutParams(dp(72), dp(6)).apply { topMargin = dp(8) })
+            val dots = android.widget.LinearLayout(a)
+            listOf(t.accent, t.second, t.third, t.rec).forEach { c ->
+                dots.addView(android.view.View(a).apply { background = Ui.rounded(a, c.toInt(), 8f) },
+                    android.widget.LinearLayout.LayoutParams(dp(14), dp(14)).apply { topMargin = dp(8); rightMargin = dp(6) })
+            }
+            panel.addView(dots)
+            card.addView(panel)
+            card.addView(Ui.text(a, (if (chosen) "✓ " else "") + t.name, 12f, 0xFFECECEC.toInt()).apply { setPadding(dp(2), dp(6), 0, 0); minLines = 2 })
+            line.addView(card, cell())
+        }
+        if (all.size % 2 == 1) line.addView(android.view.View(a), cell())
+        fun pick(title: String, key: String, options: List<String>, now: Int) {
+            heading(title)
+            val r = row()
+            options.forEachIndexed { i, name ->
+                r.addView(Ui.text(a, name, 13f, if (i == now) Ui.ON_ACCENT else Ui.TEXT).apply {
+                    gravity = android.view.Gravity.CENTER
+                    setPadding(0, dp(11), 0, dp(11))
+                    background = Ui.rounded(a, if (i == now) Ui.ACCENT else Ui.CARD, 10f)
+                    setOnClickListener { if (i != now) { put(a, key, i); redraw() } }
+                }, cell())
+            }
+        }
+        pick("Corners", "corner", corners, corner)
+        pick("Font", "font", fonts, font)
+        pick("Animations", "motion", motions, motion)
+        pick("Pure black background", "black", listOf("Off", "On"), if (black) 1 else 0)
+        dlg.setContentView(scroll)
+        dlg.show()
+        Ui.sheet(dlg)
+        scroll.post { scroll.scrollTo(0, scrolled) }
     }
 }
