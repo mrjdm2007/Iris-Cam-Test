@@ -146,10 +146,10 @@ class CameraController(
         var logId = 0 // LOG layer applied before the look
         var fast = false // Fast moving objects: skip the extra detail pass
         var eight = false // save at 8 MP, rendered from the full-size capture
-        var file = PhotoEncoders.JPEG // file type of the saved photo
         var tenBit = false // 10-bit RAW pipeline
         var p3 = false // picture values are Display P3
-        var dng = false // RAW file type: keep the sensor data as a DNG too
+        var dng = false // save the sensor data as a DNG
+        var rawOnly = false // RAW: the DNG alone, without a developed JPEG
         var fromBuffer = false // taken from the frame buffer: not yet turned upright
         val jpegs = ArrayList<ByteArray>()
         var started = false
@@ -981,9 +981,16 @@ class CameraController(
             if (portraitOutput && recorderSize.width >= recorderSize.height) {
                 throw IllegalStateException("Portrait GL recording requires portrait encoder dimensions")
             }
+            if (cfg.videoTenBit && !tenBitVideoSupported) {
+                cfg.videoTenBit = false
+                ui.onMessage("This phone or lens cannot record 10-bit: switched to 8-bit")
+                ui.onStateChanged()
+            }
+            recTenBit = cfg.videoTenBit && !useGlRenderer && !highSpeed
+            if (cfg.videoTenBit && !recTenBit) ui.onMessage("10-bit needs landscape, normal speed and no looks or effects: recording 8-bit")
             val gl = GlVideoRecorder(
-                recorderSize.width, recorderSize.height, cfg.fps, cfg.bitrateMbps * 1_000_000, cfg.hevc, cfg.encMode,
-                if (!forceDefaultProfile) pickProfileLevel(cfg.hevc) else null,
+                recorderSize.width, recorderSize.height, cfg.fps, cfg.bitrateMbps * 1_000_000, cfg.hevc || recTenBit, cfg.encMode,
+                if (!forceDefaultProfile && !recTenBit) pickProfileLevel(cfg.hevc) else null,
                 if (audio) audioSourceId() else -1, if (audio) findMic() else null,
                 // GL output is physically upright (portrait too): keep metadata at zero so players don't rotate twice
                 if (cropIt || portraitOutput) 0 else orientationHint(),
@@ -1010,7 +1017,8 @@ class CameraController(
                         ui.onMessage(msg)
                         if (recording && recorder === rec) stopRecording()
                     }
-                }
+                },
+                tenBit = recTenBit
             )
             gl.prepare()
             rec = gl
@@ -1077,6 +1085,17 @@ class CameraController(
 
     private var recFId = 0
     private var forceDefaultProfile = false
+    private var recTenBit = false // the recorder that is set up now takes 10-bit HLG
+
+    val tenBitVideoSupported: Boolean get() = Build.VERSION.SDK_INT >= 33 &&
+        chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+            ?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_DYNAMIC_RANGE_TEN_BIT) == true &&
+        chars.get(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES)
+            ?.supportedProfiles?.contains(DynamicRangeProfiles.HLG10) == true &&
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { c ->
+            c.isEncoder && c.supportedTypes.any { it.equals("video/hevc", true) } &&
+                c.getCapabilitiesForType("video/hevc").profileLevels.any { it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 }
+        }
 
     /** Best profile/level pair the phone's hardware encoder offers: H.264 High or H.265 Main, highest level. */
     private fun pickProfileLevel(hevc: Boolean): Pair<Int, Int>? = try {
@@ -1343,6 +1362,11 @@ class CameraController(
             prepareRecorder()
         } catch (e: Exception) {
             var ok = false
+            if (cfg.videoTenBit) {
+                cfg.videoTenBit = false
+                ui.onMessage("10-bit recording could not start: switched to 8-bit")
+                ui.onStateChanged()
+            }
             // The explicit profile/level can be refused by some encoders: retry once with the phone's own default.
             forceDefaultProfile = true
             try {
@@ -1406,13 +1430,26 @@ class CameraController(
 
             override fun onConfigureFailed(s: CameraCaptureSession) {
                 s.close()
-                ui.onMessage("Camera rejected this resolution / fps / lens combo")
+                if (recTenBit) {
+                    cfg.videoTenBit = false
+                    ui.onMessage("The camera refused 10-bit: switched to 8-bit. Reopen the camera to continue")
+                    ui.onStateChanged()
+                } else ui.onMessage("Camera rejected this resolution / fps / lens combo")
                 finishConfiguration()
             }
         }
         try {
             if (highSpeed) {
                 cd.createConstrainedHighSpeedCaptureSession(listOf(preview, rs), cb, handler)
+            } else if (recTenBit && Build.VERSION.SDK_INT >= 33) {
+                val profiles = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES)!!
+                val allowed = profiles.getProfileCaptureRequestConstraints(DynamicRangeProfiles.HLG10)
+                val video = OutputConfiguration(rs).apply { dynamicRangeProfile = DynamicRangeProfiles.HLG10 }
+                val view = OutputConfiguration(preview).apply {
+                    if (allowed.isNotEmpty() && DynamicRangeProfiles.STANDARD !in allowed) dynamicRangeProfile = DynamicRangeProfiles.HLG10
+                }
+                cd.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, listOf(view, video),
+                    { handler.post(it) }, cb))
             } else {
                 cd.createCaptureSession(listOf(preview, rs), cb, handler)
             }
@@ -2361,10 +2398,8 @@ class CameraController(
 
     /** 10-bit needs a RAW stream and Android 13 (10-bit JPEG XL input and HEVC P010). */
     val tenBitSupported: Boolean get() = Build.VERSION.SDK_INT >= 33 && rawAvail
-    val tenBit: Boolean get() = cfg.photoTenBit && tenBitSupported && cfg.scene == 0 && cfg.photoFormat == 0 &&
-        cfg.photoFile != PhotoEncoders.JPEG
-    val displayP3: Boolean get() = cfg.photoP3 && rawAvail && cfg.scene == 0 && cfg.photoFormat == 0 &&
-        cfg.photoFile == PhotoEncoders.JPEG && !cfg.photoTenBit
+    val tenBit: Boolean get() = false // photos are JPEG and/or DNG, both written without the 10-bit pipeline
+    val displayP3: Boolean get() = cfg.photoP3 && rawAvail && cfg.scene == 0 && cfg.photoFormat == 0
 
     val ultraHdrAvailable: Boolean get() = Build.VERSION.SDK_INT >= 34 && jprSizes.isNotEmpty()
 
@@ -2372,7 +2407,7 @@ class CameraController(
         effMode() == 1 -> ImageFormat.RAW_SENSOR
         // JPEG_R must be saved byte-for-byte to preserve its gain map. If a pixel filter
         // is selected, use ordinary JPEG so the requested look is actually rendered.
-        cfg.photoFormat == 3 && ultraHdrAvailable && !cfg.fastMovingObjects && cfg.photoFile == PhotoEncoders.JPEG &&
+        cfg.photoFormat == 3 && ultraHdrAvailable && !cfg.fastMovingObjects &&
             (cfg.sensorOutput || (cfg.filterId == 0 && cfg.logId == 0 && !cfg.backgroundColorShiftEnabled &&
                 (cfg.photoContrastByLens[cfg.cameraId] ?: cfg.photoContrast).coerceIn(0, 100) == 0 &&
                 cfg.rgbRed == 100 && cfg.rgbGreen == 100 && cfg.rgbBlue == 100)) &&
@@ -2832,7 +2867,6 @@ class CameraController(
                 val b = buildPhotoPreview() ?: throw IllegalStateException("no preview")
                 applyPhotoControls(b, false)
                 if (!manualFocus && !wasLocked) b.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
-                b.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_START)
                 s.capture(b.build(), null, handler)
             } catch (_: Exception) {
             }
@@ -2851,42 +2885,31 @@ class CameraController(
                         afLocked = true
                         flashRestoreFocus = true
                     }
-                    // 3. light off, the camera meters its flash, then one synced bright flash takes the picture
-                    flashPreLight = false
-                    updateRepeating()
+                    // 3. exposure from what the dim light showed, then the bright flash straight away
+                    flashShot = meterFromDimLight()
                     ui.onStateChanged()
-                    handler.postDelayed({ meterFlashThenCapture(allowHighIso) }, 250L)
+                    flashPreLight = false
+                    doCapture(allowHighIso) // queued before the preview update, so no gap between the two lights
+                    flashShot = null
+                    updateRepeating()
                 }
             }
             handler.postDelayed(poll, 150L)
         }, 220L)
     }
-    private fun meterFlashThenCapture(allowHighIso: Boolean) {
-        val s = session
-        flashArm = true
-        updateRepeating()
-        runCatching {
-            val b = buildPhotoPreview()!!
-            applyPhotoControls(b, false)
-            b.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_START)
-            s!!.capture(b.build(), null, handler)
-        }
-        val started = SystemClock.elapsedRealtime()
-        val poll = object : Runnable {
-            override fun run() {
-                val waited = SystemClock.elapsedRealtime() - started
-                // give the pre-flash time to begin, then wait until metering has finished
-                if (waited < 400L || (aeStateNow == CaptureResult.CONTROL_AE_STATE_PRECAPTURE && waited < 2500L)) {
-                    handler.postDelayed(this, 60L)
-                    return
-                }
-                doCapture(allowHighIso)
-                flashArm = false
-                updateRepeating()
-            }
-        }
-        handler.postDelayed(poll, 100L)
+    @Volatile private var flashShot: Pair<Long, Int>? = null // exposure and ISO for the bright flash
+
+    /** The bright flash is several times stronger than the dim light, so it needs that much less exposure. */
+    private fun meterFromDimLight(): Pair<Long, Int>? {
+        if (!manualSensor || liveExpNs <= 0L || liveIso <= 0) return null
+        val times = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return null
+        val gain = if (dimTorchKey() != null) (flashPercent() / 25.0).coerceAtLeast(1.0) else 1.0
+        val want = if (cfg.fastMovingObjects) 4_000_000L else 16_600_000L
+        val time = want.coerceIn(times.lower, times.upper)
+        val iso = (liveExpNs.toDouble() * liveIso / gain / time).toInt()
+        return time to iso.coerceIn(isoRange.lower, minOf(1600, isoRange.upper))
     }
+
     @Volatile private var flashArm = false
     @Volatile private var aeStateNow = -1
     private var flashHintShown = false
@@ -3049,6 +3072,38 @@ class CameraController(
         b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF)
     }
 
+    /** Fast moving objects: no still, with or without flash, may use a shutter slower than 1/250 s. */
+    private fun enforceFastShutter(b: CaptureRequest.Builder) {
+        if (!manualSensor) return
+        val er = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return
+        val limit = 4_000_000L.coerceIn(er.lower, er.upper)
+        val flash = flashAvail && cfg.flashMode != 0 &&
+            (cfg.flashMode == 1 || liveIso >= 400 || liveExpNs > 25_000_000L)
+        if (b.get(CaptureRequest.CONTROL_AE_MODE) == CameraMetadata.CONTROL_AE_MODE_OFF) {
+            val exp = b.get(CaptureRequest.SENSOR_EXPOSURE_TIME) ?: limit
+            if (exp > limit) {
+                // same brightness with the shorter shutter: ISO takes up the difference
+                val iso = (b.get(CaptureRequest.SENSOR_SENSITIVITY) ?: 800).toDouble() * exp / limit
+                b.set(CaptureRequest.SENSOR_SENSITIVITY, iso.roundToInt().coerceIn(isoRange.lower, isoRange.upper))
+                b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, limit)
+                b.set(CaptureRequest.SENSOR_FRAME_DURATION, limit)
+            }
+        } else if (flash) {
+            // the camera's flash auto exposure picks its own slow shutter, so the exposure is fixed here
+            b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, limit)
+            b.set(CaptureRequest.SENSOR_FRAME_DURATION, limit)
+            b.set(CaptureRequest.SENSOR_SENSITIVITY, 800.coerceIn(isoRange.lower, isoRange.upper))
+        } else {
+            applyFastMotionExposure(b)
+            return
+        }
+        if (flash) {
+            b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_SINGLE)
+            b.set(CaptureRequest.CONTROL_ENABLE_ZSL, false) // an older buffered frame has neither the flash nor this shutter
+        }
+    }
+
     private fun doCapture(allowHighIso: Boolean, buffered: ZslBuffer.Frame? = null) {
         val cd = device
         val s = session
@@ -3103,6 +3158,15 @@ class CameraController(
                     b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF)
                     if (awbLockAvail) b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
                 }
+                if (cfg.fastMovingObjects) enforceFastShutter(b)
+                flashShot?.let { (time, iso) ->
+                    b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+                    b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, time)
+                    b.set(CaptureRequest.SENSOR_FRAME_DURATION, time)
+                    b.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
+                    b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_SINGLE)
+                    b.set(CaptureRequest.CONTROL_ENABLE_ZSL, false)
+                }
                 reqs.add(b.build())
             }
             val shotCalibrationLens = if (cfg.cameraId == "5") activePhysicalLensId ?: "5" else cfg.cameraId
@@ -3126,15 +3190,14 @@ class CameraController(
             )
             if (modnetPhoto() && sh.autoPortraitConfirmed && sh.portraitBlurPercent > 0) ModNetMatte.preload() // compile while the shot is taken
             sh.denoiseMode = cfg.denoiseMode
-            sh.file = cfg.photoFile
             val raw = fmt == ImageFormat.RAW_SENSOR
             sh.tenBit = raw && tenBit
             // tone-profile and HDR shots come from the phone's sRGB JPEGs, so only RAW developed shots are P3
             sh.p3 = raw && (tenBit || displayP3)
             sh.dng = raw && cfg.photoFormat == 1
-            if (sh.dng) sh.file = PhotoEncoders.JPEG // the developed picture next to the DNG stays a JPEG
-            if (!raw && (cfg.photoTenBit && cfg.photoFile != PhotoEncoders.JPEG || cfg.photoP3 && cfg.photoFile == PhotoEncoders.JPEG && cfg.photoFormat == 0))
-                handler.post { ui.onMessage("10-bit / Display P3 need RAW on this lens and Normal scene: saving 8-bit sRGB") }
+            sh.rawOnly = sh.dng && !cfg.saveDng
+            if (!raw && cfg.photoP3 && cfg.photoFormat == 0)
+                handler.post { ui.onMessage("Display P3 needs RAW on this lens and Normal scene: saving sRGB") }
             sh.fast = cfg.fastMovingObjects
             sh.eight = tv.context.getSharedPreferences("iris_ui", Context.MODE_PRIVATE).getBoolean("photo8", false)
             sh.logId = if (cfg.sensorOutput) 0 else cfg.logInFile(cfg.filterId)
@@ -3442,7 +3505,7 @@ class CameraController(
     }
 
     /** True when the shot has any look, profile, colour or portrait effect that has to be rendered into the pixels. */
-    private fun needsPixelWork(sh: Shot): Boolean = sh.eight || sh.file != PhotoEncoders.JPEG ||
+    private fun needsPixelWork(sh: Shot): Boolean = sh.eight || sh.eye != null ||
         sh.logId > 0 || (sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 ||
             sh.rgbRed != 100 || sh.rgbGreen != 100 || sh.rgbBlue != 100 ||
             sh.bw || sh.photoLook != 0 || sh.backgroundColorShift || ToneFx.purk() > 0 || ToneFx.roll() > 0 ||
@@ -3471,16 +3534,24 @@ class CameraController(
                 val img = sh.image!!
                 val res = sh.result!!
                 // the untouched sensor data first: a failure in processing must not lose it
-                if (sh.dng) runCatching { saveDngFile(img, sh, res, "$base.dng") }
+                val dngUri = if (sh.dng) runCatching { saveDngFile(img, sh, res, "$base.dng") }
                     .onFailure { handler.post { ui.onMessage("DNG could not be saved; keeping the developed picture") } }
-                img.planes[0].buffer.rewind()
-                val dev = if (sh.filterId == CineLut.RAW_MONO) RawDeveloper.developMono(img, sh.chars, res, sh.tenBit)
-                    else RawDeveloper.develop(img, sh.chars, res, Trim(), sh.p3, sh.tenBit)
-                img.close()
-                sh.image = null
-                val out = finishLook(rotateBy(dev, sh.rotDeg), sh)
-                saved = saveBitmap(out, "$base.jpg", sh.quality, sh)
-                out.recycle()
+                    .getOrNull() else null
+                if (sh.rawOnly && dngUri != null) {
+                    img.close()
+                    sh.image = null
+                    saved = dngUri
+                } else {
+                    img.planes[0].buffer.rewind()
+                    val dev = if (sh.filterId == CineLut.RAW_MONO) RawDeveloper.developMono(img, sh.chars, res, sh.tenBit)
+                        else RawDeveloper.develop(img, sh.chars, res, Trim(), sh.p3, sh.tenBit)
+                    img.close()
+                    sh.image = null
+                    if (sh.p3) PhotoNr.apply(dev, if (cfg.scene in 1..2) 2 else cfg.photoNr.coerceIn(0, 2))
+                    val out = finishLook(rotateBy(dev, sh.rotDeg), sh)
+                    saved = saveBitmap(out, "$base.jpg", sh.quality, sh)
+                    out.recycle()
+                }
             } else if (sh.jpegs.size > 1) {
                 // astro: several long frames added together (linear light) to make up the full exposure
                 val sum = FrameStack.sum(sh.jpegs, cfg.scene == 1) ?: throw IllegalStateException("Couldn't combine the frames")
@@ -3688,11 +3759,6 @@ class CameraController(
         sh?.let { prog(it, 92) }
         val small = if (sh?.eight == true) eightMp(bmp) else bmp
         try {
-            val file = sh?.file ?: PhotoEncoders.JPEG
-            if (sh != null && file != PhotoEncoders.JPEG) {
-                saveEncoded(small, name.substringBeforeLast('.'), q, sh)?.let { return it }
-            }
-            // JPEG is also the fallback when the chosen encoder fails, so the shot is never lost
             val jpeg = if (Deep.isDeep(small)) small.copy(Bitmap.Config.ARGB_8888, true) else small
             // the pixel values are P3 already: tag them so the JPEG carries the P3 profile
             if (sh?.p3 == true) jpeg.setColorSpace(ColorSpace.get(ColorSpace.Named.DISPLAY_P3))
@@ -3707,54 +3773,7 @@ class CameraController(
         }
     }
 
-    /** HEIF / JPEG XL. Tries the chosen type, then the other one; null (after a message) if both fail. */
-    private fun saveEncoded(bmp: Bitmap, base: String, q: Int, sh: Shot): Uri? {
-        val exif = runCatching { exifBlock(sh, bmp.width, bmp.height) }.getOrNull()
-        val order = if (sh.file == PhotoEncoders.HEIF) listOf(PhotoEncoders.HEIF, PhotoEncoders.JXL)
-            else listOf(PhotoEncoders.JXL, PhotoEncoders.HEIF)
-        for (type in order) {
-            val heif = type == PhotoEncoders.HEIF
-            try {
-                val data = if (heif) PhotoEncoders.heif(bmp, q, sh.p3, exif) else PhotoEncoders.jxl(bmp, q, sh.p3, exif)
-                val uri = saveMedia(data, base + if (heif) ".heic" else ".jxl", if (heif) "image/heic" else "image/jxl")
-                if (type != sh.file) handler.post {
-                    ui.onMessage("This phone couldn't write ${PhotoEncoders.NAMES[sh.file]}: saved as ${PhotoEncoders.NAMES[type]}")
-                }
-                return uri
-            } catch (t: Throwable) {
-                Log.w("IrisCam", "${PhotoEncoders.NAMES[type]} encoding failed", t)
-            }
-        }
-        handler.post { ui.onMessage("HEIF / JPEG XL encoding failed: saved as 8-bit JPEG") }
-        return null
-    }
-
-    /** Writes a finished file to the gallery; phones whose gallery database refuses the type get it in Downloads. */
-    private fun saveMedia(data: ByteArray, name: String, mime: String): Uri {
-        fun write(uri: Uri): Uri = try {
-            ctx.contentResolver.openOutputStream(uri)!!.use { it.write(data) }
-            finishImageUri(uri)
-            uri
-        } catch (t: Throwable) {
-            runCatching { ctx.contentResolver.delete(uri, null, null) }
-            throw t
-        }
-        val image = runCatching { newImageUri(name, mime) }.getOrNull()
-        if (image != null) return write(image)
-        val v = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-            put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Iris Cam/")
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
-        }
-        val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v)
-            ?: throw IllegalStateException("Can't create file")
-        write(uri)
-        handler.post { ui.onMessage("Saved to Download/Iris Cam (this phone's gallery doesn't accept the type)") }
-        return uri
-    }
-
-    private fun saveDngFile(img: Image, sh: Shot, res: TotalCaptureResult, name: String) {
+    private fun saveDngFile(img: Image, sh: Shot, res: TotalCaptureResult, name: String): Uri {
         val uri = newImageUri(name, "image/x-adobe-dng")
         try {
             DngCreator(sh.chars, res).use { dng ->
@@ -3763,27 +3782,10 @@ class CameraController(
                 ctx.contentResolver.openOutputStream(uri)!!.use { dng.writeImage(it, img) }
             }
             finishImageUri(uri)
+            return uri
         } catch (t: Throwable) {
             runCatching { ctx.contentResolver.delete(uri, null, null) }
             throw t
-        }
-    }
-
-    /** The same metadata a JPEG gets, as a block HEIF and JPEG XL can carry: written to a scratch JPEG and lifted out. */
-    private fun exifBlock(sh: Shot, w: Int, h: Int): ByteArray? {
-        val tmp = File.createTempFile("exif", ".jpg", ctx.cacheDir)
-        try {
-            val dot = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
-            tmp.outputStream().use { dot.compress(Bitmap.CompressFormat.JPEG, 90, it) }
-            dot.recycle()
-            val ex = androidx.exifinterface.media.ExifInterface(tmp.absolutePath)
-            fillExif(ex, sh)
-            ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_PIXEL_X_DIMENSION, w.toString())
-            ex.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_PIXEL_Y_DIMENSION, h.toString())
-            ex.saveAttributes()
-            return HeifBox.exifOfJpeg(tmp.readBytes())
-        } finally {
-            tmp.delete()
         }
     }
 

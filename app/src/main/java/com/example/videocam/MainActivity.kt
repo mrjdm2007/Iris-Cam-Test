@@ -1068,12 +1068,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val sizeText = size?.let { "%.1f MP".format(it.width * it.height / 1e6) } ?: "Unavailable"
             val raw = cfg.photoFormat == 1
             val hdr = cfg.photoFormat == 2
-            val jpeg = !raw && cfg.photoFile == PhotoEncoders.JPEG
+            val jpeg = !raw
             fun onOff(v: Boolean) = if (v) "On" else "Off"
             return buildList {
                 add("Photo size: $sizeText" to { pickPhotoRes() })
                 add("File type: ${fileTypeName()}" to { pickFileType() })
-                if (!raw) add("Bit depth: ${if (cfg.photoTenBit && !jpeg) "10-bit" else "8-bit"}" to { pickBitDepth() })
                 if (jpeg && !hdr) {
                     add("Display P3: ${onOff(cfg.photoP3)}" to { toggleP3() })
                     if (cam.ultraHdrAvailable) add("Ultra HDR (camera): ${onOff(cfg.photoFormat == 3)}" to { toggleUltraHdr() })
@@ -1090,15 +1089,26 @@ class MainActivity : Activity(), CameraController.Callbacks {
             "Frame rate: ${cfg.fps} fps" to { pickFps() },
             "Bitrate: ${cfg.bitrateMbps} Mbps" to { pickBitrate() },
             "Codec: ${codecLabel()}" to { pickCodec() },
+            "Bit depth: ${if (cfg.videoTenBit) "10-bit HLG" else "8-bit"}" to { toggleTenBitVideo() },
             lens
         )
+    }
+
+    private fun toggleTenBitVideo() {
+        if (!idle()) return
+        if (!cfg.videoTenBit && !cam.tenBitVideoSupported) {
+            toast("This phone or lens cannot record 10-bit: staying on 8-bit")
+            return
+        }
+        cfg.videoTenBit = !cfg.videoTenBit
+        streamChanged()
     }
 
     private fun showFormatPanel() {
         val photo = cfg.mode == 1
         Menu.show(this, if (photo) "Photo format" else "Video format", listOf(
-            Menu.Section("Picture", listOf("Resolution", "Aspect ratio", "Frame rate", "Photo size", "File type", "Bit depth", "Display P3", "Ultra HDR", "HDR", "Scene", "Portrait")),
-            Menu.Section("Encoding", listOf("Bitrate", "Codec")),
+            Menu.Section("Picture", listOf("Resolution", "Aspect ratio", "Frame rate", "Photo size", "File type", "Display P3", "Ultra HDR", "HDR", "Scene", "Portrait")),
+            Menu.Section("Encoding", listOf("Bitrate", "Codec", "Bit depth")),
             Menu.Section("Camera", listOf("Lens"))
         ), fullScreen = false, searchable = false, closesMenu = { false }) { formatItems() }
     }
@@ -1191,6 +1201,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {}
             })
         }, LinearLayout.LayoutParams(MATCH, WRAP))
+        box.addView(android.widget.Button(this).apply {
+            text = "Datamosh (live)"
+            isAllCaps = false
+            setOnClickListener {
+                if (cam.recording) toast("Stop recording first") else {
+                    dlgRef[0]?.dismiss()
+                    startActivity(android.content.Intent(this@MainActivity, DatamoshActivity::class.java))
+                }
+            }
+        }, LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(0, dp(8), 0, 0) })
         val lensId = if (cfg.cameraId == "5") activeCalibrationLensId ?: "5" else cfg.cameraId
         val lensName = runCatching { cam.cameraLabel(lensId) }.getOrDefault(lensId)
         box.addView(TextView(this).apply {
@@ -1619,8 +1639,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 toast("HDR needs manual exposure, which this lens doesn't offer")
                 return
             }
-            if (cfg.photoTenBit && cfg.photoFile != PhotoEncoders.JPEG) toast("HDR is 8-bit: 10-bit turned off")
-            cfg.photoTenBit = false
             cfg.photoP3 = false
             prefs.edit().putInt("format_backup", cfg.photoFormat).apply()
             cfg.photoFormat = 2
@@ -4294,12 +4312,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val sz = runCatching { cam.captureSize() }.getOrNull()
         val mp = if (sz != null) "%.1fMP".format(sz.width * sz.height / 1e6) else "--"
         val m = when {
-            cam.effMode() == 2 -> if (cfg.photoFile == PhotoEncoders.JPEG) "ULTRA HDR" else "HDR ${fileTypeName()}"
+            cam.effMode() == 2 -> "ULTRA HDR"
             cfg.photoFormat == 3 && cam.ultraHdrAvailable && cfg.filterId == 0 && !cfg.upscale -> "ULTRA HDR"
             cfg.scene == 1 -> "NIGHT"
             cfg.scene == 2 -> "ASTRO"
             cfg.scene == 3 -> "HDR"
-            cam.tenBit -> "${fileTypeName()} 10-bit"
             cam.displayP3 -> "JPEG P3"
             else -> fileTypeName()
         }
@@ -5143,7 +5160,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         showFormatPanel()
     }
 
-    private fun fileTypeName() = if (cfg.photoFormat == 1) "RAW" else PhotoEncoders.NAMES[cfg.photoFile.coerceIn(0, 2)]
+    private fun fileTypeName() = if (cfg.photoFormat != 1) "JPEG" else if (cfg.saveDng) "JPEG+RAW" else "RAW"
 
     /** Restarts the photo stream after a format change (RAW and JPEG use different camera outputs). */
     private fun photoFormatChanged() {
@@ -5162,43 +5179,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun pickFileType() {
         if (!idle()) return
-        val types = listOf("JPEG" to PhotoEncoders.JPEG, "JPEG XL" to PhotoEncoders.JXL, "HEIF" to PhotoEncoders.HEIF, "RAW (DNG + developed JPEG)" to -1)
-        choose("File type", types.map { it.first }) {
-            val type = types[it].second
-            if (type < 0) {
+        val types = listOf("JPEG", "RAW (DNG only)", "JPEG + RAW")
+        choose("File type", types) {
+            if (it == 0) {
+                if (cfg.photoFormat == 1) cfg.photoFormat = 0
+            } else {
                 if (!cam.rawAvail) { toast("This lens has no RAW"); return@choose }
                 dropHdr()
                 cfg.photoFormat = 1
-                cfg.photoTenBit = false
+                cfg.saveDng = it == 2
                 cfg.scene = 0
-            } else {
-                if (type == PhotoEncoders.HEIF && !PhotoEncoders.heifSupported(false)) { toast("This phone has no HEIF (HEVC) encoder"); return@choose }
-                if (cfg.photoFormat == 1 || cfg.photoFormat == 3 && type != PhotoEncoders.JPEG) cfg.photoFormat = 0
-                cfg.photoFile = type
-                if (type == PhotoEncoders.JPEG) cfg.photoTenBit = false
-            }
-            photoFormatChanged()
-        }
-    }
-
-    private fun pickBitDepth() {
-        if (!idle()) return
-        choose("Bit depth", listOf("8-bit", "10-bit (from RAW, Display P3, HEIF or JPEG XL)")) {
-            if (it == 0) cfg.photoTenBit = false
-            else {
-                if (!cam.tenBitSupported) { toast("10-bit needs Android 13 and a lens with RAW"); return@choose }
-                if (cfg.fastMovingObjects) toast("10-bit uses the normal shutter, not the frame buffer")
-                dropHdr()
-                cfg.photoFormat = 0
-                cfg.scene = 0
-                cfg.photoTenBit = true
-                if (cfg.photoFile == PhotoEncoders.JPEG) {
-                    cfg.photoFile = if (PhotoEncoders.heifSupported(true)) PhotoEncoders.HEIF else PhotoEncoders.JXL
-                    toast("JPEG is 8-bit only: file type set to ${PhotoEncoders.NAMES[cfg.photoFile]}")
-                } else if (cfg.photoFile == PhotoEncoders.HEIF && !PhotoEncoders.heifSupported(true)) {
-                    cfg.photoFile = PhotoEncoders.JXL
-                    toast("This phone can't encode 10-bit HEIF: file type set to JPEG XL")
-                }
             }
             photoFormatChanged()
         }
@@ -5209,7 +5199,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (!cfg.photoP3) {
             if (!cam.rawAvail) { toast("Display P3 needs a lens with RAW"); return }
             cfg.photoFormat = 0 // native Ultra HDR is sRGB only
-            cfg.photoTenBit = false
             cfg.scene = 0
         }
         cfg.photoP3 = !cfg.photoP3

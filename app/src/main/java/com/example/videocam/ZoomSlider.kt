@@ -156,9 +156,11 @@ class ZoomSlider(ctx: Context) : View(ctx) {
     private fun wheelSet(v: Float, snap: Boolean) {
         val nv = v.coerceIn(minZ, maxZ).let { if (snap) Math.round(it * 3f) / 3f else it }
         if (nv == zoom) return
+        val before = Math.round(zoom * 3f)
         zoom = nv
         invalidate()
-        onChange?.invoke(Math.round(nv * 3f) / 3f)
+        // the camera is only told when the value really changes, not on every touch move
+        if (snap || Math.round(nv * 3f) != before) onChange?.invoke(Math.round(nv * 3f) / 3f)
     }
 
     private fun wheelTouch(e: MotionEvent): Boolean {
@@ -167,6 +169,7 @@ class ZoomSlider(ctx: Context) : View(ctx) {
                 fling?.cancel()
                 onInteraction?.invoke()
                 parent?.requestDisallowInterceptTouchEvent(true)
+                requestUnbufferedDispatch(e) // touch moves arrive as they happen
                 lastX = e.x
                 vt?.recycle()
                 vt = VelocityTracker.obtain().also { it.addMovement(e) }
@@ -183,13 +186,13 @@ class ZoomSlider(ctx: Context) : View(ctx) {
                 val vx = vt?.xVelocity ?: 0f
                 vt?.recycle()
                 vt = null
-                val travel = -vx * 0.22f / wheelPerUnit() // value units the wheel coasts
+                val travel = -vx * 0.2f / wheelPerUnit() // value units the wheel coasts
                 val start = zoom
                 val target = (start + travel).coerceIn(minZ, maxZ)
                 fling?.cancel()
                 fling = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = if (Math.abs(travel) > 0.3f) 450L else 140L
-                    interpolator = DecelerateInterpolator(1.6f)
+                    duration = if (Math.abs(travel) > 0.3f) 600L else 140L
+                    interpolator = DecelerateInterpolator(1.5f) // starts at the finger's own speed
                     addUpdateListener { wheelSet(start + (target - start) * (it.animatedValue as Float), it.animatedFraction >= 1f) }
                     start()
                 }

@@ -51,6 +51,7 @@ data class Config(
     var fps: Int = 30,
     var bitrateMbps: Int = 50,
     var encMode: Int = 0,            // video encoder bitrate mode: 0 VBR, 1 CBR, 2 CQ
+    var videoTenBit: Boolean = false, // HLG 10-bit H.265 video
     var hevc: Boolean = false,       // false = H.264, true = H.265
     var nrOff: Boolean = true,
     var videoNr: Int = 2,            // when not off: 1 = standard (fast), 2 = high quality
@@ -328,6 +329,7 @@ data class Config(
         .put("fps", fps)
         .put("bitrateMbps", bitrateMbps)
         .put("hevc", hevc)
+        .put("videoTenBit", videoTenBit)
         .put("encMode", encMode)
         .put("nrOff", nrOff)
         .put("videoNr", videoNr)
@@ -504,6 +506,7 @@ data class Config(
                 fps = o.optInt("fps", d.fps),
                 bitrateMbps = o.optInt("bitrateMbps", d.bitrateMbps),
                 hevc = o.optBoolean("hevc", d.hevc),
+                videoTenBit = o.optBoolean("videoTenBit", d.videoTenBit),
                 encMode = o.optInt("encMode", d.encMode).coerceIn(0, 2),
                 nrOff = o.optBoolean("nrOff", d.nrOff),
                 videoNr = o.optInt("videoNr", 2).coerceIn(1, 2),
