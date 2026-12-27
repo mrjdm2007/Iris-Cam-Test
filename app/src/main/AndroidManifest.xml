@@ -86,5 +86,7 @@
             android:name=".SensorProbeActivity"
             android:exported="false"
             android:screenOrientation="fullSensor" />
+        <activity android:name=".DatamoshActivity" android:exported="false" android:screenOrientation="portrait"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
     </application>
 </manifest>
